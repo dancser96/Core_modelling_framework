@@ -8,7 +8,7 @@ docs/components/evaluation.md "How one run flows".
    a run folder that breaks the run folder's contract. The run folder is read once
    (`check_card_inputs`, through `run_artifacts.open_run_folder`: the bundle with its hash
    checked, `run.json` with the run's objective, `training.json`, the per-run ledger, the run's
-   own `stage2/` copy, each against the contract), then the Training tables the report draws.
+   own `analysis/` copy, each against the contract), then the Training tables the report draws.
 2. Build the evaluation rows with the bundle's features and the baselines' columns, add the
    baselines' score columns, score inside Spark and write the scores table beside `evaluation/`;
    every later step reads it back, so nothing is scored twice. The test part's rows with a null
@@ -16,7 +16,7 @@ docs/components/evaluation.md "How one run flows".
 3. On the rows with a known target: the model's score cells (per split and pooled, and apart
    from them per stratum), its metric tables with intervals, each ranking baseline's metric
    rows on its own cells, and the baselines comparison.
-4. The drift reference from every scored test row and the `stage2/` copy, written with its
+4. The drift reference from every scored test row and the `analysis/` copy, written with its
    sidecar (`_drift_reference.json`: its version, the run and the model hash).
 5. The explanation tables on seeded test samples: contributions, the feature table,
    permutation importance per redundancy cluster, partial dependence and ICE, and the effects
@@ -24,7 +24,8 @@ docs/components/evaluation.md "How one run flows".
    alone.
 6. Write `evaluation/` whole (its json, assembled by `meta.py`, tables, the report from
    `views.py` and `views_explain.py`, the model card from `evaluation/card.py`, and the scores
-   table), then the audit log's `run` entry with the validation period it scored.
+   table), then the audit log's `run` entry with the validation period it scored, unless an
+   entry already records the same run, period and resolved input.
 
 It orchestrates only: every statistic is in the modules it calls. Nothing here is fitted or
 chosen on test or validation (`CLAUDE.md` §4.4): the single feature comes from the per-run
@@ -44,6 +45,7 @@ from pyspark.sql import DataFrame, SparkSession
 from core_modelling.artifacts import StageResult, check_siblings, lap, local_path, write_stage
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import (
+    find_evaluation_entry,
     load_entries,
     record_stage_entry,
     resolve_config,
@@ -189,7 +191,7 @@ def _open_run(request: Request, run: str | None) -> Opened:
     tables = read_training_tables(read, CARRIED_TABLES.values())
     trained = {stored: tables[name] for stored, name in CARRIED_TABLES.items()}
     settings = read.run["training_settings"]
-    single = choose_single_feature(read.run_ledger, read.stage2["ledger"],
+    single = choose_single_feature(read.run_ledger, read.analysis["ledger"],
                                    settings["features.order"])  # fmt: skip
     choice = {"features": read.bundle.features, "single_feature": single}
     print(
@@ -246,7 +248,7 @@ def _scorer_tables(
     tables["baselines"] = compare_baselines(metrics, resolved, opened.base, facts,
                                             opened.objective)  # fmt: skip
     counts = reference_score_counts(scores, resolved, edges)
-    drift = build_drift_reference(opened.read.stage2, counts, opened.read.bundle.features)
+    drift = build_drift_reference(opened.read.analysis, counts, opened.read.bundle.features)
     stored = {"cells": _stored_cells(split, strata),
               **{f"{DRIFT_PREFIX}{name}": table for name, table in drift.items()}}  # fmt: skip
     return _merge_tables(tables, stored), _in_sample_concordance(opened.read, edges)
@@ -294,33 +296,33 @@ def _explanation_tables(
     rows only (`sampled_rows`) `features`, `partial_dependence` (the effect features: EDA's key
     features the model uses and its largest by Training's contribution share, one null on every
     row left out) and `effects` (the mean contribution per EDA group of an effect feature beside
-    EDA's lift, from the `stage2/` copy); `permutation_importance` on the permutation sample (per
-    redundancy cluster of the `stage2/` ledger, at the decision's metric as a loss; empty with
+    EDA's lift, from the `analysis/` copy); `permutation_importance` on the permutation sample (per
+    redundancy cluster of the `analysis/` ledger, at the decision's metric as a loss; empty with
     its columns when `permutation_unavailable` says why). Returns the tables, the collect's log
     entry, the choices made (`explanation_cut`, `key_features`, `effect_features`,
     `permutation_rows`) and the tables not computed, or not whole, with the reason, both as
     the meta holds them (`choices`, `unavailable`), decided before anything runs."""
-    resolved, bundle, stage2 = opened.resolved, opened.read.bundle, opened.read.stage2
+    resolved, bundle, analysis = opened.resolved, opened.read.bundle, opened.read.analysis
     sample, permuted, entry = collect_explanation_sample(rows, scores, resolved, env, cut["score"])
     contributions = compute_contributions(bundle, sample)
     counted = sampled_rows(contributions)
-    effects = effect_features(opened.read.run_ledger, stage2["ledger"])
+    effects = effect_features(opened.read.run_ledger, analysis["ledger"])
     nulls = all_null_features(counted, effects)
     unavailable = {"partial_dependence": f"{ALL_NULL}: {', '.join(nulls)}"} if nulls else {}
     importance, reason = _permutation_table(opened, permuted, counted)
     if reason:
         unavailable["permutation_importance"] = reason
-    kinds = stage2["ledger"].set_index("feature")["kind"]
+    kinds = analysis["ledger"].set_index("feature")["kind"]
     tables = {
         "contributions": contributions,
         "features": feature_table(counted, encoding_shares(rows, bundle), opened.read.run_ledger),
         "permutation_importance": importance,
         "partial_dependence": partial_dependence(bundle, counted,
                                                  [name for name in effects if name not in nulls]),
-        EFFECTS: effect_table(counted, stage2["bins"], stage2["levels"], stage2["edges"], kinds,
-                              effects),
+        EFFECTS: effect_table(counted, analysis["bins"], analysis["levels"], analysis["edges"],
+                              kinds, effects),
     }  # fmt: skip
-    chosen = {"explanation_cut": cut, "key_features": key_features(stage2["ledger"]),
+    chosen = {"explanation_cut": cut, "key_features": key_features(analysis["ledger"]),
               "effect_features": effects, "permutation_rows": len(permuted)}  # fmt: skip
     return tables, entry, {"choices": chosen, "unavailable": unavailable}
 
@@ -336,7 +338,7 @@ def _permutation_table(
     reason = permutation_unavailable(permuted, resolved, opened.objective)
     if reason:
         return pd.DataFrame(columns=PERMUTATION_COLUMNS), reason
-    clusters = opened.read.stage2["ledger"][["feature", "cluster"]]
+    clusters = opened.read.analysis["ledger"][["feature", "cluster"]]
     table = permutation_importance(bundle, permuted, clusters,
                                    contribution_shares(counted, bundle.features),
                                    partial(metric_loss, resolved.decision.metric),
@@ -374,7 +376,7 @@ def _write(result: StageResult, request: Request, opened: Opened, staged: str, c
     `report.html` from the views already built, the model card as `model_card.json` and
     `model_card.html`, and the drift reference's sidecar; the staged scores moved in as
     `scores/`; `evaluation.json` is the commit marker), then the audit log's `run` entry with
-    the run and the validation period scored."""
+    the run and the validation period scored (`_record_run_entry`)."""
     resolved, folder = opened.resolved, models_dir(request.env, opened.resolved, opened.run,
                                                     "evaluation")  # fmt: skip
     decisions = show_decisions(request.cfg, request.entity, request.env)
@@ -386,15 +388,27 @@ def _write(result: StageResult, request: Request, opened: Opened, staged: str, c
              DRIFT_REFERENCE_FILE: json.dumps(sidecar, indent=2)}  # fmt: skip
     result.paths = write_stage(result, folder, "evaluation", texts=texts,
                                folders={SCORES_FOLDER: staged})  # fmt: skip
-    housekeeping = resolved.housekeeping
+    print(f"evaluation of {opened.run} written: {folder}")
+    _record_run_entry(request, opened, result.meta["validation_period"])
+
+
+def _record_run_entry(request: Request, opened: Opened, period: str) -> None:
+    """The audit log's `run` entry of this evaluation, unless one already records it: the same
+    run, validation period and resolved input (`find_evaluation_entry`), so a rerun with the
+    same config adds nothing to the log and says which entry records it."""
+    housekeeping = opened.resolved.housekeeping
+    same = find_evaluation_entry(opened.entries, opened.run, period,
+                                 housekeeping["resolved_input_hash"])  # fmt: skip
+    if same is not None:
+        print(f"the audit log's entry {same.seq} already records this evaluation of "
+              f"{opened.run} on {period} with the same config: no new entry")  # fmt: skip
+        return
     record_stage_entry(
         request.cfg, request.entity, request.env, stage="evaluation", op="run",
-        reason=RUN_REASON, run_id=opened.run,
-        validation_period=result.meta["validation_period"],
+        reason=RUN_REASON, run_id=opened.run, validation_period=period,
         replayed_to=housekeeping["replayed_to"],
         resolved_input_hash=housekeeping["resolved_input_hash"],
     )  # fmt: skip
-    print(f"evaluation of {opened.run} written: {folder}")
 
 
 def _discard(staged: str, error: BaseException) -> None:

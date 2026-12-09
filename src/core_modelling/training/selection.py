@@ -5,7 +5,8 @@ Selection runs in two parts. `screen_features`, the model-free part, reads `trai
 and runs the cluster rule and the floor; Training calls it before it takes a run number, so a
 screen that leaves no feature refuses without one. `prune_features` runs importance pruning
 after it: LightGBM fold models beside five seeded noise columns, whatever families are searched,
-sized to the frame so every column is offered to about ten trees; no noise column leaves it.
+sized to the frame so every column is offered to about ten trees, and a feature that does no
+better than the best noise column is dropped; no noise column leaves it.
 Each rule is switched by `training.selection`, and a feature one rule drops is not judged by the
 later ones. Each rule returns one row per feature it judged (`RULE_COLUMNS`); the rows stacked
 are Training's `selection` table, and the per-run ledger reads them: the one record of a drop
@@ -18,11 +19,10 @@ import numpy as np
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.model.calibration import uncalibrated
 from core_modelling.model.encoder import select_encoder
 from core_modelling.model.families import FAMILIES
 from core_modelling.model.family_inputs import check_order
-from core_modelling.training.fold_models import FOLD_COLUMN, fit_fold_models, out_of_fold_loss
+from core_modelling.training.fold_models import FOLD_COLUMN, fit_fold_models
 from core_modelling.training.train_statistics import train_statistics
 
 # `cleared_by`: on a floor row that passed, the statistic that cleared the threshold
@@ -35,19 +35,16 @@ NOISE_COLUMNS = [f"__noise_{i}" for i in range(5)]  # the pruning's yardstick, n
 PRUNING_MODEL = {"learning_rate": 0.1, "num_leaves": 4, "min_child_samples": 20}
 COLUMNS_PER_TREE = 3
 OFFERS_PER_COLUMN = 10
-# With every column offered, 300 trees gave the full count's outcomes in every simulated case at
-# a third of the time at 400 columns; the full count (1,350 there) overfits at ~1,000 events.
-COMPARISON_TREES = 300
 
 
 def screen_features(
-    train: pd.DataFrame, X: pd.DataFrame, encoder: dict, stage2: pd.DataFrame, cfg: UseCaseConfig
+    train: pd.DataFrame, X: pd.DataFrame, encoder: dict, analysis: pd.DataFrame, cfg: UseCaseConfig
 ) -> tuple[list[str], pd.DataFrame, pd.DataFrame]:
     """`(the features left in the encoder's order, the screen's rows stacked, the train
     statistics)`: the cluster rule and the floor, the rules that fit no model.
 
     Receives Training's collected train frame `train`, its encoded frame `X` (the encoder's
-    features in order) and the Stage 2 ledger rows. The rules switched on by
+    features in order) and the feature ledger rows. The rules switched on by
     `cfg.training.selection` run in order on what the previous one left; `cfg.features.kept`
     is protected by each. A rule that leaves no feature fails loud, naming itself. The frame's
     order is checked before the rules and after each one.
@@ -57,7 +54,7 @@ def screen_features(
     rules, kept = cfg.training.selection, list(cfg.features.kept)
     features, tables = list(X.columns), []
     if rules.cluster:
-        tables.append(apply_cluster_rule(statistics, stage2, features, kept))
+        tables.append(apply_cluster_rule(statistics, analysis, features, kept))
         features = _remaining(X, encoder, features, tables[-1])
     if rules.floor_z is not None:
         tables.append(apply_floor(statistics, features, kept, rules.floor_z))
@@ -92,17 +89,18 @@ def stack_rows(tables: list[pd.DataFrame]) -> pd.DataFrame:
 
 
 def apply_cluster_rule(
-    statistics: pd.DataFrame, stage2: pd.DataFrame, features: list[str], kept: list[str]
+    statistics: pd.DataFrame, analysis: pd.DataFrame, features: list[str], kept: list[str]
 ) -> pd.DataFrame:
-    """One row per feature of `features` (`RULE_COLUMNS`, rule `cluster`): within each Stage 2
-    redundancy cluster among `features`, the member with the highest train `value` (a tie to the
-    first in `features`' order, an unavailable value lowest) is the representative and passes,
-    `threshold` its own value; every other member is dropped (`protected` when kept) with
-    `threshold` the representative's value and, when dropped, `represented_by` its name. A kept
-    member competes like any other. A feature alone in its cluster passes with a null threshold.
+    """One row per feature of `features` (`RULE_COLUMNS`, rule `cluster`): within each
+    redundancy cluster of the feature ledger among `features`, the member with the highest train
+    `value` (a tie to the first in `features`' order, an unavailable value lowest) is the
+    representative and passes, `threshold` its own value; every other member is dropped (`protected`
+    when kept) with `threshold` the representative's value and, when dropped, `represented_by` its
+    name. A kept member competes like any other. A feature alone in its cluster passes with a null
+    threshold.
     """
     value = _by_feature(statistics, ["value"], features, "the train statistics")["value"]
-    cluster = _by_feature(stage2, ["cluster"], features, "the Stage 2 rows")["cluster"]
+    cluster = _by_feature(analysis, ["cluster"], features, "the feature ledger rows")["cluster"]
     members: dict[int, list[str]] = {}
     for name in features:
         if pd.notna(cluster[name]):
@@ -210,44 +208,24 @@ def prune_by_importance(
     `X` is the encoded train frame left by the earlier rules, `encoder` its encoder, `folds`
     the frame's `cv_fold` on the same rows. Five seeded noise columns are appended and
     LightGBM's fold models fitted, sized to that frame (`_pruning_configuration`), under the
-    run's constraints; the candidates are the features whose share is not above the best noise
-    column's (a kept one is `protected`). A best noise share of 0 compares nothing with noise:
-    every feature then passes. The fold models are then fitted twice without the noise, with
-    and without the candidates: the drops stand unless the decision's metric as a loss, the mean
-    over the folds, rose without them, when the candidates are `undone`. The comparison judges
-    the candidates as a set: one needed feature keeps them all, and weak ones go together. Both
-    fits run at the yardstick's tree count, at most `COMPARISON_TREES`, and offer every column
-    to every tree, so they differ only by the candidates: with the yardstick's three columns a
-    tree, the two frames would draw different columns per tree and that chance alone moves the
-    loss. No candidate, no further fit.
+    run's constraints; a feature whose share is not above the best noise column's is dropped
+    (`protected` when kept). A best noise share of 0 compares nothing with noise: every feature
+    then passes. A pruning that would drop every feature fails loud.
     """
     noisy, noisy_encoder = _with_noise(X, encoder, cfg.training.seed)
     configuration = _pruning_configuration(noisy.shape[1])
-    _, contributions = _fold_fit(noisy, y, folds, noisy_encoder, configuration, cfg, threads)
+    contributions = _fold_contributions(noisy, y, folds, noisy_encoder, configuration, cfg, threads)
     share = _contribution_shares(contributions, list(noisy.columns))
     best_noise = float(share[NOISE_COLUMNS].max())
     beaten = [name for name in X.columns if best_noise > 0 and share[name] <= best_noise]
-    candidates = [name for name in beaten if name not in kept]
-    outcome = "dropped"
-    if candidates:
-        rest = [name for name in X.columns if name not in candidates]
-        if not rest:
-            raise ValueError(
-                "pruning: no feature does better than the best noise column, so every feature "
-                "would be dropped; check the target and the candidates"
-            )
-        rest_encoder = select_encoder(encoder, rest)
-        comparison = _comparison_configuration(configuration)
-        loss, _ = _fold_fit(X, y, folds, encoder, comparison, cfg, threads)
-        refit_loss, _ = _fold_fit(X[rest], y, folds, rest_encoder, comparison, cfg, threads)
-        outcome = "undone" if refit_loss > loss else "dropped"
-        print(f"  pruning's comparison: out-of-fold loss {loss:.6f} with the {len(candidates)} "
-              f"candidates, {refit_loss:.6f} without: {outcome}")  # fmt: skip
+    if len([name for name in beaten if name not in kept]) == X.shape[1]:
+        raise ValueError(
+            "pruning: no feature does better than the best noise column, so every feature "
+            "would be dropped; check the target and the candidates"
+        )
     rows = []
     for name in X.columns:
-        verdict = (
-            "passed" if name not in beaten else (outcome if name in candidates else "protected")
-        )
+        verdict = "passed" if name not in beaten else ("protected" if name in kept else "dropped")
         rows.append(_row(name, "prune", float(share[name]), best_noise, verdict))
     return pd.DataFrame(rows, columns=RULE_COLUMNS)
 
@@ -265,13 +243,6 @@ def _pruning_configuration(columns: int) -> dict:
     }
 
 
-def _comparison_configuration(configuration: dict) -> dict:
-    """The undo check's configuration from the yardstick's (`_pruning_configuration`): every
-    column offered to every tree, the tree count capped at `COMPARISON_TREES`."""
-    trees = min(configuration["n_estimators"], COMPARISON_TREES)
-    return {**configuration, "colsample_bytree": 1.0, "n_estimators": trees}
-
-
 def _with_noise(X: pd.DataFrame, encoder: dict, seed: int) -> tuple[pd.DataFrame, dict]:
     """`X` with the `NOISE_COLUMNS` appended (uniform random numbers drawn with `seed`) and the
     encoder extended by them as numeric entries, in the same order. The gate has refused a
@@ -282,7 +253,7 @@ def _with_noise(X: pd.DataFrame, encoder: dict, seed: int) -> tuple[pd.DataFrame
     return pd.concat([X, noise], axis=1), {**encoder, "features": [*encoder["features"], *entries]}
 
 
-def _fold_fit(
+def _fold_contributions(
     X: pd.DataFrame,
     y: np.ndarray,
     folds: pd.DataFrame,
@@ -290,24 +261,20 @@ def _fold_fit(
     configuration: dict,
     cfg: UseCaseConfig,
     threads: int,
-) -> tuple[float, np.ndarray]:
-    """LightGBM's fold models on `X` at `configuration` merged over its fixed parameters, under
-    the run's constraints on the features in the frame: `(the decision's metric as a loss out
-    of fold, the mean over the folds; the out-of-fold contributions, base value last)`."""
+) -> np.ndarray:
+    """The out-of-fold contributions (base value last) of LightGBM's fold models on `X` at
+    `configuration` merged over its fixed parameters, under the run's constraints on the
+    features in the frame."""
     check_order(X, encoder)
     monotone = {name: d for name, d in cfg.training.monotone.items() if name in X.columns}
     fixed = FAMILIES["lgbm"].fixed_params(
         cfg.task, cfg.training.objective, encoder, monotone, cfg.training.seed, threads,
         cfg.training.tweedie_variance_power,
     )  # fmt: skip
-    margins, contributions = fit_fold_models(
+    _, contributions = fit_fold_models(
         X, y, folds, "lgbm", {**fixed, **configuration}, cfg.task, threads
     )
-    loss = out_of_fold_loss(
-        cfg.decision.metric, y, margins, folds[FOLD_COLUMN].to_numpy(),
-        uncalibrated(cfg.training.objective), cfg.task,
-    )  # fmt: skip
-    return loss, contributions
+    return contributions
 
 
 def _contribution_shares(contributions: np.ndarray, columns: list[str]) -> pd.Series:

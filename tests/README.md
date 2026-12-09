@@ -43,7 +43,7 @@
   the plain run beats the single-feature baseline on validation and stays within two standard
   errors of the oracle's AUC; a run with the strongest leak trap kept by a person beats the
   oracle; observed to expected is within 10% with and without `negative_downsampling`. They
-  share `dev`'s EDA and Feature Checks with the trap test (`dev_stage2`), each run on its own
+  share `dev`'s EDA and Feature Checks with the trap test (`dev_analysis`), each run on its own
   copy of their folder: with the trap test, 20 passed in 6 min 45 s on the 8 GB laptop. They run in the default suite; skip them in a quick loop as `traps` is:
   `pytest -m "not slow and not traps and not acceptance"`.
 - The `slow` marker also holds the four model families through the search, each with its round

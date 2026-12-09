@@ -31,7 +31,7 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
   `list_runs`, `show_run`, `compare_runs` and the sign-off read them; `register` (M2.4) will
   copy the bundle unchanged.
 - **One contract for a run folder.** `open_run_folder` reads `run.json`, the bundle,
-  `training.json`, the per-run ledger and the `stage2/` copy once and checks them against
+  `training.json`, the per-run ledger and the `analysis/` copy once and checks them against
   plain data before any Spark work, so a run a reader cannot use is refused at the start,
   naming the file, what it lacks and what to do.
 
@@ -55,10 +55,11 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
   - `bundle.json`,
   - `manifest.json`;
 - `ledger_run.parquet` with its sidecar: the per-run feature ledger ([feature ledger](feature_ledger.md));
-- `stage2/`: the run's own copy of what it needs from Stage 2: every candidate's ledger rows
-  (without the ledger's sidecar), EDA's `cells`, `edges`, `bins` and `levels` tables of the
-  final features, and `_stage2.json`, the copy's own `stage2_copy_schema_version` and which
-  versions and runs it copied ([training](training.md#what-training-writes));
+- `analysis/`: the run's own copy of what it needs from EDA and Feature Checks: every
+  candidate's ledger rows (without the ledger's sidecar), EDA's `cells`, `edges`, `bins` and
+  `levels` tables of the final features, and `_analysis.json`, the copy's own
+  `analysis_copy_schema_version` and which versions and runs it copied
+  ([training](training.md#what-training-writes));
 - `training/`: written last, the commit marker of a trained run ([training](training.md));
 - `evaluation/`: written whole by each Evaluation ([evaluation](evaluation.md)).
 
@@ -75,10 +76,10 @@ and the stage goes on to write its `run` entry.
 Every later reader opens a run folder through `open_run_folder` in `run_artifacts.py`, which
 needs neither FLAML nor Training's code (two tests in `tests/test_code_rules.py` enforce it).
 1. It reads `run.json` (its version, `RUN_KEYS`), builds the bundle from its files with
-   `model_hash` recomputed, and reads `training.json`, the per-run ledger and the `stage2/`
+   `model_hash` recomputed, and reads `training.json`, the per-run ledger and the `analysis/`
    copy, each once; `training/resolved_config.yml`, which `compare_runs` reads, must exist.
    Every JSON it opens is checked as it is parsed: `run.json` by `_readable_record`, the stage
-   json, the per-run ledger's sidecar and `_stage2.json` by `artifacts.read_json(path, fix)`.
+   json, the per-run ledger's sidecar and `_analysis.json` by `artifacts.read_json(path, fix)`.
    A truncated file, or one that holds no JSON object, is refused naming the path and what to
    do.
 2. It checks them against the contract: the keys and nested keys a later stage reads, and
@@ -145,9 +146,9 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
   incomplete; an unreadable `run.json` is listed and passed over; an older run taken names the
   newer runs passed over.
 - The contract: a folder Training wrote is accepted, a missing nested key is refused by name;
-  the `stage2/` copy reads back and a copy of another version is refused.
+  the `analysis/` copy reads back and a copy of another version is refused.
 - The run folder's contract (`tests/test_run_contract.py`): the run folder the suite writes is
-  accepted, its per-run ledger and `stage2/` copy read, and damaged copies are refused by name
+  accepted, its per-run ledger and `analysis/` copy read, and damaged copies are refused by name
   ([test harness](test_harness.md#the-run-folders-contract)).
 
 ## Level 3: Details
@@ -180,11 +181,17 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
    logs are read leniently for this (`audit_log.read_run_ids`: only each entry's `run_id`), so
    an entry a newer framework version wrote stops no Training; a file that is not JSON, or a
    `run_id` that is no run number, still fails, since a number must never be given twice.
-7. **Versioned** (`CLAUDE.md` §2): `bundle_schema_version`, `manifest_schema_version`,
-   `run_schema_version` and the encoder's `schema_version`, each 1. A reader refuses another
-   version and names the fix. Until 1.0 the tests open the run folder this version writes; from
-   1.0 a frozen run folder per format version is stored with the tests and every later version
-   must read it ([test harness](test_harness.md#the-run-folders-contract)).
+7. **Versioned** (`CLAUDE.md` §2): `bundle_schema_version`, `manifest_schema_version` and the
+   encoder's `schema_version`, each 1, and `run_schema_version` 2. A reader refuses another
+   version and names the fix. The run folder's other pieces carry their own versions, owned by
+   the docs that describe them: `training.json` at Training's stage format 3 and the
+   `analysis/` copy at `analysis_copy_schema_version` 1
+   ([training](training.md#what-training-writes)), the per-run ledger at
+   `ledger_run_schema_version` 3 ([feature ledger](feature_ledger.md#the-per-run-part)).
+   `open_run_folder` refuses each at another version, so a run trained before Training's
+   format 3 is trained again. Until 1.0 the tests open the run folder this version writes;
+   from 1.0 a frozen run folder per format version is stored with the tests and every later
+   version must read it ([test harness](test_harness.md#the-run-folders-contract)).
 8. **Task-agnostic shapes:** the output columns are `margin`, `score_raw` and `score` for both
    tasks; the calibration has one shape for both.
 9. **Local paths only in M2.3;** the HDFS transport arrives in M2.4 for every artifact at once
@@ -193,13 +200,13 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
 ### `run.json`
 | Key | Holds |
 |---|---|
-| `run_schema_version` | `1` |
+| `run_schema_version` | `2` |
 | `run_id` | the run number, `r007` |
 | `use_case`, `entity` | whose run it is |
 | `started_at`, `started_by` | UTC time and the person, as the audit log names one |
 | `config_hash`, `data_definition_hash`, `resolved_input_hash`, `replayed_to`, `hash_version` | the resolved config's identity, the same keys every stage json carries |
-| `training_settings_digest`, `training_settings` | the digest of the settings Training reads and their values ([config](config.md#the-modelling-fields-stage-3)); Evaluation finds its run by this and the data-definition hash |
-| `stage2` | the run tokens of the EDA and Feature Checks runs it was trained against |
+| `training_settings_digest`, `training_settings` | the digest of the settings Training reads and their values ([config](config.md#the-modelling-fields)); Evaluation finds its run by this and the data-definition hash |
+| `analysis` | the run tokens of the EDA and Feature Checks runs it was trained against |
 | `sources_digest` | where the data physically was, as in every stage json (D-137) |
 | `framework_version` | the version that trained |
 
@@ -233,12 +240,12 @@ settings key may hold a dot (`features.order`).
 | `SAMPLED_PATH` | `sampling/true_rate`, when `sampling.method` is not null |
 | `SEARCH_KEYS` | `family`, `trials` and `seconds` in each family's record of `search` |
 | `TRAINING_TABLE_COLUMNS` | each of Training's tables with the columns a later stage reads; the explanation sample also each final feature's value and contribution |
-| `STAGE2_COPY_SCHEMA_VERSION`, `STAGE2_COLUMNS` | the `stage2/` copy's version and its frozen columns per table (`read_stage2_copy`; [training](training.md#what-training-writes)) |
+| `ANALYSIS_COPY_SCHEMA_VERSION`, `ANALYSIS_COLUMNS` | the `analysis/` copy's version and its frozen columns per table (`read_analysis_copy`; [training](training.md#what-training-writes)) |
 | `LEDGER_RUN_SCHEMA_VERSION` | the per-run ledger's version (`read_run_ledger`; [feature ledger](feature_ledger.md)) |
 
 A table is checked from its parquet footer, so no row is read. `CARRIED_TABLES` names the
-three tables Evaluation stores again under `evaluation/tables/` (`training_signoff`,
-`training_trials`, `training_explanation_sample`).
+four tables Evaluation stores again under `evaluation/tables/` (`training_signoff`,
+`training_trials`, `training_explanation_sample`, `training_drop_refit`).
 
 ### `bundle.json`
 | Key | Holds |
@@ -326,8 +333,9 @@ Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version`
   is a probability at the sampled rate: its order is usable, its level is not.
 - `uncalibrated(objective)` is the calibration that changes nothing, `{link, method: "none",
   parameters: {}, offset: 0.0}` with the objective's link. Training passes it to
-  `apply_calibration` wherever a margin must be read as `score_raw` before any calibration is
-  fitted: pruning's loss and the calibration fits themselves.
+  `apply_calibration` wherever a margin must be read as `score_raw` outside the fitted
+  calibration: the judged-model check, drop and refit's loss and the calibration fits
+  themselves.
 - `offset` is the prior-shift offset, `logit(true rate) − logit(sampled rate)`: zero without
   sampling and under `client_sample`, and always zero for regression (`CLAUDE.md` §4.7).
 - The evidence behind the numbers (the two rates, the out-of-fold log loss of each method, the
@@ -387,7 +395,7 @@ score_frame(bundle, frame, threads=None) -> pd.DataFrame         # public: margi
 score_spark(folder, rows, keep) -> DataFrame
 
 models_dir(env, cfg, *parts) -> str
-create_run(env, resolved, entity, stage2) -> str                 # stage2: the EDA and Feature Checks run tokens
+create_run(env, resolved, entity, analysis) -> str               # analysis: the EDA and Feature Checks run tokens
 read_run(env, cfg, run) -> dict
 read_run_record(folder) -> dict                                  # fails with why and RECORD_FIX
 find_run(env, resolved, entity, run=None) -> tuple[str, list[str]]  # the run, the runs passed over

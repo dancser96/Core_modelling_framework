@@ -419,12 +419,18 @@ def _regression_client_support(
     return units * events / total, units * non_events / total
 
 
+def few_events(clients: int, rows: int) -> bool:
+    """Whether the fold metric is noisy at this size: fewer than `FEW_CONVERTING_CLIENTS`
+    distinct clients with a non-zero target, or fewer than `FEW_POSITIVE_ROWS` such rows. EDA's
+    window warning and Training's train-split warning both read it."""
+    return clients < FEW_CONVERTING_CLIENTS or rows < FEW_POSITIVE_ROWS
+
+
 def few_events_warning(clients: int, rows: int, kind: str, where: str) -> str | None:
-    """The warning that the fold metric is noisy, or None: fewer than `FEW_CONVERTING_CLIENTS`
-    distinct `clients` with a `kind` target, or fewer than `FEW_POSITIVE_ROWS` such `rows`,
-    `where` they were counted (the window, the train split). It never advises fewer folds,
-    which bias the estimate down and buy no precision."""
-    if clients >= FEW_CONVERTING_CLIENTS and rows >= FEW_POSITIVE_ROWS:
+    """The warning that the fold metric is noisy (`few_events`), or None, for `clients` and
+    `rows` with a `kind` target `where` they were counted (the window). It never advises fewer
+    folds, which bias the estimate down and buy no precision."""
+    if not few_events(clients, rows):
         return None
     return (
         f"{clients} clients and {rows} rows with a {kind} target {where}, fewer than "
@@ -544,7 +550,7 @@ def _no_perfect_list(n: int, support: int) -> None:
 
 def _binary_calibration_fits(
     margin: np.ndarray, score_raw: np.ndarray, y: np.ndarray, clients: np.ndarray
-) -> tuple[dict[str, dict], dict, list[str]]:
+) -> tuple[dict[str, dict], dict, list[tuple[str, dict]]]:
     """Every binary method's parameters on the out-of-fold margins (`none`, `platt`, `beta`);
     no level evidence and no warning."""
     fits = {"none": {}, "platt": fit_platt(margin, y), "beta": fit_beta(margin, y)}
@@ -553,34 +559,27 @@ def _binary_calibration_fits(
 
 def _regression_calibration_fits(
     margin: np.ndarray, score_raw: np.ndarray, y: np.ndarray, clients: np.ndarray
-) -> tuple[dict[str, dict], dict, list[str]]:
+) -> tuple[dict[str, dict], dict, list[tuple[str, dict]]]:
     """`none` and `mean` (the level factor on `score_raw`, the out-of-fold prediction in the
     target's units), the factor with its interval and `half_total_rows` as the evidence of
-    both, and one warning: the factor is not defined (not positive and finite), its interval
-    is not (a bootstrap replicate whose predictions total 0), or the interval is not within ±5%
-    of it. The method never switches itself."""
+    both, and at most one warning as `(code, facts)`: `level_factor_undefined` (the factor is
+    not positive and finite), `level_factor_no_interval` (a bootstrap replicate whose
+    predictions total 0) or `level_factor_wide` (the interval is not within `LEVEL_WARNING` of
+    it). The method never switches itself."""
     level = level_factor(score_raw, y, clients)
     factor, low, high = level["factor"], level["low"], level["high"]
     evidence = {"factor": factor, "factor_low": low, "factor_high": high,
                 "half_total_rows": level["half_total_rows"]}  # fmt: skip
     warnings = []
     if not (np.isfinite(factor) and factor > 0):
-        warnings.append(
-            "the level factor is not defined for this target: its total, or the predictions' "
-            "total, is not positive"
-        )
+        warnings.append(("level_factor_undefined", {"factor": float(factor)}))
     elif level["zero_replicates"]:
-        warnings.append(
-            f"the level factor {factor:.3f} has no interval: {level['zero_replicates']} of the "
-            "bootstrap's replicates drew clients whose predictions total 0, so the factor is "
-            "undefined there; the level of this target rests on very few clients"
-        )
+        facts = {"factor": float(factor), "zero_replicates": int(level["zero_replicates"])}
+        warnings.append(("level_factor_no_interval", facts))
     elif not (low >= (1 - LEVEL_WARNING) * factor and high <= (1 + LEVEL_WARNING) * factor):
-        warnings.append(
-            f"the level factor {factor:.3f} has the 95% interval {low:.3f} … {high:.3f}: the "
-            "level of this target is decided by a few rows; the factor, and any model's level, "
-            "is uncertain; consider a capped target"
-        )
+        facts = {"factor": float(factor), "factor_low": float(low), "factor_high": float(high),
+                 "limit": LEVEL_WARNING}  # fmt: skip
+        warnings.append(("level_factor_wide", facts))
     return {"none": {}, "mean": {"factor": factor}}, evidence, warnings
 
 
@@ -601,8 +600,6 @@ TASK_SPECS = {
         "concordance_se": _binary_se,
         "client_support": _binary_client_support,
         "events_warning": partial(_events_warning, support=BINARY_SUPPORT, kind="positive"),
-        # (clients, rows, where) -> the fold metric's noise warning, or None
-        "few_events_warning": partial(few_events_warning, kind="positive"),
         "support_name": BINARY_SUPPORT,
         "base_rate_views": _binary_headline,
         "shrinkage_rows": _binary_shrinkage_rows,
@@ -620,7 +617,8 @@ TASK_SPECS = {
         "perfect_list": _binary_perfect_list,
         # the client folds deal the converting clients in turn, so every fold holds its share
         "balanced_folds": True,
-        # (margin, score_raw, y, clients) -> (parameters by method, evidence, warnings)
+        # (margin, score_raw, y, clients) -> (parameters by method, evidence, warnings as
+        # `(code, facts)`, which `training/calibrate.py` makes records of)
         "calibration_fits": _binary_calibration_fits,
         "calibration_loss": "log_loss",  # each method's out-of-fold loss in the table
         "flaml_task": "classification",  # FLAML's name for the search's task
@@ -702,7 +700,6 @@ TASK_SPECS = {
         "concordance_se": _regression_se,
         "client_support": _regression_client_support,
         "events_warning": partial(_events_warning, support=REGRESSION_SUPPORT, kind="non-zero"),
-        "few_events_warning": partial(few_events_warning, kind="non-zero"),
         "support_name": REGRESSION_SUPPORT,
         "base_rate_views": _regression_headline,
         "shrinkage_rows": _regression_shrinkage_rows,

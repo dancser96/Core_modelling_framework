@@ -43,8 +43,10 @@ from core_modelling.sources import feature_source_names, source_name
 # run's `run_token` (11-10), 3 the sources' digest (11-11), 4 EDA's digest narrowed to the
 # decision fields it reads (11-13), 5 EDA's `edges` table, the numeric bin edges at full
 # precision (11-16), so a json stored before reruns EDA, then Feature Checks. Training and
-# Evaluation: 2 the audit-fix build's tables and keys (11-23).
-STAGE_SCHEMA_VERSIONS = {"eda": 5, "feature_checks": 4, "training": 2, "evaluation": 2}
+# Evaluation: 2 the audit-fix build's tables and keys (11-23), 3 the warnings as records, the
+# `analysis/` copy's name, Training's `drop_refit` table and Evaluation's permutation and
+# effects columns (11-24), so a run trained before is trained again.
+STAGE_SCHEMA_VERSIONS = {"eda": 5, "feature_checks": 4, "training": 3, "evaluation": 3}
 STAMP_KEYS = ("schema_version", "stage", "framework_version", "written_at", "tables")
 HOUSEKEEPING_KEYS = ("entity", "config_hash", "data_definition_hash", "resolved_input_hash",
                      "hash_version", "replayed_to")  # fmt: skip

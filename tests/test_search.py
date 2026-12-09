@@ -35,7 +35,7 @@ from core_modelling.training.search import (
     check_spaces,
     search_families,
 )
-from core_modelling.training.search_space import RANGES, family_space
+from core_modelling.training.search_space import RANGES, family_space, fit_parameters
 
 CLIENTS, FOLDS, TRIALS, SEED = 900, 3, 6, 7
 FEATURES = ["x1", "x2", "x3", "grade", "region"]
@@ -311,9 +311,17 @@ def test_the_judged_model_check_runs_over_every_dealing(
 ) -> None:
     """At two dealings the framework's fold models of both dealings give the loss FLAML
     averaged for the best trial, so the check runs at every `fold_repeats` and its record says
-    what it compared."""
+    what it compared. The best trial's searched values alone rebuild the kept parameters over
+    the fixed ones, as drop and refit rebuilds them for fewer columns."""
     search, _ = searched
-    train, X, _ = data
+    train, X, encoder = data
+    training = cfg.training
+    fixed = FAMILIES["lgbm"].fixed_params("binary", training.objective, encoder, MONOTONE, SEED, 1,
+                                          training.tweedie_variance_power)  # fmt: skip
+    assert fit_parameters(fixed, search.spaces["lgbm"], search.configuration) == search.parameters
+    assert search.configuration == json.loads(
+        search.trials.loc[search.trials["fold_loss"].idxmin(), "configuration"]
+    )
     y, folds = train["target"].to_numpy(), train[FOLD_COLUMNS]
     margins, _ = fit_fold_models(X, y, folds, "lgbm", search.parameters, "binary", 1)
     own = every_dealing_loss(X, y, folds, margins, "lgbm", search.parameters, cfg, 1)
@@ -341,7 +349,10 @@ def test_a_kept_model_the_search_did_not_judge_is_refused(
         check_judged_model(search, judged + 1e-3, False, 2)
     record, (warning,) = check_judged_model(search, judged + 1e-3, True, 2)
     assert not record["agrees"]
-    assert f"{judged:.6f}" in warning and "training.time_budget_s" in warning
+    assert warning["code"] == "judged_model_differs" and f"{judged:.6f}" in warning["text"]
+    assert "training.time_budget_s" in warning["why"]
+    assert warning["what_to_do"].startswith("leave training.time_budget_s unset; training.max_iter")
+    assert warning["values"]["fold_models_loss"] == judged + 1e-3
 
 
 def test_a_time_budget_caps_the_search_without_promising_a_count(

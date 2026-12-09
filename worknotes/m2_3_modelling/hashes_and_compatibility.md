@@ -147,6 +147,7 @@ answer for a pre-release and the wrong one from 1.0 on.
    the client id's text form is part of the identity.
 
 ## 7. Questions
+_Answered by the EDS on 2026-11-24: all three at their defaults (`docs/roadmap.md` OD-29)._
 
 **Q687. Hashes over set fields only, with frozen defaults (proposal 1)?** It changes every
 stored hash once, so it must land before 1.0's first row in the bank. *Default:* yes, built in

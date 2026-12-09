@@ -1,6 +1,7 @@
 """Tests of the explanation charts on constructed contributions: each figure builds for numeric
 and categorical features, the row-level charts keep their cap and seed, a missing value is
-grey, the waterfall adds up, and the package never imports `shap`."""
+grey, the waterfall adds up, the loss chart leaves out a rise a cluster lacks, and the package
+never imports `shap`."""
 
 import ast
 from pathlib import Path
@@ -16,6 +17,7 @@ from core_modelling.reporting.explain_charts import (
     beeswarm,
     dependence,
     importance_bar,
+    importance_losses,
     waterfall,
 )
 from core_modelling.reporting.model_charts import part_colour
@@ -229,3 +231,16 @@ def test_hovers_format_numbers_in_the_template_and_carry_no_text_per_point() -> 
     assert all(trace.text is None for trace in scatter.data)
     assert swarm.layout.yaxis.title.text == "Feature"
     assert importance_bar(contributions).layout.yaxis.title.text == "Feature"
+
+
+def test_the_loss_chart_draws_each_rise_with_its_spread_and_skips_a_missing_one() -> None:
+    """Shuffled and dropped are one trace each, their error bars the standard deviations; a
+    cluster without a drop and refit has no second marker; a table lacking a column fails."""
+    table = pd.DataFrame({"name": ["a + 1", "c"], "shuffled": [0.1, 0.02],
+                          "shuffled_sd": [0.01, 0.03], "dropped": [0.05, np.nan],
+                          "dropped_sd": [0.02, np.nan]})  # fmt: skip
+    shuffled, dropped = importance_losses(table).data
+    assert list(shuffled.y) == ["a + 1", "c"] and list(shuffled.error_x.array) == [0.01, 0.03]
+    assert list(dropped.y) == ["a + 1"] and list(dropped.x) == [0.05]
+    with pytest.raises(ValueError, match="lacks the columns"):
+        importance_losses(table.drop(columns="dropped_sd"))

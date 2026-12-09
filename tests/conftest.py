@@ -4,7 +4,7 @@ trained runs, and an audit-log entry builder.
 
 The unit preset is generated in memory once and written to disk once. The dev preset is written
 once per session by a separate process, with an environment file on it, and run through Target
-Factory, EDA and Feature Checks once (`dev_stage2`) for the trap acceptance test
+Factory, EDA and Feature Checks once (`dev_analysis`) for the trap acceptance test
 (`test_traps.py`) and the modelling acceptance tests (`test_modelling_acceptance.py`). The
 canonical dataset is written once per session by a separate process (`python -m synthetic`),
 for the slow tests (`pytest -m slow`). Each slow test checks one family of it in a separate
@@ -55,7 +55,8 @@ from synthetic.generate import generate_mart
 from synthetic.output import load_truth, write_mart
 
 ENTITY = "entity_a"
-# the two example configs, frozen copies, that the dev preset's Stage 2 runs (`dev_stage2`)
+# the two example configs, frozen copies, that the dev preset's EDA and Feature Checks runs
+# (`dev_analysis`)
 DEV_CONFIGS = [Path(__file__).resolve().parent / "conf" / name
                for name in ("cc_acquisition.yml", "td_acquisition.yml")]  # fmt: skip
 QUICK_SEARCH = {"estimator_list": ["lgbm"], "max_iter": 4}  # a search of seconds, for the tests
@@ -393,7 +394,7 @@ def dev_env_file(dev_output: tuple[str, dict], tmp_path_factory: pytest.TempPath
 
 
 @pytest.fixture(scope="session")
-def dev_stage2(spark: SparkSession, dev_env_file: str) -> dict[str, str]:
+def dev_analysis(spark: SparkSession, dev_env_file: str) -> dict[str, str]:
     """Target Factory on `DEV_CONFIGS` (one model input), then EDA and Feature Checks per
     config, on the dev preset under `dev_env_file`, once per session: each config's Feature
     Checks folder, by use case. The trap test reads them; a module that trains or decides works

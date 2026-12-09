@@ -30,12 +30,12 @@ from core_modelling.evaluation.baselines import (
 )
 from core_modelling.evaluation.drift_reference import _feature_shares, build_drift_reference
 from core_modelling.evaluation.tables import MEAN, metric_rows, metric_tables
-from core_modelling.run_artifacts import STAGE2_COLUMNS, read_stage2_copy
+from core_modelling.run_artifacts import ANALYSIS_COLUMNS, read_analysis_copy
 from core_modelling.statistics.distributions import psi
 from core_modelling.statistics.metrics import binary_metrics, binned_concordance
 from core_modelling.statistics.score_cells import POOLED, bin_quantiles
 from core_modelling.tasks import TASK_SPECS
-from core_modelling.training.gate import Stage2, save_stage2
+from core_modelling.training.gate import Analysis, save_analysis
 
 BINARY_GRID = TASK_SPECS["binary"]["score_grid"]
 REGRESSION_GRID = TASK_SPECS["regression"]["score_grid"]
@@ -299,29 +299,29 @@ def test_the_single_feature_is_chosen_from_the_ledgers_alone() -> None:
     """No row argument exists; the unordered categorical with the highest concordance is
     passed over for the best numeric or ordered one, whose direction comes along."""
     assert list(inspect.signature(choose_single_feature).parameters) == [
-        "run_ledger", "stage2_ledger", "order"
+        "run_ledger", "analysis_ledger", "order"
     ]  # fmt: skip
     run_ledger = pd.DataFrame({
         "feature": ["channel", "income", "tier", "age"],
         "train_concordance": [0.80, 0.62, 0.70, np.nan], "train_sign": [1, 1, -1, 0],
     })  # fmt: skip
     kinds = ["categorical", "numeric", "categorical", "numeric"]
-    stage2 = pd.DataFrame({"feature": ["channel", "income", "tier", "age"], "kind": kinds})
-    choice = choose_single_feature(run_ledger, stage2, {"tier": ["low", "mid", "high"]})
+    analysis = pd.DataFrame({"feature": ["channel", "income", "tier", "age"], "kind": kinds})
+    choice = choose_single_feature(run_ledger, analysis, {"tier": ["low", "mid", "high"]})
     assert choice == {"feature": "tier", "kind": "ordered", "sign": -1,
                       "levels": ["low", "mid", "high"], "train_concordance": 0.70}  # fmt: skip
-    assert choose_single_feature(run_ledger, stage2, {})["feature"] == "income"
-    assert choose_single_feature(run_ledger.iloc[[0, 3]], stage2, {}) is None
+    assert choose_single_feature(run_ledger, analysis, {})["feature"] == "income"
+    assert choose_single_feature(run_ledger.iloc[[0, 3]], analysis, {}) is None
 
 
-def test_a_run_feature_without_a_stage2_ledger_row_is_refused() -> None:
+def test_a_run_feature_without_an_analysis_ledger_row_is_refused() -> None:
     """The single feature is chosen from the two ledgers: a feature of the run's ledger that the
-    Stage 2 copy has no row for fails, naming it, rather than being passed over."""
+    `analysis/` copy has no row for fails, naming it, rather than being passed over."""
     run_ledger = pd.DataFrame({"feature": ["income", "age"], "train_concordance": [0.6, 0.7],
                                "train_sign": [1, 1]})  # fmt: skip
-    stage2 = pd.DataFrame({"feature": ["income"], "kind": ["numeric"]})
-    with pytest.raises(ValueError, match=r"the Stage 2 ledger has no row for \['age'\]"):
-        choose_single_feature(run_ledger, stage2, {})
+    analysis = pd.DataFrame({"feature": ["income"], "kind": ["numeric"]})
+    with pytest.raises(ValueError, match=r"the feature ledger has no row for \['age'\]"):
+        choose_single_feature(run_ledger, analysis, {})
 
 
 def test_metric_tables_refuse_cells_and_a_population_they_cannot_read(
@@ -349,16 +349,16 @@ def test_metric_tables_refuse_cells_and_a_population_they_cannot_read(
 
 
 def test_the_drift_reference_refuses_a_copy_that_misses_a_period_or_holds_a_stray_bin() -> None:
-    """From a hand-made `stage2/` copy: a feature with no cells in one of the window's periods,
+    """From a hand-made `analysis/` copy: a feature with no cells in one of the window's periods,
     and cells in a bin its EDA edges do not have, are refused, naming the feature."""
     cells = pd.DataFrame({"feature": ["income"], "lagged": [False], "period": ["2024-01"],
                           "bin": ["< 10"], "bin_order": [0], "n": [10]})  # fmt: skip
-    stage2 = {"cells": cells,
+    analysis = {"cells": cells,
               "edges": pd.DataFrame({"feature": ["income"], "position": [0], "edge": [10.0]}),
               "ledger": pd.DataFrame({"feature": ["income"], "kind": ["numeric"]})}  # fmt: skip
     with pytest.raises(ValueError, match=r"no cells of 'income' in \['2024-02'\]"):
-        _feature_shares(stage2, ["income"], ["2024-01", "2024-02"])
-    stray = {**stage2, "cells": cells.assign(bin_order=5)}
+        _feature_shares(analysis, ["income"], ["2024-01", "2024-02"])
+    stray = {**analysis, "cells": cells.assign(bin_order=5)}
     with pytest.raises(ValueError, match=r"'income' has cells in bins \[5\] outside its EDA bins"):
         _feature_shares(stray, ["income"], ["2024-01"])
 
@@ -435,7 +435,7 @@ def test_baseline_loss_is_decided_from_the_form_and_the_columns_facts(
 def test_the_drift_reference_is_accepted_by_psi(
     tmp_path: Path, built: tuple[pd.DataFrame, dict[str, pd.DataFrame]]
 ) -> None:
-    """From a saved `stage2/` copy and the test part's score counts: each feature's and the
+    """From a saved `analysis/` copy and the test part's score counts: each feature's and the
     score's shares cover a fixed bin list per period and pooled, sum to 1, and go into `psi`
     against a window period."""
     rows, _ = built
@@ -452,23 +452,23 @@ def test_the_drift_reference_is_accepted_by_psi(
               "ledger": pd.DataFrame({"feature": ["income", "channel"],
                                       "kind": ["numeric", "categorical"]})}  # fmt: skip
     # the copy's frozen columns, the ones this test does not fill left null
-    tables = {name: table.reindex(columns=list(STAGE2_COLUMNS[name]))
+    tables = {name: table.reindex(columns=list(ANALYSIS_COLUMNS[name]))
               for name, table in tables.items()}  # fmt: skip
-    stage2 = Stage2(
+    analysis = Analysis(
         eda_meta={"schema_version": STAGE_SCHEMA_VERSIONS["eda"]},
         eda_tables={name: tables[name] for name in ("cells", "edges", "bins", "levels")},
         feature_checks_meta={},
         ledger=tables["ledger"],
         tokens={"eda": "a", "feature_checks": "b"},
     )
-    save_stage2(str(tmp_path / "stage2"), stage2, ["income", "channel"])
+    save_analysis(str(tmp_path / "analysis"), analysis, ["income", "channel"])
     test = rows.loc[(rows["part"] == "test") & rows["period"].isin(["2024-01", "2024-02"])]
     score_cells = _cells(test, [], bin_quantiles(BINARY_GRID), "log_loss")
     first = score_cells.loc[(score_cells["replicate"] == 0) & (score_cells["part"] == "test")]
     counts = first.groupby(["period", "score_bin"], as_index=False).agg(
         rows=("rows", "sum"), score_min=("score_min", "min"), score_max=("score_max", "max")
     )
-    copy = read_stage2_copy(str(tmp_path))
+    copy = read_analysis_copy(str(tmp_path))
     reference = build_drift_reference(copy, counts, ["income", "channel"])
     features = reference["features"]
     assert set(features.loc[features["feature"] == "channel", "bin"]) == {

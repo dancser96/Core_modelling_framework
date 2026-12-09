@@ -1,5 +1,5 @@
 # Feature ledger
-**Status:** built (spec settled 2026-11-02; `ledger.py` built in Stage 2's m1.5, 2026-11-03; EDA writes the identity and EDA columns since 2026-11-04, Stage 2 major step 2; the identity column `source` and `ledger_schema_version` 2 since 2026-11-06; the sidecar's run tokens and `ledger_schema_version` 3 since 2026-11-10; Feature Checks writes its columns since 2026-11-06, major step 3; the per-run part specified 2026-11-13 and built 2026-11-16, M2.3 major step 2) · **Legacy:** none (the crunch had only `features_include` / `features_exclude`)
+**Status:** built (spec settled 2026-11-02; `ledger.py` built in M2.2's m1.5, 2026-11-03; EDA writes the identity and EDA columns since 2026-11-04, M2.2 major step 2; the identity column `source` and `ledger_schema_version` 2 since 2026-11-06; the sidecar's run tokens and `ledger_schema_version` 3 since 2026-11-10; Feature Checks writes its columns since 2026-11-06, major step 3; the per-run part specified 2026-11-13 and built 2026-11-16, M2.3 major step 2) · **Legacy:** none (the crunch had only `features_include` / `features_exclude`)
 **Related:** [EDA](eda.md) · [feature checks](feature_checks.md) · [training](training.md) ·
 [evaluation](evaluation.md) · [model bundle](model_bundle.md) (the run folder) · [config](config.md) (the
 decision audit log) · [reporting](reporting.md) · D-030, D-031, D-043, D-125, D-134, D-135, D-136,
@@ -25,7 +25,7 @@ D-125).
 - **Derived at render time, never stored:** `held`, `kept`, `excluded` and `verdict`, read from
   the resolved config (the audit log replayed: `features.held`, `excluded`, `kept`) whenever a
   report, the sign-off view or Training reads the ledger, so they can never go stale.
-- **Who reads:** both Stage 2 reports, the notebooks (`StageResult.ledger`), Training (through
+- **Who reads:** both reports, the notebooks (`StageResult.ledger`), Training (through
   `resolve_features`, the feature set it trains on), the sign-off view and the model card.
 - **The per-run part** is a separate file per training run, `<use_case>/06_models/r007/ledger_run.parquet`:
   one row per feature that entered selection, with each rule's outcome, use in the model,
@@ -45,16 +45,16 @@ This spec settles OD-11 (the ledger's shape).
   `keep`, `exclude` and `include` and the framework's `flag` entries are joined in when the ledger
   is read (D-125, D-134).
 - **Training's per-run part** is its own file in the run folder, `<use_case>/06_models/r007/`,
-  joined on `feature`, so two training runs on one data definition share the Stage 2 file and
+  joined on `feature`, so two training runs on one data definition share the ledger file and
   never rewrite it. Training writes it once, before its `training/` folder; Evaluation never
   rewrites it and keeps its own per-feature numbers in a table under `evaluation/`.
 - **The reports and the model card render it:** the EDA report's appendix shows the identity and
   EDA columns; the Feature Checks report's core shows every column with the decisions; the model
   card (M2.3/M2.4) summarises it ("held: n features with open flags"; [reporting](reporting.md)).
   The sign-off view, the model results report and the card read the per-run part beside the
-  run's own copy of the Stage 2 rows.
+  run's own copy of the ledger rows.
 
-### The file through a Stage 2 run and a rerun
+### The file through an EDA and Feature Checks run and a rerun
 1. EDA resolves the candidates, finds the lineage and unsupported columns, decides the kinds and
    calls `create_ledger`; it adds its ranking columns with `add_columns(..., stage="eda")`.
 2. EDA saves it with `save_ledger` **before** it writes its `eda/` folder, so `eda.json` is the
@@ -98,9 +98,9 @@ tests ([config](config.md)). `resolve_features` is tested against hand-built res
 a stage's rerun leaves none of its earlier columns; `save_ledger` refuses a derived column and an
 incomplete meta, and a failed save keeps the previous ledger; another `ledger_schema_version`,
 data definition or stage run token is refused; the list, nullable-int and bool columns survive
-the parquet round trip unchanged. The per-run part: its columns and sidecar; a declared
-constraint against EDA's direction marks the row and raises the warning, and so does a final
-feature the final model never split on.
+the parquet round trip unchanged. The per-run part: its columns and sidecar; a final feature
+the final model never split on raises its warning, and a declared constraint against EDA's
+direction marks the row, and the sign-off table gives the wrong-sign warning for it.
 
 ## Level 3: Details
 
@@ -121,7 +121,7 @@ feature the final model never split on.
    stage; a stage's rerun replaces only its own columns; an EDA rerun starts a new ledger.
 5. **Derived columns are never stored.** `held`, `kept`, `excluded` and `verdict` exist only in
    `render_decisions`' output; `save_ledger` refuses a frame that holds them.
-6. **The per-run part is separate:** Training never writes to the Stage 2 file, and nothing
+6. **The per-run part is separate:** Training never writes to the ledger file, and nothing
    rewrites the per-run file once Training has written it ([below](#the-per-run-part)).
 7. **Task-agnostic column names.** One column set for every task: `concordance`, never AUC (for a
    binary task it equals the AUC of the binned feature; the definition per task is
@@ -246,16 +246,16 @@ The hold-out rule is [feature checks](feature_checks.md)'s (D-134); in short:
   (`expect`) refuses a ledger from another run: Feature Checks passes EDA's, Training (M2.3) both.
 - Size: one row per candidate and about 40 columns (the canonical synthetic data: about 150
   rows), far below pandas Styler's 262,144-cell render limit.
-- Local paths only in Stage 2; the HDFS transport arrives in M2.4 for every artifact at once
+- Local paths only in M2.2; the HDFS transport arrives in M2.4 for every artifact at once
   (D-136).
 
 ### The per-run part
 `<use_case>/06_models/r007/ledger_run.parquet` with its sidecar, in the run folder ([model
 bundle](model_bundle.md#the-run-folder)).
 1. **One row per feature that entered selection** (Training's feature set from
-   `resolve_features`), keyed by `feature` and joined to the run's own copy of the Stage 2 rows
-   (`stage2/`). Held and excluded features have no row here; the sign-off view lists them from
-   the Stage 2 rows and the audit log.
+   `resolve_features`), keyed by `feature` and joined to the run's own copy of the ledger rows
+   (`analysis/`). Held and excluded features have no row here; the sign-off view lists them from
+   the ledger rows and the audit log.
 2. **Written by Training once,** by `build_run_ledger` and `save_run_ledger`, after the bundle and
    before `training/` (D-139 (a)). A second save into the same run folder is refused. Both files
    go to temporary names first, then are renamed, the parquet first and the sidecar last: the
@@ -265,10 +265,10 @@ bundle](model_bundle.md#the-run-folder)).
 4. **Evaluation never rewrites it.** Its per-feature numbers (the test contribution shares, the
    unseen and null shares on test and validation) are a table of its own under `evaluation/`,
    joined when the report is drawn ([evaluation](evaluation.md)).
-5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (2),
-   `framework_version`, `written_at`, `run_id`, `data_definition_hash` and `stage2` (the run
+5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (3),
+   `framework_version`, `written_at`, `run_id`, `data_definition_hash` and `analysis` (the run
    tokens of the EDA and Feature Checks runs the run paired with); `read_run_ledger` refuses
-   another version, as for the Stage 2 file.
+   another version, as for the ledger file.
 
 | Group | Column | Type | Meaning |
 |---|---|---|---|
@@ -300,11 +300,10 @@ bundle](model_bundle.md#the-run-folder)).
   row) and `represents` (the features whose `cluster` row is `dropped` with this one as
   `represented_by`). A `floor` row's `represented_by`, the member that carries a shared null
   pattern ([training](training.md#selection)), stays in the `selection` table and is not
-  carried into `represents`. A `protected` or `undone` row is not a drop.
-- An outcome is `passed`, `dropped`, `protected` (the rule would drop it; a `keep` holds it) or
-  `undone` (pruning only: the decision's metric as a loss, out of fold and averaged over the
-  folds, rose without the candidates, so nothing was pruned). A rule switched off,
-  or one after the rule that dropped the feature, leaves its three columns null.
+  carried into `represents`. A `protected` row is not a drop.
+- An outcome is `passed`, `dropped` or `protected` (the rule would drop it; a `keep` holds it).
+  A rule switched off, or one after the rule that dropped the feature, leaves its three columns
+  null.
 - `direction_agrees` and `monotone_agrees` compare with EDA's direction for a numeric only: a
   categorical's comes from a cross-fitted target encoding and reads `+` whenever there is
   signal, so it says nothing about the order of an ordered categorical. Both are null when there
@@ -319,7 +318,7 @@ bundle](model_bundle.md#the-run-folder)).
 ### Code map
 - `src/core_modelling/ledger.py`: the column lists as plain data (`COLUMNS_BY_STAGE`: `identity`,
   `eda`, `feature_checks`; `DERIVED_COLUMNS` apart), the seven functions below and
-  `missing_stage2` (EDA and Feature Checks when they have not run on a data definition, which
+  `missing_analysis` (EDA and Feature Checks when they have not run on a data definition, which
   `run` reads at `autonomous` and Training's gate refuses on); the files go through
   `artifacts.py` (`write_parquet`, `read_parquet`, `write_json`). The callers:
   - EDA's stage function: `create_ledger`, `add_columns(..., "eda")`, `save_ledger`;
@@ -371,14 +370,14 @@ def build_run_ledger(
     encoder: dict,
     encoder_shares: pd.DataFrame,
     monotone: dict[str, str],
-    stage2: pd.DataFrame,
+    analysis: pd.DataFrame,
     kept: list[str],
 ) -> pd.DataFrame: ...
-def ledger_warnings(run_ledger: pd.DataFrame) -> list[str]: ...
+def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]: ...
 def save_run_ledger(ledger: pd.DataFrame, run_folder: str, meta: dict) -> None: ...
 
 # run_artifacts.py, shared with every reader of a run (private)
-LEDGER_RUN_SCHEMA_VERSION = 2
+LEDGER_RUN_SCHEMA_VERSION = 3
 def read_run_ledger(run_folder: str) -> pd.DataFrame: ...
 ```
 
@@ -390,11 +389,12 @@ def read_run_ledger(run_folder: str) -> pd.DataFrame: ...
   features (an unknown feature, rule, outcome or representative, a repeated feature and rule, two
   drops), model inputs that are not exactly the final list, and a feature the encoder or the
   train statistics lack.
-- `ledger_warnings` gives the two warnings the ledger shows: a constraint against EDA's direction
-  or its `non_monotone` mark (the constraint holds), and a final feature the final model never
-  split on (it stays in the bundle's feature list and changes no score).
+- `ledger_warnings` gives the warning the ledger shows, as a record (`feature_without_split`):
+  a final feature the final model never split on stays in the bundle's feature list and changes
+  no score. The wrong-sign warning is built from the sign-off table, which applies the same rule
+  (`monotone_agrees`), by `wrong_sign_warnings` ([training](training.md#trainings-warnings)).
 - `save_run_ledger` refuses columns other than `LEDGER_RUN_COLUMNS` in order, and a `meta` other
-  than `run_id`, `data_definition_hash` and `stage2`. `read_run_ledger` refuses a missing sidecar
+  than `run_id`, `data_definition_hash` and `analysis`. `read_run_ledger` refuses a missing sidecar
   and another `ledger_run_schema_version` before it reads the parquet.
 
 - `create_ledger` writes the identity columns: an unsupported column's kind is `unsupported`, a
@@ -431,4 +431,4 @@ None specific: the crunch had include and exclude lists only, which is why it co
 feature was in or out.
 
 ## Open questions
-- Readable labels per feature: not in Stage 2 (D-046).
+- Readable labels per feature: not in M2.2 (D-046).

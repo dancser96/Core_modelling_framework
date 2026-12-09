@@ -12,9 +12,9 @@ engineering with modelling, and target construction is where time leakage starts
 It is designed together with the [dataset](dataset.md), though: the target is built from the
 target source (or read from a feature source), features come from the governing spine and the
 other feature sources (the feature store, a mart, or both, D-021), and the dataset joins them on
-unit and period (D-129). Showing how a use case reads several sources this way is a Stage 1
+unit and period (D-129). Showing how a use case reads several sources this way is an M2.1
 deliverable. The stage asks nothing extra of upstream (D-029). In Phase 2 the feature store
-integration is limited to Stage 1 (M2.1 Foundation), where a use case's data comes in; no later
+integration is limited to M2.1 Foundation, where a use case's data comes in; no later
 stage knows about it. The framework only **reads** from the feature store, as one more source
 behind the environment adapter; nothing is written back (D-021, OD-26).
 
@@ -46,11 +46,11 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
      (e.g. non-holders only) is an eligibility criterion, never the rule's: a holder at t gets a
      0 from the flag rule. Acquisition is one target whether the client never held the product
      or churned, since a churned client is a non-holder at t; build it from the flag, not the
-     status column, so lineage exclusion keeps the status's churned signal. Stage 1 builds the
+     status column, so lineage exclusion keeps the status's churned signal. M2.1 builds the
      flag rule (`flag_goes_up`, a 0/1 column) with lineage; the count rule (`count_goes_up`),
      the amount rules and the thresholds on sums are separate rules by release 1.0 (M4,
      D-091);
-   - regression is the second task in Phase 2 (D-020). Stage 1 builds its forward-sum rule
+   - regression is the second task in Phase 2 (D-020). M2.1 builds its forward-sum rule
      (`forward_sum` over `t+1 … t+w`) beside the flag rule, so the per-task dispatch is real from
      day one; the rest of regression waits for M4 (D-091).
 4. Forward windows exclude the current period `(1, w)` (T8). Windows come only from config
@@ -102,7 +102,7 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
 T8, T11, T12, T13, T19, T22.
 
 ## Interface
-Built in Stage 1's major step 2 (2026-10-26; under the EDS's review), in
+Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
 `core_modelling/target_factory.py`, `core_modelling/tasks.py` and `core_modelling/sources.py`.
 - `TASK_SPECS` (`tasks.py`): the per-task spec dict; per task a rule, a target-column check
   (`(source, column, name)`, the source's name for the error) and a summary; the contract checks

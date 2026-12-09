@@ -19,10 +19,10 @@ from core_modelling.evaluation.permutation import (
     ONE_TARGET_VALUE,
     PERMUTATION_COLUMNS,
     PERMUTATIONS,
-    _cluster_members,
     permutation_importance,
     permutation_unavailable,
 )
+from core_modelling.ledger import cluster_members
 from core_modelling.model import score_frame
 from core_modelling.model.bundle import Bundle
 from core_modelling.statistics.losses import metric_loss
@@ -50,9 +50,9 @@ def test_a_feature_without_a_clusters_row_is_refused() -> None:
     table has no row for fails, naming it, rather than being left unpermuted."""
     clusters = pd.DataFrame({"feature": ["income", "age"],
                              "cluster": pd.array([4, 4], dtype="Int64")})  # fmt: skip
-    assert _cluster_members(["income", "age"], clusters) == [(4, ["income", "age"])]
+    assert cluster_members(["income", "age"], clusters) == [(4, ["income", "age"])]
     with pytest.raises(ValueError, match=r"no row for the model's features \['flat'\]"):
-        _cluster_members(["income", "flat", "age"], clusters)
+        cluster_members(["income", "flat", "age"], clusters)
 
 
 def test_a_deviance_without_a_log_link_is_not_available(
@@ -74,7 +74,7 @@ def test_a_cluster_is_permuted_as_one_on_its_own_sample(
     """`income` and `age` share a cluster: one permutation moves their rows together and leaves
     the other features in place; each cluster is permuted `PERMUTATIONS` times, every scoring on
     the 400 rows of the permutation sample, while the shares come from a 100-row explanation
-    sample; `flat`, which the model ignores, changes no loss."""
+    sample; `flat`, which the model ignores, changes no loss; every row carries the base loss."""
     bundle = _bundle(tmp_path)
     sample = _sample(bundle, rows=400)
     shares = contribution_shares(compute_contributions(bundle, _sample(bundle, 100)), FEATURES)
@@ -106,4 +106,6 @@ def test_a_cluster_is_permuted_as_one_on_its_own_sample(
     assert by_members.loc["flat", "loss_change"] == 0.0
     assert by_members.loc["flat", "loss_change_sd"] == 0.0
     assert list(table.columns) == PERMUTATION_COLUMNS
+    base = loss(sample["target"].to_numpy(), score_frame(bundle, original)["score"].to_numpy())
+    assert table["loss"].tolist() == [pytest.approx(base)] * len(table)
     assert len(scored) == 1 + PERMUTATIONS * len(table)

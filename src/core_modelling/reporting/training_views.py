@@ -7,7 +7,9 @@ Evaluation's report embeds (Stylers, figures and HTML strings, by view key), the
 `feature_checks/report.py` builds its views; the explanation charts are `reporting/
 explain_charts.py`'s and sit beside these. Everything shown is train-only evidence (D-031): the
 fold metrics are optimistic, and the test split is the first honest number. The views decide
-nothing and write nothing. `training_views` puts them together for one run.
+nothing and write nothing; a view with a chart and a table puts the chart first, the table under
+it as the detail. `training_views` puts them together for one run. `wrong_sign_warnings` builds
+the wrong-sign warning once, for the run's warnings and the sign-off view alike.
 """
 
 import numpy as np
@@ -31,6 +33,7 @@ from core_modelling.run_artifacts import (
     SECTIONS,
     sample_contributions,
 )
+from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.losses import metric_value
 from core_modelling.tasks import TASK_SPECS
 
@@ -138,11 +141,19 @@ def _rule_counts(selection: pd.DataFrame) -> Styler | str:
     return style_table(table, dict.fromkeys(OUTCOMES, COUNT), caption=caption)
 
 
+# Under the dropped features when pruning dropped one: its yardstick is not re-checked
+PRUNING_CAVEAT = (
+    "A pruning drop rests on one seeded noise draw and is not checked afterwards: a rare flag, a "
+    "feature near the threshold or one that works only together with another can be real. A "
+    "keep holds it."
+)
+
+
 def selection_view(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> dict:
     """The selection blocks: `summary` (a line: how many features entered and how many are in
     the final list, and when the floor ran, how many passed it on their nulls), `counts` (per
-    rule and outcome) and `dropped` (the dropped features with their value and threshold, then
-    a line when pruning was undone)."""
+    rule and outcome) and `dropped` (the dropped features with their value and threshold, and
+    `PRUNING_CAVEAT` under them when pruning dropped one)."""
     selected, protected = int(run_ledger["selected"].sum()), int(run_ledger["protected"].sum())
     text = (
         f"{selected} of the {len(run_ledger)} features that entered selection are in the final "
@@ -164,12 +175,8 @@ def selection_view(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> dict:
         formats = {"value": finding_number, "threshold": finding_number}
         caption = f"The features dropped, one row each; {RULE_VALUES}"
         dropped_blocks = [style_table(table.reset_index(drop=True), formats, caption=caption)]
-    undone = selection.loc[(selection["rule"] == "prune") & (selection["outcome"] == "undone")]
-    if not undone.empty:
-        dropped_blocks.append(paragraph(
-            f"Pruning was undone: without its {len(undone)} candidates "
-            f"({', '.join(undone['feature'])}) the out-of-fold loss rose, so nothing was pruned."
-        ))  # fmt: skip
+    if (dropped["rule"] == "prune").any():
+        dropped_blocks.append(paragraph(PRUNING_CAVEAT))
     return {"summary": summary, "counts": _rule_counts(selection), "dropped": dropped_blocks}
 
 
@@ -249,27 +256,37 @@ def _section_block(signoff: pd.DataFrame, section: str) -> Styler | str:
     return style_table(table, shown, caption=SECTION_CAPTIONS[section])
 
 
-def _wrong_signs(signoff: pd.DataFrame) -> list[str]:
-    """The wrong-sign warnings of the model's features: the constraint against EDA's opposite
-    direction, or against its non_monotone mark."""
+def wrong_sign_warnings(signoff: pd.DataFrame) -> list[dict]:
+    """The wrong-sign warning of the model's features as one record (`constraint_against_eda`),
+    or none: a declared constraint against EDA's opposite direction or its non_monotone mark.
+    `signoff` is Training's sign-off table; the run's warnings and the sign-off view both take
+    the record from here."""
     warned = signoff.loc[(signoff["section"] == "model") & signoff["wrong_sign"].fillna(False)]
-    items = []
+    if warned.empty:
+        return []
+    against = {}
     for row in warned.itertuples():
         opposite = row.direction_eda == OPPOSITE[row.monotone]
         reason = (
             f"EDA's direction is {row.direction_eda}" if opposite else "EDA marked it non_monotone"
         )
-        items.append(
-            f"{row.feature}: declared {row.monotone}, but {reason}; the constraint holds, a "
-            "person may know more than the window shows."
-        )
-    return items
+        against[row.feature] = f"declared {row.monotone}, but {reason}"
+    listed = "; ".join(f"{name}: {reason}" for name, reason in against.items())
+    return [build_warning(
+        "constraint_against_eda",
+        f"the constraints on {len(against)} model features go against EDA ({listed})",
+        "the constraint holds in the model, so a wrong one forces the score the wrong way for "
+        "these features, while a person may know more than the window shows",
+        "check each constraint in training.monotone: remove a wrong one, or keep it and say why "
+        "at the sign-off",
+        against=against,
+    )]  # fmt: skip
 
 
 def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict:
     """The sign-off blocks: `status` (a line: whether this feature list is signed off, and by
     which entry), `sections` (section → its table, or a line when empty, in `SECTIONS` order)
-    and `warnings` (the wrong-sign warnings as a numbered list)."""
+    and `warnings` (the wrong-sign warning, `wrong_sign_warnings`, as a numbered list)."""
     if signed is None:
         status = paragraph(
             "This feature list is not signed off: a person signs off the final list before the "
@@ -283,7 +300,7 @@ def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict:
     return {
         "status": status,
         "sections": {section: _section_block(signoff, section) for section in SECTIONS},
-        "warnings": blocks.warnings_block(_wrong_signs(signoff)),
+        "warnings": blocks.warnings_block(wrong_sign_warnings(signoff)),
     }
 
 
@@ -310,7 +327,7 @@ def _metrics_table(metrics: dict) -> Styler:
 def training_views(
     run: str,
     opening: dict,
-    warnings: list[str],
+    warnings: list[dict],
     tables: dict[str, pd.DataFrame],
     run_ledger: pd.DataFrame,
     resolved: UseCaseConfig,
@@ -319,8 +336,9 @@ def training_views(
     metrics: dict,
 ) -> dict:
     """One run's views by key, what notebook 04 shows and Evaluation's report embeds: `opening`
-    (the feature set in force, from the gate's log entry `opening`), `warnings`, `search` (its
-    `summary` per family, its `progress` chart and the `best` family's parameters), `selection`,
+    (the feature set in force, from the gate's log entry `opening`), `warnings` (the run's
+    warning records), `search` (its `progress` chart, then its `summary` per family and the
+    `best` family's parameters), `selection`,
     `calibration` (with the train-side `metrics`), `signoff` and `explanation` (the `importance`
     bars and the `beeswarm` on the explanation sample). `tables` are Training's, `signed` the
     `sign_off` entry covering the final list, if any, `best` and `metrics` `training.json`'s."""
@@ -339,8 +357,8 @@ def training_views(
         ),
         "warnings": blocks.warnings_block(warnings),
         "search": {
-            "summary": search_table(tables["trials"], metric),
             "progress": search_progress_chart(tables["trials"], metric),
+            "summary": search_table(tables["trials"], metric),
             "best": _best_table(best),
         },
         "selection": selection_view(run_ledger, tables["selection"]),

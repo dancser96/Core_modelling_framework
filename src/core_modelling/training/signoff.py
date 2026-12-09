@@ -27,10 +27,10 @@ def _listed(value: object) -> list:
     raise TypeError(f"a list cell holds a {type(value).__name__}, not a list")
 
 
-def _stage2_fields(
+def _analysis_fields(
     name: str, decisions: pd.DataFrame, by_seq: dict[int, Entry], monotone: dict[str, str]
 ) -> dict:
-    """The sign-off fields every section reads from the Stage 2 row, the audit log and the
+    """The sign-off fields every section reads from the feature ledger row, the audit log and the
     constraints: EDA's direction (`eda_direction`), the source, Feature Checks' notes, each
     `keep` in force with its reason, the declared constraint and the wrong-sign mark."""
     row = decisions.loc[name]
@@ -72,8 +72,8 @@ def _held_and_excluded_rows(
     fields: Callable[[str], dict],
 ) -> list[dict]:
     """The held features with their open flags, then the excluded ones with the number and
-    reason of the `exclude` in force, each in the Stage 2 order (lineage and unsupported columns,
-    excluded automatically, are not listed)."""
+    reason of the `exclude` in force, each in the feature ledger's order (lineage and unsupported
+    columns, excluded automatically, are not listed)."""
     held = decisions.index[decisions["verdict"] == "held"]
     excluded = decisions.loc[decisions["verdict"] == "excluded", "excluded"]
     rows = [{**fields(name), "section": "held", "open_flags": flags[name]} for name in held]
@@ -92,7 +92,8 @@ def _declared_rows(
     fields: Callable[[str], dict],
 ) -> list[dict]:
     """The constrained features neither in the final list nor held nor excluded ("declared, not
-    in the model"): dropped by selection, or out for another reason, in the Stage 2 order."""
+    in the model"): dropped by selection, or out for another reason, in the feature ledger's
+    order."""
     final = set(run_ledger.loc[run_ledger["selected"], "feature"])
     dropped_by = run_ledger.set_index("feature")["dropped_by"]
     decided = decisions["verdict"].isin(["held", "excluded"])
@@ -104,18 +105,18 @@ def _declared_rows(
 
 
 def signoff_table(
-    run_ledger: pd.DataFrame, stage2: pd.DataFrame, entries: list[Entry], resolved: UseCaseConfig
+    run_ledger: pd.DataFrame, analysis: pd.DataFrame, entries: list[Entry], resolved: UseCaseConfig
 ) -> pd.DataFrame:
     """The sign-off table (`SIGNOFF_COLUMNS`), one row per feature, in `SECTIONS` order: `model`
     (the final list by contribution), `held` with their open flags, `excluded` with the reason of
     the `exclude` in force, then `declared_not_in_model` (a constrained feature that is none of
-    these). Every row carries its constraint and wrong-sign mark. `stage2` holds every
-    candidate's Stage 2 row, `entries` are the ones `resolved` was replayed from; nulls where a
-    column does not apply."""
-    decisions = render_decisions(stage2, resolved, entries).set_index("feature")
+    these). Every row carries its constraint and wrong-sign mark. `analysis` holds every
+    candidate's feature ledger row, `entries` are the ones `resolved` was replayed from; nulls where
+    a column does not apply."""
+    decisions = render_decisions(analysis, resolved, entries).set_index("feature")
     by_seq = {entry.seq: entry for entry in entries}
     monotone = resolved.training.monotone
-    fields = partial(_stage2_fields, decisions=decisions, by_seq=by_seq, monotone=monotone)
+    fields = partial(_analysis_fields, decisions=decisions, by_seq=by_seq, monotone=monotone)
     rows = [
         *_model_rows(run_ledger, fields),
         *_held_and_excluded_rows(decisions, by_seq, open_flags(entries), fields),

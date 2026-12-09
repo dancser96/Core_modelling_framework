@@ -3,7 +3,7 @@ it (training.md → "What Training writes").
 
 Evaluation, `compare_runs` and, from M2.4, register, Inference and Monitoring open a run folder
 through `open_run_folder`, so reading one needs neither FLAML nor Training's code. It reads
-`run.json`, the bundle, `training.json`, the per-run ledger and the `stage2/` copy once and
+`run.json`, the bundle, `training.json`, the per-run ledger and the `analysis/` copy once and
 checks the contract before any Spark work; every refusal names the file, what it lacks and what
 to do. The names both the writing and the reading side use are defined here once.
 """
@@ -21,14 +21,14 @@ from core_modelling.model.bundle import MANIFEST_FILE, Bundle, build_bundle, rea
 from core_modelling.runs import read_run_record
 from core_modelling.sources import KEYS
 
-STAGE2_TABLES = ("cells", "edges", "bins", "levels")  # EDA's tables a run keeps its own copy of
-STAGE2_FILE = "_stage2.json"  # the copy's version, and which versions and runs it is a copy of
-STAGE2_COPY_SCHEMA_VERSION = 1  # the `stage2/` copy's own format: its tables and their columns
+ANALYSIS_TABLES = ("cells", "edges", "bins", "levels")  # EDA's tables a run keeps its own copy of
+ANALYSIS_FILE = "_analysis.json"  # the copy's version, and which versions and runs it is a copy of
+ANALYSIS_COPY_SCHEMA_VERSION = 1  # the `analysis/` copy's own format: its tables and their columns
 _GROUP_COLUMNS = ("feature", "group", "rows", "support", "estimate", "low", "high", "lift",
                   "insufficient")  # fmt: skip
-# The copy's columns per table as of `STAGE2_COPY_SCHEMA_VERSION`, frozen: Training writes
+# The copy's columns per table as of `ANALYSIS_COPY_SCHEMA_VERSION`, frozen: Training writes
 # exactly these, so a later EDA or ledger column changes no copy; a change here bumps the version
-STAGE2_COLUMNS = {
+ANALYSIS_COLUMNS = {
     "ledger": ("feature", "kind", "source", "lineage", "unsupported", "levels", "concordance",
                "concordance_se", "direction", "concordance_best_order", "non_monotone",
                "concordance_window", "missing_share", "missing_share_window", "null_concordance",
@@ -43,11 +43,12 @@ STAGE2_COLUMNS = {
     "bins": _GROUP_COLUMNS,
     "levels": _GROUP_COLUMNS,
 }  # fmt: skip
-LEDGER_RUN_SCHEMA_VERSION = 2  # 2: `floor_cleared_by`
+# 2: `floor_cleared_by`. 3: the sidecar's key `analysis` (was `stage2`); no outcome `undone`
+LEDGER_RUN_SCHEMA_VERSION = 3
 LEDGER_RUN_FILE = "ledger_run.parquet"
 SIDECAR_FILE = "_ledger_run.json"  # starts with `_`, never `_metadata` (T21)
 RULES = ("cluster", "floor", "prune")  # the selection rules, in the order they run
-OUTCOMES = ("passed", "dropped", "protected", "undone")
+OUTCOMES = ("passed", "dropped", "protected")
 SECTIONS = ("model", "held", "excluded", "declared_not_in_model")  # the sign-off table's
 OPPOSITE = {"increasing": "-", "decreasing": "+"}  # EDA's direction that contradicts a constraint
 LIST_COLUMNS = ("represents", "notes", "kept_flags", "open_flags")  # the sign-off's list columns
@@ -58,9 +59,15 @@ BASE_COLUMN = "base_value"
 TRAINING_SIGNOFF = "training_signoff"  # Training's `signoff` table, among Evaluation's tables
 TRAINING_TRIALS = "training_trials"  # Training's `trials` table, among Evaluation's tables
 TRAIN_SAMPLE = "training_explanation_sample"  # Training's `explanation_sample`, as stored
+TRAINING_DROP_REFIT = "training_drop_refit"  # Training's `drop_refit` table, among Evaluation's
 # Training's tables Evaluation carries so that `evaluation/` renders alone, by stored name
 CARRIED_TABLES = {TRAINING_SIGNOFF: "signoff", TRAINING_TRIALS: "trials",
-                  TRAIN_SAMPLE: "explanation_sample"}  # fmt: skip
+                  TRAIN_SAMPLE: "explanation_sample",
+                  TRAINING_DROP_REFIT: "drop_refit"}  # fmt: skip
+# Training's `drop_refit` table (`training/drop_refit.py`): one row per refitted cluster;
+# `members` is a list column, `cluster` null for a feature alone
+DROP_REFIT_COLUMNS = ["cluster", "members", "contribution_share", "loss", "loss_change",
+                      "loss_change_sd", "folds"]  # fmt: skip
 
 # The contract: what a later stage reads of what Training wrote. A key path is a tuple of keys,
 # since a settings key may hold a dot (`features.order`).
@@ -105,6 +112,7 @@ TRAINING_TABLE_COLUMNS = {
     # and, per final feature, its raw value and `<feature>__contribution`
     "explanation_sample": (*KEYS, BASE_COLUMN),
     "oof": ("target", "score_in_sample"),
+    "drop_refit": tuple(DROP_REFIT_COLUMNS),
 }  # fmt: skip
 
 
@@ -112,7 +120,7 @@ TRAINING_TABLE_COLUMNS = {
 class RunFolder:
     """A run folder as `open_run_folder` read and checked it, each piece once: the folder, its
     `run.json`, the bundle (its model hash recomputed over its files), its manifest,
-    `training.json`, the per-run ledger and the `stage2/` copy (`read_stage2_copy`)."""
+    `training.json`, the per-run ledger and the `analysis/` copy (`read_analysis_copy`)."""
 
     folder: str
     run: dict
@@ -120,7 +128,7 @@ class RunFolder:
     manifest: dict
     training: dict
     run_ledger: pd.DataFrame
-    stage2: dict[str, pd.DataFrame]
+    analysis: dict[str, pd.DataFrame]
 
 
 def open_run_folder(run_folder: str) -> RunFolder:
@@ -128,7 +136,7 @@ def open_run_folder(run_folder: str) -> RunFolder:
     `run.json` (`read_run_record`, then `RUN_PATHS`), the bundle (its model hash recomputed),
     `training.json` (its version, `TRAINING_PATHS`, `SEARCH_KEYS`), Training's
     `resolved_config.yml` and tables (`TRAINING_TABLE_COLUMNS`, from the parquet footers), the
-    per-run ledger and the `stage2/` copy (their versions), and pieces of different runs
+    per-run ledger and the `analysis/` copy (their versions), and pieces of different runs
     (`_check_run_pieces`)."""
     root = local_path(run_folder)
     run = _read_run_json(root)
@@ -141,7 +149,7 @@ def open_run_folder(run_folder: str) -> RunFolder:
     _check_training_tables(root / "training" / "tables", training["final_features"])
     _check_run_pieces(run, manifest, training, bundle)
     return RunFolder(run_folder, run, bundle, manifest, training, read_run_ledger(run_folder),
-                     read_stage2_copy(run_folder))  # fmt: skip
+                     read_analysis_copy(run_folder))  # fmt: skip
 
 
 def _missing_paths(data: dict, paths: Iterable[tuple[str, ...]]) -> list[str]:
@@ -233,29 +241,30 @@ def read_training_tables(read: RunFolder, names: Iterable[str]) -> dict[str, pd.
     return {name: read_parquet(folder / f"{name}.parquet") for name in names}
 
 
-def read_stage2_copy(run_folder: str) -> dict[str, pd.DataFrame]:
-    """The run's own copy of Stage 2 (`<run_folder>/stage2/`, `save_stage2`'s) by table name:
-    `ledger` and `STAGE2_TABLES`. `STAGE2_FILE` is read first: a copy of another
-    `stage2_copy_schema_version`, or of none (written before the copy had its own version), is
-    refused, and so is a table without its `STAGE2_COLUMNS`. The EDA and ledger versions the
-    copy records are provenance, never checked. The only reader of `stage2/`."""
-    folder = local_path(run_folder) / "stage2"
-    stamp_file = folder / STAGE2_FILE
+def read_analysis_copy(run_folder: str) -> dict[str, pd.DataFrame]:
+    """The run's own copy of EDA's and Feature Checks' output (`<run_folder>/analysis/`,
+    `save_analysis`'s) by table name: `ledger` and `ANALYSIS_TABLES`. `ANALYSIS_FILE` is read
+    first: a copy of another `analysis_copy_schema_version`, or of none (written before the copy
+    had its own version), is refused, and so is a table without its `ANALYSIS_COLUMNS`. The EDA
+    and ledger versions the copy records are provenance, never checked. The only reader of
+    `analysis/`."""
+    folder = local_path(run_folder) / "analysis"
+    stamp_file = folder / ANALYSIS_FILE
     if not stamp_file.is_file():
         raise FileNotFoundError(
-            f"{folder} holds no {STAGE2_FILE}: the run's copy of Stage 2 is missing or "
-            "unfinished; train the run again"
+            f"{folder} holds no {ANALYSIS_FILE}: the run's copy of EDA and Feature Checks is "
+            "missing or unfinished; train the run again"
         )
-    version = read_json(stamp_file, "train the run again").get("stage2_copy_schema_version")
-    if version != STAGE2_COPY_SCHEMA_VERSION:
+    version = read_json(stamp_file, "train the run again").get("analysis_copy_schema_version")
+    if version != ANALYSIS_COPY_SCHEMA_VERSION:
         raise ValueError(
-            f"{stamp_file} has stage2_copy_schema_version {version}, this framework reads "
-            f"{STAGE2_COPY_SCHEMA_VERSION}: read the run with the framework version that trained "
+            f"{stamp_file} has analysis_copy_schema_version {version}, this framework reads "
+            f"{ANALYSIS_COPY_SCHEMA_VERSION}: read the run with the framework version that trained "
             "it, or train the run again"
         )
-    for name, columns in STAGE2_COLUMNS.items():
+    for name, columns in ANALYSIS_COLUMNS.items():
         _check_columns(folder / f"{name}.parquet", columns)
-    return {name: read_parquet(folder / f"{name}.parquet") for name in STAGE2_COLUMNS}
+    return {name: read_parquet(folder / f"{name}.parquet") for name in ANALYSIS_COLUMNS}
 
 
 def read_run_ledger(run_folder: str) -> pd.DataFrame:

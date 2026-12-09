@@ -1,14 +1,14 @@
 """The model card's facts (reporting.md "The model card"): one versioned dict per evaluated run.
 
 `build_card` reads the run folder (`run.json`, the bundle, `training/`, the per-run ledger, the
-`stage2/` copy, through `run_artifacts.open_run_folder`) and Evaluation's tables and meta as
+`analysis/` copy, through `run_artifacts.open_run_folder`) and Evaluation's tables and meta as
 `read_stage` returns them, so Evaluation writes the card with its own folder and a written run
 folder can rebuild it under the config it was evaluated with; `check_card_inputs` refuses a run
 folder it cannot be built from before Evaluation scores anything. Every value is read from
 those or from the resolved config: the card writes no sentence and parses none. A
-consideration is a code with its values:
-Evaluation's warnings copied without their text, and the ones Training's and the audit log's
-facts record. Sign-off and lifecycle stay empty until `decide` and `register` fill them
+consideration is a stage, a code and its values: Evaluation's and Training's warning records
+copied without their sentences, and the moved validation period, which only the audit log
+records. Sign-off and lifecycle stay empty until `decide` and `register` fill them
 (M2.4); the registered model key, the parent run of a refit and its metrics are None until
 then. `reporting/card.py` renders the dict.
 """
@@ -56,9 +56,10 @@ CONDITIONAL_ON = "staying_through_target_window"
 # another module's list
 SCORE_COLUMN = "score"
 EVALUATION_KEYS = ("run_id", "model_hash", "config_hash", "validation_period", "eligible_rows",
-                   "choices", "earlier_validations", "warnings")  # fmt: skip
+                   "choices", "earlier_validations", "warnings",
+                   "training_warnings")  # fmt: skip
 EVALUATION_TABLES = ("metrics", "baselines", "features")
-CARD_TRAINING_TABLES = ("signoff", "calibration", "selection")  # Training's tables the card reads
+CARD_TRAINING_TABLES = ("signoff", "calibration")  # Training's tables the card reads
 
 
 def build_card(
@@ -80,20 +81,21 @@ def build_card(
     _require(meta, EVALUATION_KEYS, "Evaluation's meta")
     _require(tables, EVALUATION_TABLES, "Evaluation's tables")
     _check_evaluation(run, meta, bundle, resolved.housekeeping["config_hash"])
-    stage2, run_ledger = read.stage2["ledger"], read.run_ledger
+    analysis = read.analysis["ledger"]
     kept = list(resolved.features.kept)
     sections = {
         "details": _details(run, bundle, manifest, meta, resolved),
         "intended_use": _intended_use(resolved),
         "data": _data(tables["metrics"], meta, training, resolved),
         "features": _features(
-            trained["signoff"], stage2, tables["features"], bundle.features, kept
+            trained["signoff"], analysis, tables["features"], bundle.features, kept
         ),
         "training": _training(training, trained["calibration"], bundle.content),
         "performance": _performance(tables, meta, resolved),
         "considerations": [
-            *_warning_codes(meta["warnings"]),
-            *_recorded_considerations(meta, training, trained["selection"], run_ledger),
+            *_warning_codes(meta["warnings"], "evaluation"),
+            *_warning_codes(meta["training_warnings"], "training"),
+            *_moved_validation(meta),
         ],
         "sign_off": {},
         "lifecycle": {},
@@ -156,7 +158,7 @@ def _details(
 ) -> dict:
     """Who and what the model is: the model key (None until register), the run, the family and
     library versions, the framework versions (Training's, and the card's: the framework version
-    that writes it), the hashes, the Stage 2 runs and the dates."""
+    that writes it), the hashes, the EDA and Feature Checks runs and the dates."""
     hashes = ("model_hash", "recipe_hash", "feature_signature", "config_hash",
               "data_definition_hash", "resolved_input_hash", "hash_version")  # fmt: skip
     return {
@@ -173,7 +175,7 @@ def _details(
         "framework_versions": {"training": run["framework_version"], "card": __version__},
         "hashes": {**{key: manifest[key] for key in hashes},
                    "evaluation_config_hash": meta["config_hash"]},
-        "stage2_runs": run["stage2"],
+        "analysis_runs": run["analysis"],
         "dates": {"run_started_at": run["started_at"], "trained_at": manifest["written_at"],
                   "card_written_at": utc_now()},
     }  # fmt: skip
@@ -228,7 +230,7 @@ def _data(metrics: pd.DataFrame, meta: dict, training: dict, resolved: UseCaseCo
 
 def _features(
     signoff: pd.DataFrame,
-    stage2: pd.DataFrame,
+    analysis: pd.DataFrame,
     explained: pd.DataFrame,
     final: list[str],
     kept: list[str],
@@ -241,7 +243,7 @@ def _features(
     model = signoff.loc[signoff["section"] == "model"]
     if sorted(model["feature"]) != sorted(final):
         raise ValueError("Training's sign-off table does not list the bundle's final features")
-    by_feature = stage2.set_index("feature")
+    by_feature = analysis.set_index("feature")
     test_share = explained.set_index("feature")["contribution_share"]
     rows = model.rename(columns={"contribution_share": "share_train_oof"})
     rows = rows.assign(kind=rows["feature"].map(by_feature["kind"]),
@@ -294,41 +296,31 @@ def _performance(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
     }
 
 
-def _warning_codes(warnings: list) -> list[dict]:
-    """Evaluation's warnings as considerations: each warning's code and values, its `text`
-    dropped. A warning that is not a mapping with a `code` (a sentence from an older run) fails."""
+def _warning_codes(warnings: list, stage: str) -> list[dict]:
+    """A stage's warning records (`stage_warnings.build_warning`) as considerations: `stage`,
+    each one's `code` and `values`, its three sentences dropped. A warning that is not such a
+    record (a sentence, or a flat record of an older framework version) fails."""
     codes = []
     for warning in warnings:
-        if not (isinstance(warning, dict) and "code" in warning):
+        if not (isinstance(warning, dict) and isinstance(warning.get("values"), dict)
+                and "code" in warning):  # fmt: skip
             raise ValueError(
-                f"Evaluation's warning {warning!r} carries no code: the run was evaluated by an "
-                "older framework version; evaluate it again"
+                f"{stage.capitalize()}'s warning {warning!r} is no record with a code and values: "
+                f"it was written by an older framework version; run {stage} again"
             )
-        codes.append({key: value for key, value in warning.items() if key != "text"})
+        codes.append({"stage": stage, "code": warning["code"], "values": warning["values"]})
     return codes
 
 
-def _recorded_considerations(
-    meta: dict, training: dict, selection: pd.DataFrame, run_ledger: pd.DataFrame
-) -> list[dict]:
-    """The considerations that recorded facts raise: validation periods earlier Evaluation runs
-    scored other than this one's (the audit log, a moved validation period), a run reproducible
-    to the recipe only (a time budget), constraints against EDA's direction, pruning undone."""
-    raised = []
+def _moved_validation(meta: dict) -> list[dict]:
+    """The consideration no warning states, from the audit log: validation periods earlier
+    Evaluation runs scored other than this one's (`meta["earlier_validations"]`)."""
     earlier = {entry["validation_period"] for entry in meta["earlier_validations"]}
     moved = sorted(earlier - {meta["validation_period"]})
-    if moved:
-        raised.append({"code": "validation_period_moved", "earlier_periods": moved})
-    if training["reproducible_to"] == "recipe":
-        budget = training["settings"]["training"]["time_budget_s"]
-        raised.append({"code": "reproducible_to_recipe", "time_budget_s": budget})
-    against = run_ledger.loc[run_ledger["monotone_agrees"].eq(False).fillna(False), "feature"]
-    if len(against):
-        raised.append({"code": "monotone_against_eda", "features": against.tolist()})
-    undone = selection.loc[selection["outcome"] == "undone", "feature"].tolist()
-    if undone:
-        raised.append({"code": "pruning_undone", "features": undone})
-    return raised
+    if not moved:
+        return []
+    return [{"stage": "evaluation", "code": "validation_period_moved",
+             "values": {"earlier_periods": moved}}]  # fmt: skip
 
 
 def _plain(value: object) -> object:

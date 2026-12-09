@@ -216,6 +216,7 @@ which is the case for Q692.
 - **Not run:** more than one seed per case.
 
 ## 8. Questions
+_2026-11-24: Q691 answered at its default (not now). Q690 and Q692 are open, explained in [`review_iteration.md`](review_iteration.md)._
 
 **Q690. The size is "about ten offers per column", not "about twice".** The measurement, not
 the wording of Q677, set it. *Default:* accepted and built; say so if you want the smaller one.

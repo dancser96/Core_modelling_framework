@@ -1,5 +1,5 @@
 # Dataset: observation window, frames, splits, sampling
-**Status:** built thin (M2.1, 2026-10-27); Stage 2's frames (`snapshot`, `rows`, the kinds), the counts passes and the callout per frame built and reviewed (M2.2 m1.3, 2026-11-03, D-135); Stage 3's parts (the client folds, Training's train frame, Evaluation's `rows`) built in M2.3 major step 1 (2026-11-13/14), for the EDS's review · **Legacy:** `src/io.py` (load + prune in Spark), `src/dataset.py` (labelled frames, downsampling)
+**Status:** built thin (M2.1, 2026-10-27); M2.2's frames (`snapshot`, `rows`, the kinds), the counts passes and the callout per frame built and reviewed (M2.2 m1.3, 2026-11-03, D-135); M2.3's parts (the client folds, Training's train frame, Evaluation's `rows`) built in M2.3 major step 1 (2026-11-13/14), for the EDS's review · **Legacy:** `src/io.py` (load + prune in Spark), `src/dataset.py` (labelled frames, downsampling)
 **Related:** [config](config.md) (the `data` and `time` sections, `training.folds`) · [environment](environment.md) (sources, the collect budget) ·
 [target factory](target_factory.md) · [training](training.md) · [evaluation](evaluation.md) ·
 [model bundle](model_bundle.md) (scoring inside Spark) · [feature checks](feature_checks.md) · [EDA](eda.md) ·
@@ -289,7 +289,7 @@ from them are [EDA](eda.md)'s (its statistics section). The functions:
   where the trap acceptance test reads it and Training's count check compares its own with it.
   A row whose target is null (the forward window not matured, or the
   client gone before it closed) is in the eligible counts and out of every labelled statistic; the
-  gap and latest periods are label-free by construction (N10 of the Stage 2 record; D-131, D-030).
+  gap and latest periods are label-free by construction (N10 of the M2.2 record; D-131, D-030).
 - `estimate_cells(rows, kinds, window_periods) -> int`: the cell count of both passes with
   `eda.bins: null`, from `approx_count_distinct` per candidate and for the target (a numeric's
   distinct values, a categorical's capped at `LEVEL_CAP` plus the pooled bins, each plus the
@@ -671,7 +671,7 @@ This is answered by a **window ablation**, a nice to have in M4, not a Phase 2 r
 - The framework never samples on its own (D-117).
 
 ## Interface
-The items marked "Stage 3" are the folds, Training's train frame and Evaluation's `rows`.
+The items marked "M2.3" are the folds, Training's train frame and Evaluation's `rows`.
 Package: `core_modelling/dataset/` (`panel.py`, `eligibility.py`, `split.py`,
 `folds.py`, `contract.py`, `frames.py`, `counts.py`, `model_input.py`); the keys and the helper columns are `sources.py`'s;
 the contract checks' task-specific functions sit in the per-task spec (`tasks.py`, D-050). The
@@ -683,7 +683,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   list[str] | None = None) -> Frames` (public, D-024; `carry` is `evaluation`'s only and any
   other stage with it fails): `stage` is `eda` (`snapshot` collected, `rows` left in Spark), `training`
   (train, with its folds, collected) or `evaluation` (`rows`: test and validation, left in Spark;
-  Stage 3), the `STAGE_PARTS` dict; anything else fails naming the three. Before the panel is built: `training` / `evaluation` with a null
+  M2.3), the `STAGE_PARTS` dict; anything else fails naming the three. Before the panel is built: `training` / `evaluation` with a null
   `time.validation_period` (an EDA-only config) fail, so do they without `features`, with an empty
   list or with a repeated name (naming `resolve_features(ledger, resolved)`), `training` with a
   feature the resolved config holds or excludes, and `eda` with `features`. Once the panel is
@@ -700,17 +700,17 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   `target`, null outside the window. `train` is the eligible window rows with a known target and
   Evaluation's `rows` its test part's eligible rows, null targets included, plus the validation
   period's with a known target (`NULL_TARGETS`), the null-target share per period logged and
-  printed. For `training` (Stage 3): the window's train-split rows pruned to the keys,
+  printed. For `training` (M2.3): the window's train-split rows pruned to the keys,
   `features`, `target` and `split`, sampled when declared (`sample_train`), then the fold columns
   of `assign_folds` on the rows as sampled; `fold_counts` goes into `meta["folds"]` and
   `check_folds` runs on it before the frame leaves Spark through `collect_frame`. For
-  `evaluation` (Stage 3): the window's test-split rows, null targets included, with `part =
+  `evaluation` (M2.3): the window's test-split rows, null targets included, with `part =
   "test"`, then every eligible row of the validation period with a known target, both splits,
   with `part = "validation"`, selected as `unit_id,
   period, part`, `features`, the strata variables and then the `carry` columns not among them
   (each once), `target`, `split`, returned as `rows`, uncollected; no modelling tag (every row
   is eligible). The same eligibility as Training's frame; `meta` gains `eligible_rows`.
-- `@dataclass Frames(snapshot, rows, train, log, meta)`, in that order (Stage 3: no `test` or
+- `@dataclass Frames(snapshot, rows, train, log, meta)`, in that order (M2.3: no `test` or
   `validation` field): `snapshot` and `train` are pandas frames and `rows` a Spark `DataFrame`
   (EDA's compared periods for `eda`, test and validation for `evaluation`), each `None` when the
   stage didn't ask for it; the frames carry `unit_id` (a string) and `period` (a date, the
@@ -832,7 +832,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   the share it is given, no column scan: above 0, the callout text (a null never counts as an
   event; fill nulls that mean a value upstream); `None` with a note for an upstream target. A
   failing check raises with its numbers; each entry prints one line.
-- `folds.py` (Stage 3, [client folds](#client-folds-d-106-d-140)):
+- `folds.py` (M2.3, [client folds](#client-folds-d-106-d-140)):
   `fold_columns(repeats: int) -> list[str]` (`cv_fold`, then `cv_fold_2` … `cv_fold_<repeats>`);
   `assign_folds(train: DataFrame, cfg) -> DataFrame` takes the train rows as sampled (one per
   client and period, with `unit_id` and `target`) and returns them, lazily, with one int column
@@ -846,7 +846,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   naming each (dealing, fold), on a fold with no train row and, for a binary task, on a fold with
   no positive row.
 - `frames.py`: `STAGE_PARTS = {"eda": ["snapshot", "rows"], "training": ["train"], "evaluation":
-  ["rows"]}` (Stage 3); `detect_kinds(schema: StructType, candidates,
+  ["rows"]}` (M2.3); `detect_kinds(schema: StructType, candidates,
   overrides) -> dict[str, str]` (`numeric` for every Spark numeric type, decimals included,
   `categorical` for a string or a boolean, `unsupported` for the rest, then the `features.kinds`
   overrides: a key naming no candidate, an override to `numeric` on a non-numeric column (nothing is
@@ -918,7 +918,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   joins and the target's window function; a read of the model input recomputes the derived
   part (eligibility, contract, split) on every read. On the unit preset a stage's frames take
   about ten seconds; whether to persist the panel inside the bank is decided when a real source
-  is read (M2.4). The counts passes' runtime on local Spark is measured in Stage 2's first spike;
+  is read (M2.4). The counts passes' runtime on local Spark is measured in M2.2's first spike;
   on real sizes it is unverified (Spark CPU in proportion to rows × features, no new primitive).
 - The window ablation details (OD-17; a nice to have in M4). Sampling is settled for Phase 2
   (D-117); smarter downsampling, including low-value rows with weights that calibrate back, comes

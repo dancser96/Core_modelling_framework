@@ -42,7 +42,7 @@ them in order (D-028).
 | **target_factory** (optional) | The target source (or a feature source's column) | Targets + target lineage, passed on in memory or saved with the joined sources as the model input, one table for one or several use cases (D-131); labels for scored periods, for monitoring (M4) | [target_factory](components/target_factory.md) |
 | **eda** | Data definition (entity, sources, eligibility, target spec, observation window, candidates); `eda.*`, `strata.*`, `features.kinds` | The snapshot collected whole and the window as one Spark counts table; the statistics, ranking and key features; the ledger created; `eda.json`, the tables, the EDA report (D-135) | [eda](components/eda.md) |
 | **feature_checks** | EDA's artifacts only (the counts table, the correlation table, the `client_constant` table, `tables/ranking` with the window's best-order concordance, `tables/concordance_per_period`, `eda.json`, the ledger) + `feature_checks.*` | Findings (flags that hold features out of training, notes), the flag and run entries in the audit log, the proposed decisions, the ledger's check columns, `feature_checks.json`, the report (D-134) | [feature_checks](components/feature_checks.md) |
-| **training** | Resolved features + train split | Local-tier run: the numbered run folder with the model bundle, the per-run ledger, `stage2/` and `training/` ([model bundle](components/model_bundle.md); no refit on more data in Phase 2, D-052) | [training](components/training.md) |
+| **training** | Resolved features + train split | Local-tier run: the numbered run folder with the model bundle, the per-run ledger, `analysis/` and `training/` ([model bundle](components/model_bundle.md); no refit on more data in Phase 2, D-052) | [training](components/training.md) |
 | **evaluation** | Model + test + OOT validation + baselines | Metrics (overall and stratified), the report's views, comparisons, the model results report, the model card and the drift reference (D-054, D-141) | [evaluation](components/evaluation.md) |
 | **register** | Local run + the feature sign-off (its one gate, D-033) | Registered version (immutable, hashed) | [lifecycle](components/lifecycle.md) |
 | **promote** | Registered version + approved PR | Promotion record + verified deployment bundle | [lifecycle](components/lifecycle.md) |
@@ -64,7 +64,7 @@ data-definition hash. The `autonomous` level runs them automatically (D-031). A 
 the final feature list after training and before any model is registered: one gate, at every
 automation level (D-031).
 
-**Integrations (first release, D-021):** the feature store upstream, limited in Phase 2 to Stage 1
+**Integrations (first release, D-021):** the feature store upstream, limited in Phase 2 to M2.1
 (M2.1 Foundation), where a use case's data comes in, so no later stage knows about it (alone or with other sources,
 OD-26), thin; and the data observability framework, to which every deploy points the model's
 source tables, with nothing built for it.
@@ -75,7 +75,7 @@ source tables, with nothing built for it.
   written in YAML and validated by Pydantic v2; the Pydantic model is the programmatic API. It
   carries `schema_version`, `task`, `automation_level` and `decision`. Shared sections
   (`decision`, `entities`, `data`, `time`, `features`, `strata`) plus one section per stage, every
-  section validated from Stage 1 with the level's defaults (D-129). Details:
+  section validated from M2.1 with the level's defaults (D-129). Details:
   [config](components/config.md).
 - **Shared tables** (registry, scores, monitoring, model cards, labels) are written and read by
   many pinned versions at once (D-047), so they follow one rule (D-007): every row carries
@@ -259,12 +259,12 @@ environment file points the logical sources at the synthetic dataset. See
 
 ## 11. Package layout
 
-Stage 1 (M2.1) builds the first part; the rest is proposed and confirmed as each component is
+M2.1 builds the first part; the rest is proposed and confirmed as each component is
 built.
 
 - `src/core_modelling/`
   - `__init__.py`: version
-  - `__main__.py`: CLI entry: `run` and `decide` (Stage 1), `runs`, `show-run` and `decide --sign-off`
+  - `__main__.py`: CLI entry: `run` and `decide` (M2.1), `runs`, `show-run` and `decide --sign-off`
     (M2.3); `register`, `promote`, `deploy` later
     (§7; [run modes](components/run_modes.md) owns the list)
   - `_compat.py`: numpy/PySpark compat shim, imported first by `__init__.py` (T1)
@@ -278,8 +278,8 @@ built.
   - `periods.py`: `PERIODS`, the unit of analysis (month, week, day: index, start, end, label);
     `label_by_period` and `period_labels`, the per-period dicts every log entry uses
   - `tasks.py`: `TASK_SPECS`, the per-task spec (the target rules, the target-column check, the
-    target summary and the contract checks in Stage 1; the entries EDA and Feature Checks read
-    in Stage 2, pointing at `statistics/` for the statistics; Training's calibration entries and
+    target summary and the contract checks in M2.1; the entries EDA and Feature Checks read
+    in M2.2, pointing at `statistics/` for the statistics; Training's calibration entries and
     Evaluation's metrics, score grid and report wording in M2.3). Two dicts of functions stay
     beside their functions, since `tasks.py` must not import the reporting side:
     `evaluation/views.py`'s `CALIBRATION_CHARTS` and `reporting/training_views.py`'s
@@ -325,6 +325,8 @@ built.
     `SETTINGS_PATHS_BY_STAGE` and the settings digest, `stage_identity` (the head of a stage's
     meta), `read_upstream` (read and check an upstream stage), the run token, `lap`, and the
     local path, time and JSON helpers the ledger, the audit log and the model input use
+  - `stage_warnings.py`: a stage's warnings as records (what happened, why it matters, what to do);
+    used by Training and Evaluation
   - `eda/`: `population.py` (the funnel, the sources per period, the target per period and by
     stratum, the reference groups), `ranking.py` (the ranking, the key features), `slices.py`
     (the key features at the decision's slices), `profile.py` (the value profile),
@@ -351,8 +353,10 @@ built.
   - `training/`: `search_space.py` (the ranges, starts, constants and FLAML's switches as
     data), `search.py` (one search per family and its checks), `automl.py` (FLAML's side:
     the splitter, the settings, the log read back), `gate.py` (the gate, the count and kind
-    checks, the `stage2/` copy), `train_data.py` (the encoder on train, the frame encoded and
+    checks, the `analysis/` copy), `train_data.py` (the encoder on train, the frame encoded and
     selected), `train_statistics.py` and `selection.py` (the three rules), `fold_models.py`,
+    `drop_refit.py` (drop and refit: the loss the kept model's fold models lose without one
+    redundancy cluster),
     `calibrate.py`, `ledger_run.py` (the per-run ledger), `signoff.py` (the sign-off table),
     `tables.py`, `run.py` (`run_training`); the predefined path (Optuna) later
     ([training](components/training.md#function-structure)). Nothing outside `training/`
@@ -368,7 +372,8 @@ built.
       explanation tables), `permutation.py` (permutation importance per cluster), `effects.py`
       (the effect features, the model's mean contribution per EDA group beside EDA's lift),
       `card.py` (`check_card_inputs`, `build_card`: the model card's facts);
-    - `views.py`, `views_summary.py` and `views_explain.py` (the report's views), `report.py`
+    - `views.py`, `views_summary.py`, `views_importance.py` and `views_explain.py` (the report's
+      views), `report.py`
       (the compatibility table and the page), `compare.py` (`compare_runs`)
   - `lifecycle/`: register, promote, deploy, registry records
   - `inference/`: scoring, batch outputs, manifests
@@ -398,10 +403,10 @@ private (`_name`). Only what is listed here is public and covered by `CLAUDE.md`
 1.0 a public function's signature and return shape change only after one minor version of
 deprecation; in 0.x they change freely (D-007 (c)). The table is filled in as it is built.
 
-Stage 1 (M2.1) makes these public (D-024): `load_config`, `load_environment`,
+M2.1 makes these public (D-024): `load_config`, `load_environment`,
 `get_spark_session`, `run_target_factory`, `build_frames`, `save_model_input`,
 `record_decision`, `show_decisions`, `resolve_config`, `read_resolved_config` and `run`, plus the
-CLI commands `run` and `decide`; the table lists them all (Stage 1 is built, 2026-10-27). Stage 2 adds `StageResult` (built), `run_eda` and the four exploration functions (built 2026-11-04, review 2 applied 2026-11-05) and `run_feature_checks` (built 2026-11-06)
+CLI commands `run` and `decide`; the table lists them all (M2.1 is built, 2026-10-27). M2.2 adds `StageResult` (built), `run_eda` and the four exploration functions (built 2026-11-04, review 2 applied 2026-11-05) and `run_feature_checks` (built 2026-11-06)
 (D-137). M2.3 adds the functions in the 0.4.0 rows of the table below; a row marked 0.5.0
 names what changed then. Planned beyond: one function per later stage and the CLI
 commands `register`, `promote` and `deploy`. Signatures: [config](components/config.md#interface),
@@ -412,17 +417,17 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 
 | Function | Module | Since |
 |---|---|---|
-| `load_config`, `UseCaseConfig` | `core_modelling.config` | 0.2.0 (Stage 1) |
-| `load_environment`, `get_spark_session` | `core_modelling.environment` | 0.2.0 (Stage 1) |
-| `record_decision` (`revert_to` as the fifth operation), `show_decisions`, `resolve_config`, `read_resolved_config` | `core_modelling.config.audit_log` | 0.2.0 (Stage 1) |
-| CLI `decide` (`--revert-to N`) | `python -m core_modelling decide` | 0.2.0 (Stage 1) |
-| `run_target_factory` (per config; returns `TargetSummary(per_period, occurrences)` since 2026-11-06, a `pd.DataFrame` before: D-007 (c)), `TargetSummary` | `core_modelling.target_factory` | 0.2.0 (Stage 1); `TargetSummary` 0.3.0 |
-| `build_frames` (`features` required for `training` / `evaluation` and refused for `eda`; `training` gets the train frame only, with the client folds; `evaluation` gets `rows`, one Spark frame of the test split and the validation period, and takes `carry`, the columns its baselines read, which ride along as the strata do; its `meta["eligible_rows"]` is each period's eligible rows, null targets included: [dataset](components/dataset.md#interface)), `save_model_input` (one config or a list), `Frames` (`snapshot`, `rows`, `train`, `log`, `meta`) | `core_modelling.dataset` | 0.2.0 (Stage 1) |
-| `run` (one or several config paths; the default runs `DEFAULT_STAGES`, frozen from 1.0 so a stage built later runs only when named, and the asked stages run in `STAGES` order: `feature_checks` in the default since 0.3.0, `training` and `evaluation` since 0.4.0, so a call without `--stages` trains a new numbered run, evaluates it and appends a `run` entry per stage; `run=None` is the default, and `run="r007"` names the trained run Evaluation evaluates, accepted with `stages=["evaluation"]` and one config only) | `core_modelling.run` | 0.2.0 (Stage 1) |
-| CLI `run` (one or several configs; `--run r007`, only with `--stages evaluation` and one config) | `python -m core_modelling run` | 0.2.0 (Stage 1); `--run` 0.4.0 |
-| `run_eda`, `pivot_target`, `lift_by_group`, `compare_sides`, `rate_by_period`; CLI `run <config>… --stages eda` (returns the paths per use case) | `core_modelling.eda`, `python -m core_modelling run` | 0.3.0 (built 2026-11-04, Stage 2 major step 2; review 2 applied 2026-11-05) |
-| `run_feature_checks`; CLI `run <config>… --stages eda feature_checks` | `core_modelling.feature_checks`, `python -m core_modelling run` | 0.3.0 (built 2026-11-06, Stage 2 major step 3) |
-| `StageResult` | `core_modelling.artifacts` | 0.3.0 (built 2026-11-03, Stage 2 major step 1) |
+| `load_config`, `UseCaseConfig` | `core_modelling.config` | 0.2.0 (M2.1) |
+| `load_environment`, `get_spark_session` | `core_modelling.environment` | 0.2.0 (M2.1) |
+| `record_decision` (`revert_to` as the fifth operation), `show_decisions`, `resolve_config`, `read_resolved_config` | `core_modelling.config.audit_log` | 0.2.0 (M2.1) |
+| CLI `decide` (`--revert-to N`) | `python -m core_modelling decide` | 0.2.0 (M2.1) |
+| `run_target_factory` (per config; returns `TargetSummary(per_period, occurrences)` since 2026-11-06, a `pd.DataFrame` before: D-007 (c)), `TargetSummary` | `core_modelling.target_factory` | 0.2.0 (M2.1); `TargetSummary` 0.3.0 |
+| `build_frames` (`features` required for `training` / `evaluation` and refused for `eda`; `training` gets the train frame only, with the client folds; `evaluation` gets `rows`, one Spark frame of the test split and the validation period, and takes `carry`, the columns its baselines read, which ride along as the strata do; its `meta["eligible_rows"]` is each period's eligible rows, null targets included: [dataset](components/dataset.md#interface)), `save_model_input` (one config or a list), `Frames` (`snapshot`, `rows`, `train`, `log`, `meta`) | `core_modelling.dataset` | 0.2.0 (M2.1) |
+| `run` (one or several config paths; the default runs `DEFAULT_STAGES`, frozen from 1.0 so a stage built later runs only when named, and the asked stages run in `STAGES` order: `feature_checks` in the default since 0.3.0, `training` and `evaluation` since 0.4.0, so a call without `--stages` trains a new numbered run, evaluates it and appends a `run` entry per stage; `run=None` is the default, and `run="r007"` names the trained run Evaluation evaluates, accepted with `stages=["evaluation"]` and one config only) | `core_modelling.run` | 0.2.0 (M2.1) |
+| CLI `run` (one or several configs; `--run r007`, only with `--stages evaluation` and one config) | `python -m core_modelling run` | 0.2.0 (M2.1); `--run` 0.4.0 |
+| `run_eda`, `pivot_target`, `lift_by_group`, `compare_sides`, `rate_by_period`; CLI `run <config>… --stages eda` (returns the paths per use case) | `core_modelling.eda`, `python -m core_modelling run` | 0.3.0 (built 2026-11-04, M2.2 major step 2; review 2 applied 2026-11-05) |
+| `run_feature_checks`; CLI `run <config>… --stages eda feature_checks` | `core_modelling.feature_checks`, `python -m core_modelling run` | 0.3.0 (built 2026-11-06, M2.2 major step 3) |
+| `StageResult` | `core_modelling.artifacts` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 | `load_entries` (a use case's log entries, read through the checked reader; Feature Checks reads the log with it) | `core_modelling.config.audit_log` | 0.3.0 |
 | `feature_dir`, `read_stage`, `read_ledger`: read-only access to a stage's stored artifacts, for the helper notebook `00_eda_fc_helper` (promoted as they are) | `core_modelling.environment`, `core_modelling.artifacts`, `core_modelling.ledger` | 0.3.0 (2026-11-09) |
 | `list_data_definitions(env, cfg, entity)`: the use case's data-definition folders, the config's first (`in_use`), with when each stage last ran; notebooks 02, 03 and the helper show it | `core_modelling.artifacts` | 0.3.0 (2026-11-11) |
@@ -431,30 +436,30 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 | `run_training` (each call trains a new numbered run); CLI `run <config>… --stages training`: at `autonomous` it first runs a missing EDA or Feature Checks (D-132); `--stages training evaluation` trains a new run and evaluates it | `core_modelling.training`, `python -m core_modelling run` | 0.4.0 (built 2026-11-16, M2.3 major step 2; [training](components/training.md)) |
 | `run_evaluation(cfg, entity, env, spark, run=None) -> StageResult` (`run` names the trained run, else the latest of the data definition; writes `evaluation/` whole), `compare_runs(cfg, entity, env, spark, run_a, run_b) -> dict[str, pd.DataFrame]` (small tables; writes nothing) | `core_modelling.evaluation` | 0.4.0 (built 2026-11-17, M2.3 major step 3; [evaluation](components/evaluation.md)) |
 | `check_card_inputs(run_folder, resolved) -> RunFolder` (refuses a run folder the model card cannot be built from, through the run folder's contract; returns what it read as a `RunFolder`, the type defined in `core_modelling.run_artifacts`) | `core_modelling.evaluation.card` | 0.4.0 ([evaluation](components/evaluation.md#interface)); returns `RunFolder` 0.5.0 |
-| `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, Stage 2 major step 1) |
+| `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 
 ## Artifact inventory
 
 Every artifact a version writes, with its version field, who writes and reads it and the
 compatibility rule (D-007 (d)); each carries its version field from its first version. Built
-rows are Stage 1's; the rest join as their stages are built (the formats are in their owner
+rows are M2.1's; the rest join as their stages are built (the formats are in their owner
 docs).
 
 | Artifact | Owner doc | Version field | Written by | Read by | Rule |
 |---|---|---|---|---|---|
 | Use-case config | [config](components/config.md) | `schema_version` | the DS | every stage | migrated `dict → dict` at load; an older version loads with a warning, a newer one fails loud |
 | Environment file | [environment](components/environment.md) | `schema_version` | the platform / the DS | every stage | as the config |
-| Audit log entry | [config](components/config.md) | `log_schema_version`, `hash_version` | `record_decision` (people), `record_stage_entry` (the stages' `flag` and `run` entries) | `resolve_config`, `show_decisions` | append-only; another version fails naming the file; an entry under another data definition fails; Stage 2 added `finding`, `findings` and `periods` in place under version 1 (D-136); from 1.0 a new entry field bumps `log_schema_version`; `periods` holds `periods.py` labels; `finding` values are the names in Feature Checks' finding table, so a name or kind changed is a log-format change (from 1.0: bump `log_schema_version` and migrate) |
+| Audit log entry | [config](components/config.md) | `log_schema_version`, `hash_version` | `record_decision` (people), `record_stage_entry` (the stages' `flag` and `run` entries) | `resolve_config`, `show_decisions` | append-only; another version fails naming the file; an entry under another data definition fails; M2.2 added `finding`, `findings` and `periods` in place under version 1 (D-136); from 1.0 a new entry field bumps `log_schema_version`; `periods` holds `periods.py` labels; `finding` values are the names in Feature Checks' finding table, so a name or kind changed is a log-format change (from 1.0: bump `log_schema_version` and migrate) |
 | Resolved config | [config](components/config.md) | `schema_version` (the config's) + `housekeeping.hash_version` | `resolve_config`, the stages (`resolved_config.yml`), one YAML form (`dump_resolved`) | every stage after Target Factory, the reports | read back through `read_resolved_config`, migrated like a config file |
 | Model input (`_model_input.json` + the parquet table) | [dataset](components/dataset.md) | `schema_version` (`MODEL_INPUT_SCHEMA_VERSION`, 4: the join entries' `columns`), `hash_version` | `save_model_input` (Target Factory), for one or several use cases (an empty list refused) | every later stage, the audit log's feature decisions | refused on another schema version, naming the framework version that wrote it (an older pin raises its pin rather than rebuild over a newer table), or another hash version, other sources, keys or period, a use case the table lacks, another target spec, uncovered periods or a validation period whose target window reaches beyond the saved target source's last period: rebuild with `save_model_input` (the migration until 1.0); not refused on a changed eligibility, window, split or candidate list, which are derived on read (D-131) |
-| EDA artifacts (`eda.json` with `stage`, `tables`, `settings`, `settings_digest`, `sources`, `sources_digest` and `run_token`; `tables/*.parquet`, `log.json`, `resolved_config.yml`, `report.html`) | [eda](components/eda.md) | `schema_version` (5: the `edges` table, the numeric bin edges at full precision; 4 EDA's narrowed settings digest; 3 the sources' digest; 2 the `run_token`; an older json is refused, the stage reruns, then Feature Checks) | `run_eda` | Feature Checks (refuses on a digest mismatch or a moved source), Training (the population counts, D-088), the acceptance test | local paths, rewritten whole per run; until 1.0 a framework upgrade means rerunning EDA (the cells gained `sum_y2` and the numeric `bin` text changed in review 2; `tables/ranking` gained `raw_sign`, `eda.json` `slices`, and the tables `sources`, `slices`, `capture_curve` and `profile` were added 2026-11-06; `tables/ranking` gained `concordance_best_order_window` and the table `concordance_per_period` was added 2026-11-09, which Feature Checks refuses an EDA without), from 1.0 a change to a table's columns or its `bin` text bumps `schema_version` (built 2026-11-04, Stage 2 major step 2; D-136) |
-| Feature Checks artifacts (`feature_checks.json` with `run_token` and the sources' digest, `tables/`, `log.json`, `resolved_config.yml`, `report.html`) | [feature_checks](components/feature_checks.md) | `schema_version` (4: EDA's narrowed settings digest; 3 the sources' digest; 2 the `run_token`; an older json is refused, the stage reruns) | `run_feature_checks` | Training (through the ledger and the audit log), the sign-off view | as EDA's (built 2026-11-06, Stage 2 major step 3) |
+| EDA artifacts (`eda.json` with `stage`, `tables`, `settings`, `settings_digest`, `sources`, `sources_digest` and `run_token`; `tables/*.parquet`, `log.json`, `resolved_config.yml`, `report.html`) | [eda](components/eda.md) | `schema_version` (5: the `edges` table, the numeric bin edges at full precision; 4 EDA's narrowed settings digest; 3 the sources' digest; 2 the `run_token`; an older json is refused, the stage reruns, then Feature Checks) | `run_eda` | Feature Checks (refuses on a digest mismatch or a moved source), Training (the population counts, D-088), the acceptance test | local paths, rewritten whole per run; until 1.0 a framework upgrade means rerunning EDA (the cells gained `sum_y2` and the numeric `bin` text changed in review 2; `tables/ranking` gained `raw_sign`, `eda.json` `slices`, and the tables `sources`, `slices`, `capture_curve` and `profile` were added 2026-11-06; `tables/ranking` gained `concordance_best_order_window` and the table `concordance_per_period` was added 2026-11-09, which Feature Checks refuses an EDA without), from 1.0 a change to a table's columns or its `bin` text bumps `schema_version` (built 2026-11-04, M2.2 major step 2; D-136) |
+| Feature Checks artifacts (`feature_checks.json` with `run_token` and the sources' digest, `tables/`, `log.json`, `resolved_config.yml`, `report.html`) | [feature_checks](components/feature_checks.md) | `schema_version` (4: EDA's narrowed settings digest; 3 the sources' digest; 2 the `run_token`; an older json is refused, the stage reruns) | `run_feature_checks` | Training (through the ledger and the audit log), the sign-off view | as EDA's (built 2026-11-06, M2.2 major step 3) |
 | Feature ledger (`ledger.parquet` + `_ledger.json`: `ledger_schema_version`, `framework_version`, `written_at`, `data_definition_hash`, `runs` (`{stage: run_token}`)) | [feature_ledger](components/feature_ledger.md) | `ledger_schema_version` (3: the run tokens; an older ledger refused, EDA reruns) | EDA creates, Feature Checks appends; the per-run part (M2.3) is a separate file | Training, Evaluation, the reports, the model card | stages append and never rewrite another stage's columns; decisions derived from the audit log at render time; the sidecar carries the data-definition hash and each stage run's token, which `read_ledger(..., expect=…)` pairs with the stage jsons (`ledger.py` built 2026-11-03; EDA writes it since 2026-11-04) |
 | Run record `run.json` | [model bundle](components/model_bundle.md) | `run_schema_version` | `create_run` (Training), once | every later reader of the run | built (M2.3 step 1); written first, never rewritten; another version is refused |
 | Model bundle (`bundle/`: the model file, `bundle.json`, `manifest.json`) | [model bundle](components/model_bundle.md) | `bundle_schema_version`, `manifest_schema_version`, the encoder's `schema_version` | `write_bundle` (Training) | Evaluation, Inference, `register` | built (M2.3 step 1); plain data, never pickle; `model_hash` recomputed and checked at every load |
 | Per-run ledger (`ledger_run.parquet` + `_ledger_run.json`) | [feature ledger](components/feature_ledger.md) | `ledger_run_schema_version` (2: `floor_cleared_by`) | Training, once | Evaluation, the sign-off view, the model card | built 2026-11-16 (M2.3 step 2); never rewritten; another version is refused |
-| Run copy of Stage 2 (`stage2/`: `ledger.parquet`, EDA's `cells`, `edges`, `bins`, `levels`, `_stage2.json`) | [training](components/training.md#what-training-writes) | `stage2_copy_schema_version` (1, in `_stage2.json`; the EDA and ledger versions beside it are provenance, never checked) | Training (`save_stage2`: exactly the frozen `STAGE2_COLUMNS`) | Evaluation, the drift reference, the card (`read_stage2_copy`, the only reader) | built 2026-11-16 (M2.3 step 2); an EDA rerun or an EDA schema bump never changes an older run; a copy of another version, or without one, is refused: train the run again |
-| Run folder as a whole (`run.json`, `bundle/`, `training/`, the per-run ledger, `stage2/`) | [model bundle](components/model_bundle.md#the-run-folders-contract) | each piece's own | Training | every later stage, through `open_run_folder` | the contract (the keys, nested keys and table columns a later stage reads) is checked once when a run is opened; the golden run folder (`tests/data/golden_run/`) is read by every version's tests: regenerated at each format bump until 1.0, frozen from 1.0, each later format version adding its own folder with its reader; a Spark test checks that the writers still write its format, so a format cannot change under an unchanged version ([test harness](components/test_harness.md#the-golden-run-folder)) |
+| Run copy of EDA and Feature Checks output (`analysis/`: `ledger.parquet`, EDA's `cells`, `edges`, `bins`, `levels`, `_analysis.json`) | [training](components/training.md#what-training-writes) | `analysis_copy_schema_version` (1, in `_analysis.json`; the EDA and ledger versions beside it are provenance, never checked) | Training (`save_analysis`: exactly the frozen `ANALYSIS_COLUMNS`) | Evaluation, the drift reference, the card (`read_analysis_copy`, the only reader) | built 2026-11-16 (M2.3 step 2); an EDA rerun or an EDA schema bump never changes an older run; a copy of another version, or without one, is refused: train the run again |
+| Run folder as a whole (`run.json`, `bundle/`, `training/`, the per-run ledger, `analysis/`) | [model bundle](components/model_bundle.md#the-run-folders-contract) | each piece's own | Training | every later stage, through `open_run_folder` | the contract (the keys, nested keys and table columns a later stage reads) is checked once when a run is opened; the golden run folder (`tests/data/golden_run/`) is read by every version's tests: regenerated at each format bump until 1.0, frozen from 1.0, each later format version adding its own folder with its reader; a Spark test checks that the writers still write its format, so a format cannot change under an unchanged version ([test harness](components/test_harness.md#the-golden-run-folder)) |
 | Training artifacts (`training/`: `training.json`, `tables/` (six), `flaml_<family>.log`, `log.json`, `resolved_config.yml`) | [training](components/training.md#what-training-writes) | `schema_version` (2: the audit-fix build's tables and keys; another version is refused: rerun the stage) | `run_training`, last (the commit marker) | Evaluation, `list_runs`, `show_run`, the sign-off view | built 2026-11-16 (M2.3 step 2); a run without it is listed as incomplete; all-null text and list columns are written as parquet type `null` (T44) until the tables get typed schemas before 1.0 |
 | Evaluation artifacts (`evaluation/`: `evaluation.json`, `tables/`, `scores/` (the scores table), `report.html`, `model_card.json`, `model_card.html`, `log.json`, `resolved_config.yml`) | [evaluation](components/evaluation.md#what-evaluation-writes) | `schema_version` (2: the audit-fix build's tables and keys; another version is refused: rerun the stage) | `run_evaluation`, `evaluation.json` last (the commit marker) | `compare_runs` (the stored scores), `list_runs` and `show_run` (only whether `evaluation.json` exists and its flat `summary`), Monitoring | built 2026-11-17 (M2.3 step 3); written whole by each run; a rerun never touches `training/`, `bundle/` or the per-run ledger |
 | Model card (`model_card.json`, `model_card.html`) | [reporting](components/reporting.md) | `schema_version` (`CARD_SCHEMA_VERSION` = 2: `data.rows_pooled` and `data.rows_validation_test_clients`; inside the json) | `build_card` and `render_card`, written by Evaluation | `register` (M2.4) | built 2026-11-17 (M2.3 step 3); facts only, no sentence; sign-off and lifecycle stay empty until `decide` and `register` fill them |

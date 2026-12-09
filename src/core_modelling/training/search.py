@@ -22,6 +22,7 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import split_budget
 from core_modelling.model.bundle import THREAD_PARAMS
 from core_modelling.model.families import FAMILIES, check_params, check_searched
+from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.losses import metric_value
 from core_modelling.training.automl import (
     NOT_CONSTANTS,
@@ -43,13 +44,17 @@ class Search:
     """A run's search: the best family, its parameters for every later fit (the fixed ones, the
     space's constants and the best trial's searched values; python scalars, the thread count
     included), the trials of every family (`automl.TRIAL_COLUMNS`), the space each family
-    searched (`family_space`) and FLAML's log text per family, by file name."""
+    searched (`family_space`), FLAML's log text per family, by file name, and the best trial's
+    searched values alone (`configuration`): a fit on fewer columns rebuilds its parameters
+    from them over its own fixed ones (`fit_parameters`), so no constraint or categorical list
+    of the full frame survives."""
 
     family: str
     parameters: dict
     trials: pd.DataFrame
     spaces: dict[str, dict]
     logs: dict[str, str]
+    configuration: dict
 
     @property
     def recorded_parameters(self) -> dict:
@@ -146,8 +151,9 @@ def search_families(
         )
         tables.append(trials)
     trials = pd.concat(tables, ignore_index=True)
-    family = trials.loc[trials["fold_loss"].idxmin(), "family"]  # the first lowest: list order
-    return Search(family, parameters[family], trials, spaces, logs)
+    best = trials.loc[trials["fold_loss"].idxmin()]  # the first lowest: the list's order
+    family, configuration = best["family"], json.loads(best["configuration"])
+    return Search(family, parameters[family], trials, spaces, logs, configuration)
 
 
 def _search_one(
@@ -193,15 +199,15 @@ def _search_one(
 
 def check_judged_model(
     search: Search, own_loss: float, timed: bool, dealings: int
-) -> tuple[dict, list[str]]:
+) -> tuple[dict, list[dict]]:
     """Whether the framework's own fold models reproduce the loss FLAML reported for the best
     trial: `own_loss` is their mean fold loss on the uncalibrated score over the same `dealings`
     of folds, as FLAML averages a trial. Returns `training.json`'s `judged_model` record (the
     dealings, both losses, whether they agree) and the warnings. A different loss means the
     search judged another model than the one that is kept, which fails loud under a trial
     budget. Under a time budget (`timed`) FLAML stops adding LightGBM's and XGBoost's trees at
-    its deadline while its log keeps the configured count, so there it is a warning with both
-    numbers."""
+    its deadline while its log keeps the configured count, so there it is a warning record
+    (`judged_model_differs`) with both numbers."""
     family = search.family
     judged = float(search.trials.loc[search.trials["family"] == family, "fold_loss"].min())
     agrees = abs(own_loss - judged) <= LOSS_TOLERANCE * max(1.0, abs(judged))
@@ -218,9 +224,14 @@ def check_judged_model(
         raise ValueError(
             f"{difference}: the search judged another model than the one that would be kept"
         )
-    return record, [
-        f"{difference}. Under training.time_budget_s FLAML stops adding trees at its deadline, "
-        "so a trial can be judged on fewer trees than its configuration names, and the choice "
-        "of this configuration is not the search's as logged. Every number of this run is the "
-        "framework's own; a trial budget (training.max_iter) avoids it"
-    ]
+    warning = build_warning(
+        "judged_model_differs",
+        difference,
+        "under training.time_budget_s FLAML stops adding trees at its deadline, so this "
+        "configuration may have been chosen on fewer trees than it names; every number of this "
+        "run is the framework's own fit",
+        "leave training.time_budget_s unset; training.max_iter (or training.trials) is then "
+        "the only budget",
+        family=family, search_loss=judged, fold_models_loss=own_loss, dealings=dealings,
+    )  # fmt: skip
+    return record, [warning]

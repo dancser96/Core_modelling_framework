@@ -36,13 +36,13 @@ flags, and where they are written. The content is a few health and drift measure
 ## The drift reference (written by Evaluation, D-054)
 The only part of Monitoring that exists. Layer 2's
 yardstick, one per run: Evaluation writes it into the run's `evaluation/` folder
-(`evaluation/drift_reference.py::build_drift_reference(stage2, counts, features)`, called by
+(`evaluation/drift_reference.py::build_drift_reference(analysis, counts, features)`, called by
 [evaluation](evaluation.md)), and it belongs to the bundle's `model_hash`, which
 `evaluation.json` records ([model bundle](model_bundle.md)). One Spark aggregate of its own:
 EDA already counted every feature on every eligible row, and the score side
 (`reference_score_counts`) counts the scored test rows.
 1. **The final features' distributions over the observation window** (the bundle's features,
-   in its order), per test period and pooled over them, from the run's own `stage2/` copy of
+   in its order), per test period and pooled over them, from the run's own `analysis/` copy of
    EDA's counts (D-139 (b)), so an EDA rerun never changes it:
    - a numeric: EDA's stored bins (one more than its edges, labelled as EDA's counts table
      labels them), then the null bin;

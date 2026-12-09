@@ -187,5 +187,6 @@ def test_example_configs_share_one_model_input() -> None:
     assert features[0] == features[1]
     assert first.data.keys == second.data.keys and first.time.period == second.time.period
     notebook = NOTEBOOK.read_text()
-    assert "conf/base/cc_acquisition.yml" in notebook  # the notebooks name the shipped examples
-    assert "conf/base/td_acquisition.yml" in notebook
+    # by file name: the setup cell may point at a local copy of an example (conf/local/)
+    assert "cc_acquisition.yml" in notebook
+    assert "td_acquisition.yml" in notebook

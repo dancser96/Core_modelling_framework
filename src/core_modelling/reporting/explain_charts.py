@@ -10,7 +10,8 @@ feature values (numbers, level texts, nulls). The charts take shap's colours
 a missing value) and the house fonts, titles and margins (`charts.apply_theme`). The beeswarm
 and the dependence scatter are the named row-level exceptions to "every figure is
 pre-aggregated" (requirement 5): each draws at most `ROW_CAP` seeded rows per feature. Beside
-them, `pdp_ice_chart` draws Evaluation's partial dependence and ICE table. Traces are SVG only,
+them, `importance_losses` draws the loss rise per redundancy cluster (shuffled, dropped and
+refitted) and `pdp_ice_chart` Evaluation's partial dependence and ICE table. Traces are SVG only,
 as in `charts.py`.
 """
 
@@ -38,6 +39,9 @@ MIN_GROUP_ROWS = 20  # sample rows below which a group's mean contribution is gr
 # The importance bars' parts when `compare` is given, coloured as the model charts colour theirs
 PART_NAMES = (PARTS[0], "train, out of fold")
 PART_ORDER = [*PARTS, PART_NAMES[1]]
+# `importance_losses`' two kinds: the column, its legend label and the part whose colour it takes
+LOSS_KINDS = {"shuffled": ("shuffled (test)", PARTS[0]),
+              "dropped": ("dropped and refitted (train, out of fold)", PART_NAMES[1])}  # fmt: skip
 LIFT_COLUMNS = ["group", "lift", "lift_low", "lift_high", "support", "insufficient"]
 # `effect_chart`'s mean-contribution columns, by `group_means`' names for them
 MEAN_COLUMNS = {"mean_contribution": "estimate", "mean_low": "low", "mean_high": "high",
@@ -203,6 +207,40 @@ def importance_bar(
     fig.update_layout(showlegend=compare is not None, barmode="group")
     fig.update_xaxes(showgrid=False, range=[0, 1.15 * highest], ticks="outside", tickformat=".0%")
     fig.update_yaxes(autorange="reversed", showgrid=False)
+    return fig
+
+
+def importance_losses(table: pd.DataFrame) -> go.Figure:
+    """Per redundancy cluster, the rise of the loss when it is shuffled (on test) and when it is
+    dropped and the model refitted (train, out of fold), each a share of its own base loss with
+    ± one standard deviation, around a zero line. Receives one row per cluster in the order
+    drawn from the top: `name` and `LOSS_KINDS`' columns with their `_sd`, NaN where a cluster
+    has no such number; a kind with none is not drawn."""
+    lacking = [c for c in ["name", *LOSS_KINDS, *(f"{k}_sd" for k in LOSS_KINDS)]
+               if c not in table.columns]  # fmt: skip
+    if lacking:
+        raise ValueError(f"importance_losses: the table lacks the columns {lacking}")
+    fig = go.Figure()
+    for kind, (label, part) in LOSS_KINDS.items():
+        drawn = table.loc[table[kind].notna()]
+        if drawn.empty:
+            continue
+        fig.add_trace(go.Scatter(
+            x=drawn[kind], y=drawn["name"], mode="markers", name=label,
+            marker={"color": part_colour(part, PART_ORDER), "size": 9},
+            error_x={"type": "data", "array": drawn[f"{kind}_sd"].fillna(0).tolist(),
+                     "visible": True},
+            customdata=drawn[[f"{kind}_sd"]].to_numpy(dtype=float),
+            hovertemplate=f"%{{y}}, {label}: %{{x:.1%}} ± %{{customdata[0]:.1%}}<extra></extra>",
+        ))  # fmt: skip
+    if not fig.data:
+        raise ValueError("importance_losses: no cluster has a loss rise to draw")
+    fig.add_vline(x=0, line_color=THEME["muted"], line_width=1)
+    height = 30 * len(table) + 160
+    x_title = "Loss rise, % of the model's own loss under each (± one standard deviation)"
+    apply_theme(fig, "Loss when a cluster is shuffled or dropped", x_title, "Cluster", height)
+    fig.update_xaxes(showgrid=False, ticks="outside", tickformat=".1%")
+    fig.update_yaxes(autorange="reversed", showgrid=False, type="category")
     return fig
 
 

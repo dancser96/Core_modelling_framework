@@ -1,5 +1,5 @@
 # EDA
-**Status:** built 2026-11-04, reviews 2 and 3 applied 2026-11-05/06 (Stage 2 major step 2:
+**Status:** built 2026-11-04, reviews 2 and 3 applied 2026-11-05/06 (M2.2 major step 2:
 `src/core_modelling/eda/`, `src/core_modelling/reporting/`, `notebooks/02_eda.ipynb`), with the
 decision slices, the value profile and the sources added 2026-11-06; Feature Checks reads its
 artifacts since 2026-11-06 (major step 3), and EDA computes the window's best order and its
@@ -54,7 +54,7 @@ window is never collected (D-135).
   when the ledger is another EDA run's (its run token), or when an older EDA run lacks one of
   those tables or columns. Training reads the ledger
   (`kind`, `levels`, both concordances) and compares its per-period counts with `eda.json`
-  (D-088). Whatever buckets new rows as EDA did (a training run's `stage2/` copy, Evaluation's
+  (D-088). Whatever buckets new rows as EDA did (a training run's `analysis/` copy, Evaluation's
   drift reference, the effect charts' groups) reads the numeric edges from `tables/edges`, never
   the cells' rounded `bin` labels. An EDA rerun removes Feature Checks' folder and ledger columns.
 - **The per-task spec** (`tasks.py`, D-050) supplies every task-specific piece: the target bins,
@@ -304,7 +304,7 @@ definitions; Feature Checks uses the ones marked FC.
   target_shares)` = √(2(2n + 5) / (9n(n − 1))), halved for the concordance scale (A29), times
   √(1 − Σp³) / (1 − Σp²) over the target-bin shares p: Somers' D drops the pairs tied on the
   target, so a zero-inflated target's null spread is wider (×1.3 at 50% zeros, ×2.7 at 90%; the
-  stage-3 review's simulation, 2026-11-05); the feature's own ties are left out, which errs wide,
+  M2.3 review's simulation, 2026-11-05); the feature's own ties are left out, which errs wide,
   as Hanley–McNeil does on a tied feature. The SE is floored at `SE_FLOOR = 0.005` after that
   factor (a concordance of 1 would otherwise get an infinite weight in Cochran's Q).
   A single period has one row per client, so its events are its rows; a window's are not: the

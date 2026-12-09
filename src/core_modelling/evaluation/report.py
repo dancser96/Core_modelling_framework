@@ -8,10 +8,10 @@ the task cannot produce it, decided up front and never by catching an error (D-0
 is one row.
 `report_views` builds the views a config does not skip (`evaluation.skip_views`, checked by
 `check_skip_views`; the summary always renders) and `render_views` renders built views as one
-page (summary, core, extended, appendix). A view reads the stored
-tables and the meta only, so a page can be rendered again from `evaluation/` without Spark; the
-appendix adds the stage's log (`log.json`) and the audit log's entries. The views are
-`views_summary.py`'s, `views.py`'s and `views_explain.py`'s.
+page (summary, core, extended, appendix). A view reads the stored tables and the meta only, so a
+page can be rendered again from `evaluation/` without Spark; the appendix opens with how to read
+the report and adds the stage's log (`log.json`) and the audit log's entries. The views are
+`views_summary.py`'s, `views.py`'s, `views_importance.py`'s and `views_explain.py`'s.
 """
 
 import pandas as pd
@@ -31,13 +31,13 @@ from core_modelling.evaluation.views import (
 )
 from core_modelling.evaluation.views_explain import (
     beeswarm_view,
+    effects_all_view,
     effects_view,
-    importance_view,
     pdp_ice_view,
-    permutation_importance_view,
     waterfalls_view,
 )
-from core_modelling.evaluation.views_summary import summary_view
+from core_modelling.evaluation.views_importance import importance_view
+from core_modelling.evaluation.views_summary import how_to_read, summary_view
 from core_modelling.reporting.blocks import appendix, not_available
 from core_modelling.reporting.formats import COUNT
 from core_modelling.reporting.html import render_report, style_table
@@ -57,16 +57,16 @@ VIEWS: dict[str, dict] = {
     "score_distribution": {"title": "Score distribution", "section": "core",
                            "view": {"binary": distribution_view, "regression": NO_CLASSES}},
     "strata": {"title": "Strata", "section": "core", "view": strata_view},
-    "importance": {"title": "Importance", "section": "core", "view": importance_view},
+    "importance": {"title": "Importance, three ways", "section": "core", "view": importance_view},
     "beeswarm": {"title": "Beeswarm", "section": "core", "view": beeswarm_view},
-    "effects": {"title": "Effects", "section": "core", "view": effects_view},
+    "effects": {"title": "Effects against EDA", "section": "core", "view": effects_view},
     "waterfalls": {"title": "Waterfalls", "section": "core", "view": waterfalls_view},
     "sign_off": {"title": "Sign-off (train only)", "section": "core", "view": sign_off_view},
     "search": {"title": "Search", "section": "core", "view": search_view},
     "thresholds": {"title": "Thresholds", "section": "extended",
                    "view": {"binary": thresholds_view, "regression": NO_CLASSES}},
-    "permutation_importance": {"title": "Permutation importance per cluster",
-                               "section": "extended", "view": permutation_importance_view},
+    "effects_all": {"title": "Effects, every effect feature", "section": "extended",
+                    "view": effects_all_view},
     "pdp_ice": {"title": "Partial dependence and ICE", "section": "extended",
                 "view": pdp_ice_view},
     "validation_test_clients": {"title": "Validation on test clients only",
@@ -105,14 +105,15 @@ def report_views(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
 def _appendix(
     meta: dict, resolved: UseCaseConfig, log: list[dict], decisions: pd.DataFrame
 ) -> list[tuple]:
-    """The appendix's subsections: the resolved config, the audit log's entries (`decisions`,
-    `show_decisions`' table), the frames collected (the log's `collect` steps) and the seconds
-    per phase (`meta["timings"]`)."""
+    """The appendix's subsections: how to read the report (`how_to_read`), the resolved config,
+    the audit log's entries (`decisions`, `show_decisions`' table), the frames collected (the
+    log's `collect` steps) and the seconds per phase (`meta["timings"]`)."""
     shared = appendix(resolved, decisions, meta["timings"]["seconds"], "Seconds per phase")
     collected = pd.DataFrame([step for step in log if step["step"] == "collect"])
     collect = style_table(collected.drop(columns="step"), {"rows": COUNT, "columns": COUNT},
                           caption="Collected frames (bytes)")  # fmt: skip
     return [
+        ("How to read", how_to_read(meta, resolved)),
         ("Resolved config", [shared["resolved_config"]]),
         ("Audit log", [shared["decisions"]]),
         ("Collected frames", [collect]),

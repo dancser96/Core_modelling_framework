@@ -2,8 +2,8 @@
 
 One function per metric name of `TASK_CHOICES` (FLAML's names, T9), each lower-is-better and
 defined as FLAML defines its own (`1 − AUC`, `1 − AP`, `1 − R²`), so the framework's fold loss
-of a configuration is the number FLAML's search reported for it. The pruning's comparison, the
-fold models' out-of-fold metric and the search's two deviance metrics all read `LOSSES`.
+of a configuration is the number FLAML's search reported for it. The fold models' out-of-fold
+metric, drop and refit's loss change and the search's two deviance metrics all read `LOSSES`.
 `concordance` is no decision metric: it is the rank metric Training stores beside every
 headline (the AUC for a binary target), out of fold and in sample (D-106).
 `prediction` is always `score_raw` (`model/calibration.py`): the probability for a binary
@@ -103,9 +103,16 @@ def metric_loss(metric: str, y: np.ndarray, prediction: np.ndarray) -> float:
     return loss
 
 
-def mean_fold_loss(metric: str, y: np.ndarray, prediction: np.ndarray, fold: np.ndarray) -> float:
-    """The mean over the folds of `metric_loss` on each fold's rows, as the search averages a
-    trial's folds: `y`, `prediction` and `fold` are aligned, one entry per row."""
+def fold_losses(metric: str, y: np.ndarray, prediction: np.ndarray, fold: np.ndarray) -> np.ndarray:
+    """`metric_loss` on each fold's rows, one per fold in the sorted order of the fold numbers:
+    `y`, `prediction` and `fold` are aligned, one entry per row."""
     y, prediction, fold = np.asarray(y), np.asarray(prediction), np.asarray(fold)
-    losses = [metric_loss(metric, y[fold == k], prediction[fold == k]) for k in np.unique(fold)]
-    return float(np.mean(losses))
+    return np.array(
+        [metric_loss(metric, y[fold == k], prediction[fold == k]) for k in np.unique(fold)]
+    )
+
+
+def mean_fold_loss(metric: str, y: np.ndarray, prediction: np.ndarray, fold: np.ndarray) -> float:
+    """The mean over the folds of `metric_loss` on each fold's rows (`fold_losses`), as the
+    search averages a trial's folds."""
+    return float(np.mean(fold_losses(metric, y, prediction, fold)))

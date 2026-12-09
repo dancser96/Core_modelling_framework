@@ -2,7 +2,7 @@
 D-100 (e); marker `acceptance`).
 
 The card config runs through Training and Evaluation three times, each on its own copy of the
-data-definition folder `dev_stage2` left (EDA, Feature Checks, the ledger and the audit log), so
+data-definition folder `dev_analysis` left (EDA, Feature Checks, the ledger and the audit log), so
 a person's decision in one run never reaches another and the shared folder stays as it was:
 
 1. the plain run (`lgbm`, 15 trials): the model beats the single-feature baseline on
@@ -16,7 +16,7 @@ The standard error is read from the client-bootstrap interval at `REPLICATES` re
 there). The oracle's AUC is the truth's window probability of the card target against the
 scores table's own target, on the scores' validation rows.
 
-Measured on the 8 GB laptop: 6 min 45 s with `test_traps.py`, which shares `dev_stage2`.
+Measured on the 8 GB laptop: 6 min 45 s with `test_traps.py`, which shares `dev_analysis`.
 """
 
 import shutil
@@ -72,10 +72,10 @@ def card(cc_config: UseCaseConfig) -> UseCaseConfig:
     return with_evaluation(trained, intervals={"replicates": REPLICATES})
 
 
-def _copy_stage2(dev_env_file: str, checks_folder: str, cfg: UseCaseConfig, root: Path) -> str:
+def _copy_analysis(dev_env_file: str, checks_folder: str, cfg: UseCaseConfig, root: Path) -> str:
     """An environment file under `root` whose data root is `root/data` and whose sources are the
     dev environment's (so the sources' identity the stages recorded still holds), with a copy of
-    the data-definition folder holding `checks_folder` (Feature Checks' folder of `dev_stage2`)
+    the data-definition folder holding `checks_folder` (Feature Checks' folder of `dev_analysis`)
     at the same place under the new root. Returns the file's path."""
     content = yaml.safe_load(Path(dev_env_file).read_text())
     content["roots"]["data"] = str(root / "data")
@@ -100,13 +100,13 @@ def _train_and_evaluate(cfg: UseCaseConfig, env_path: str, spark: SparkSession) 
 def evaluated(
     spark: SparkSession,
     dev_env_file: str,
-    dev_stage2: dict[str, str],
+    dev_analysis: dict[str, str],
     card: UseCaseConfig,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Evaluated:
-    """The plain run: `card` trained and evaluated on its own copy of `dev_stage2`."""
+    """The plain run: `card` trained and evaluated on its own copy of `dev_analysis`."""
     root = tmp_path_factory.mktemp("acceptance_plain")
-    env_path = _copy_stage2(dev_env_file, dev_stage2[card.use_case], card, root)
+    env_path = _copy_analysis(dev_env_file, dev_analysis[card.use_case], card, root)
     return _train_and_evaluate(card, env_path, spark)
 
 
@@ -114,15 +114,15 @@ def evaluated(
 def evaluated_leak(
     spark: SparkSession,
     dev_env_file: str,
-    dev_stage2: dict[str, str],
+    dev_analysis: dict[str, str],
     dev_output: tuple[str, dict],
     card: UseCaseConfig,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Evaluated:
-    """The leak run: on its own copy of `dev_stage2`, a person keeps `_leak_column` (a `keep`
+    """The leak run: on its own copy of `dev_analysis`, a person keeps `_leak_column` (a `keep`
     entry in the audit log, settling its open flags), then `card` is trained and evaluated."""
     root = tmp_path_factory.mktemp("acceptance_leak")
-    env_path = _copy_stage2(dev_env_file, dev_stage2[card.use_case], card, root)
+    env_path = _copy_analysis(dev_env_file, dev_analysis[card.use_case], card, root)
     record_decision(CARD, ENTITY, keep=[_leak_column(dev_output[1])], env_path=env_path,
                     reason="kept on purpose: the acceptance test's leak")  # fmt: skip
     return _train_and_evaluate(card, env_path, spark)
@@ -132,16 +132,16 @@ def evaluated_leak(
 def evaluated_downsampled(
     spark: SparkSession,
     dev_env_file: str,
-    dev_stage2: dict[str, str],
+    dev_analysis: dict[str, str],
     card: UseCaseConfig,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Evaluated:
     """The downsampled run: `card` with `DOWNSAMPLING`, trained and evaluated on its own copy of
-    `dev_stage2`; its test reads no interval, so the schema's fewest replicates do."""
+    `dev_analysis`; its test reads no interval, so the schema's fewest replicates do."""
     sampled = with_training(card, sampling=DOWNSAMPLING)
     cfg = with_evaluation(sampled, intervals={"replicates": 20})
     root = tmp_path_factory.mktemp("acceptance_downsampled")
-    env_path = _copy_stage2(dev_env_file, dev_stage2[cfg.use_case], cfg, root)
+    env_path = _copy_analysis(dev_env_file, dev_analysis[cfg.use_case], cfg, root)
     return _train_and_evaluate(cfg, env_path, spark)
 
 

@@ -4,9 +4,9 @@ the model results report's view 10 and the effect features' partial dependence b
 both in `views_explain.py`).
 
 `effect_features` names the features the effect views draw, from the per-run ledger and EDA's
-key features alone (`key_features`, from the `stage2/` ledger). `effect_table` receives
+key features alone (`key_features`, from the `analysis/` ledger). `effect_table` receives
 Evaluation's explanation sample (`contributions`' sampled rows: one row per sampled test row, the
-raw feature values and `<feature>__contribution`), the run's `stage2/` copies of EDA's `bins`,
+raw feature values and `<feature>__contribution`), the run's `analysis/` copies of EDA's `bins`,
 `levels` and `edges` (one row per feature and group, or per feature and edge) and each
 feature's kind. It returns one row per effect feature and EDA group, in EDA's group order
 (`EFFECT_COLUMNS`), and one row with only `unavailable` filled for a feature EDA gives no lift
@@ -14,7 +14,11 @@ feature's kind. It returns one row per effect feature and EDA group, in EDA's gr
 value falls in. A numeric (whether EDA lists it by group in `bins` or by value in `levels`) goes
 by its bucket on EDA's edges, as the counts table cuts it; a numeric without edges fails loud.
 A categorical goes by its level text, a level outside EDA's groups into `__other__` when EDA has
-that group. A row no group covers is left out and counted. Nothing is fitted or chosen on these
+that group. A row no group covers is left out and counted. Each feature's `agreeing_share` and
+`opposing_share` are the shares of its well-supported groups' sample rows whose mean
+contribution's interval and EDA's lift interval sit on the same and on opposite sides
+(`eda_opposition`); more opposing than agreeing reads `against_eda`, which the report's effects
+view draws and the summary warns about. Nothing is fitted or chosen on these
 numbers (`CLAUDE.md` §4.4).
 
 The limit: EDA's `bins` stores each group's label, not its first bucket, so a group's first
@@ -29,7 +33,7 @@ import pandas as pd
 
 from core_modelling.dataset.counts import OTHER, cap_levels
 from core_modelling.reporting.charts import NULL_LABEL
-from core_modelling.reporting.explain_charts import MEAN_COLUMNS, group_means
+from core_modelling.reporting.explain_charts import MEAN_COLUMNS, MIN_GROUP_ROWS, group_means
 from core_modelling.run_artifacts import sample_contributions
 from core_modelling.statistics.cells import group_of_bins
 from core_modelling.statistics.distributions import bin_labels, bin_orders
@@ -38,20 +42,21 @@ EFFECTS = "effects"  # the table's name among Evaluation's tables
 TOP_EFFECTS, MAX_EFFECTS = 10, 20  # the effect features (`effect_features`)
 EFFECT_COLUMNS = ["feature", "kind", "group", "group_order", *MEAN_COLUMNS, "eda_rows", "estimate",
                   "lift", "lift_low", "lift_high", "support", "insufficient", "left_out_null",
-                  "left_out_level", "unavailable"]  # fmt: skip
+                  "left_out_level", "unavailable", "agreeing_share", "opposing_share",
+                  "against_eda"]  # fmt: skip
 NOT_KEY = "not one of EDA's key features"
 NO_BASE = "EDA's base is not positive, so no lift exists"
 
 
 def key_features(eda_ledger: pd.DataFrame) -> list[str]:
     """EDA's key features (EDA's ranking and a person's `include`), in the ledger's order: the
-    features of the `stage2/` ledger whose `key_feature` says why it is one."""
+    features of the `analysis/` ledger whose `key_feature` says why it is one."""
     return eda_ledger.loc[eda_ledger["key_feature"].fillna("").ne(""), "feature"].tolist()
 
 
 def effect_features(run_ledger: pd.DataFrame, eda_ledger: pd.DataFrame) -> list[str]:
     """The features the effect views draw: every key feature the model uses (`key_features` of
-    the `stage2/` ledger) and the model's `TOP_EFFECTS` largest by Training's out-of-fold
+    the `analysis/` ledger) and the model's `TOP_EFFECTS` largest by Training's out-of-fold
     contribution share, `MAX_EFFECTS` at most, the key features first when they do not all fit;
     returned largest share first."""
     used = run_ledger.loc[run_ledger["in_model"].fillna(False).astype(bool)]
@@ -87,7 +92,7 @@ def _bucket_groups(values: pd.Series, labels: list[str], edges: np.ndarray) -> p
     unknown = [label for label in labels if _lower_bound(label) not in starts]
     if unknown:
         raise ValueError(
-            f"{values.name}: EDA's groups {unknown} open at no bucket of its edges; the stage2 "
+            f"{values.name}: EDA's groups {unknown} open at no bucket of its edges; the analysis "
             "copy's bins and edges are not of one EDA run"
         )
     firsts = np.array([starts[_lower_bound(label)] for label in labels])
@@ -101,14 +106,14 @@ def _bucket_groups(values: pd.Series, labels: list[str], edges: np.ndarray) -> p
 
 def _feature_edges(name: str, kind: str | None, edges: pd.DataFrame) -> np.ndarray | None:
     """A numeric's EDA edges in position order, None for a categorical; a numeric without edges
-    in the `stage2/` copy fails loud, since its rows would otherwise read as unknown levels."""
+    in the `analysis/` copy fails loud, since its rows would otherwise read as unknown levels."""
     if kind == "categorical":
         return None
     if kind != "numeric":
         raise ValueError(f"{name} has the kind {kind!r}, neither numeric nor categorical")
     own = edges.loc[edges["feature"] == name].sort_values("position")["edge"]
     if own.empty:
-        raise ValueError(f"the numeric {name} has no EDA edges in the run's stage2 copy")
+        raise ValueError(f"the numeric {name} has no EDA edges in the run's analysis copy")
     return own.to_numpy(dtype=float)
 
 
@@ -146,6 +151,25 @@ def _eda_groups(name: str, bins: pd.DataFrame, levels: pd.DataFrame) -> pd.DataF
     return pd.concat(found, ignore_index=True)
 
 
+def eda_opposition(rows: pd.DataFrame) -> tuple[float, float]:
+    """One feature's `(agreeing_share, opposing_share)` over its EDA groups: the shares of the
+    counted groups' sample rows in agreeing and in opposing groups. A group counts with at least
+    `MIN_GROUP_ROWS` sample rows and EDA's support (not `insufficient`). It agrees when its mean
+    contribution's interval and EDA's lift interval sit on the same side (`mean_low` > 0 and
+    `lift_low` > 1, or `mean_high` < 0 and `lift_high` < 1) and opposes when on opposite sides
+    (`mean_low` > 0 and `lift_high` < 1, or `mean_high` < 0 and `lift_low` > 1); otherwise
+    neither. Both NaN when no group counts."""
+    counted = rows.loc[(rows["sample_rows"] >= MIN_GROUP_ROWS) & ~rows["insufficient"].astype(bool)]
+    total = counted["sample_rows"].sum()
+    if not total > 0:
+        return np.nan, np.nan
+    above, below = counted["mean_low"] > 0, counted["mean_high"] < 0
+    agrees = (above & (counted["lift_low"] > 1)) | (below & (counted["lift_high"] < 1))
+    opposes = (above & (counted["lift_high"] < 1)) | (below & (counted["lift_low"] > 1))
+    return (float(counted.loc[agrees, "sample_rows"].sum() / total),
+            float(counted.loc[opposes, "sample_rows"].sum() / total))  # fmt: skip
+
+
 def _feature_effects(
     sample: pd.DataFrame, name: str, groups: pd.DataFrame, edges: np.ndarray | None
 ) -> pd.DataFrame:
@@ -165,6 +189,9 @@ def _feature_effects(
     )
     for column, source in MEAN_COLUMNS.items():
         table[column] = means[source].to_numpy()
+    agreeing, opposing = eda_opposition(table)
+    table["agreeing_share"], table["opposing_share"] = agreeing, opposing
+    table["against_eda"] = bool(opposing > agreeing)
     return table[EFFECT_COLUMNS]
 
 
@@ -180,18 +207,22 @@ def effect_table(
     the sample's rows and mean contribution with its 95% interval (`MEAN_COLUMNS`), EDA's rows,
     estimate, lift with its interval, support and `insufficient`, and the sample rows left out
     (`left_out_null`: a null EDA has no group for; `left_out_level`: a level outside EDA's
-    groups without `__other__`), the same on each of the feature's rows, `unavailable` empty.
-    A feature without EDA groups (`NOT_KEY`), or whose EDA base is not positive (`NO_BASE`),
-    has one row holding only that reason in `unavailable`. `kinds` is each feature's kind by
-    name (`numeric` or `categorical`, the `stage2/` ledger's), so a numeric never reads as a
-    categorical for want of edges (`_feature_edges`)."""
+    groups without `__other__`), `agreeing_share` and `opposing_share` (`eda_opposition`) and
+    `against_eda` (opposing above agreeing), the same on each of the feature's rows,
+    `unavailable` empty. A feature without EDA groups (`NOT_KEY`), or whose EDA base is not
+    positive (`NO_BASE`), has one row holding only that reason in `unavailable`, both shares
+    null and `against_eda` false. `kinds`
+    is each feature's kind by name (`numeric` or `categorical`, the `analysis/` ledger's), so
+    a numeric never reads as a categorical for want of edges (`_feature_edges`)."""
     parts = []
     for name in features:
         groups = _eda_groups(name, bins, levels)
         lift = _with_lift_interval(groups)
         if lift is None:
             reason = NO_BASE if len(groups) else NOT_KEY
-            parts.append(pd.DataFrame([{"feature": name, "unavailable": reason}],
+            parts.append(pd.DataFrame([{"feature": name, "unavailable": reason,
+                                        "agreeing_share": np.nan, "opposing_share": np.nan,
+                                        "against_eda": False}],
                                       columns=EFFECT_COLUMNS))  # fmt: skip
             continue
         numeric = _feature_edges(name, kinds.get(name), edges)

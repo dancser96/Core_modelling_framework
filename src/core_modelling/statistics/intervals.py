@@ -2,7 +2,7 @@
 
 `wilson_interval` for a share `k / n` (a rate, a non-zero share, a deep dive's bin), the closed
 form vectorised: it matches `scipy.stats.binomtest(k, n).proportion_ci(method="wilson")` to
-2e-16 and is fast enough for a hundred bins times every feature (the Stage 2 facts spike).
+2e-16 and is fast enough for a hundred bins times every feature.
 `t_interval` for a mean. Both take numbers or numpy arrays, return the same shape, and refuse
 inputs without an interval instead of returning NaN.
 """

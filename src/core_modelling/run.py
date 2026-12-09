@@ -3,15 +3,14 @@
 `STAGES` maps a stage name to the function that runs it for one entity over the list of
 configs; `run` loads every config and the environment, opens the Spark session and runs the
 asked stages for the asked entities. Target Factory prints its summary per use case and saves
-the model input, one table for every config given, when the configs name one (D-131; the Stage 1
-addendum, section B). EDA and then Feature Checks run per config and return the paths they wrote
-(`eda/`, `feature_checks/`, each with its report); each resolves the config itself (the audit log
-replayed, D-125), and Feature Checks reads EDA's artifacts, so it runs after EDA. Training trains
-one numbered run per config and returns the paths of its `training/` folder; at `autonomous` it
-first runs whichever of EDA and Feature Checks has not run on the config's data definition
-(D-132). Evaluation evaluates per config the latest trained run of its data definition, or
-the run named (`run=`, with Evaluation alone and one config), and returns the paths of its
-`evaluation/` folder. The later stages arrive with M2.4.
+the model input, one table for every config given, when the configs name one (D-131). EDA and then
+Feature Checks run per config and return the paths they wrote (`eda/`, `feature_checks/`, each with
+its report); each resolves the config itself (the audit log replayed, D-125), and Feature Checks
+reads EDA's artifacts, so it runs after EDA. Training trains one numbered run per config and returns
+the paths of its `training/` folder; at `autonomous` it first runs whichever of EDA and Feature
+Checks has not run on the config's data definition (D-132). Evaluation evaluates per config the
+latest trained run of its data definition, or the run named (`run=`, with Evaluation alone and one
+config), and returns the paths of its `evaluation/` folder. The later stages arrive with M2.4.
 """
 
 from collections.abc import Callable
@@ -62,7 +61,7 @@ def _run_feature_checks_stage(
     return {cfg.use_case: run_feature_checks(cfg, entity, env, spark).paths for cfg in cfgs}
 
 
-STAGE2_RUNNERS = {"eda": run_eda, "feature_checks": run_feature_checks}
+ANALYSIS_RUNNERS = {"eda": run_eda, "feature_checks": run_feature_checks}
 
 
 def _run_training_stage(
@@ -77,9 +76,9 @@ def _run_training_stage(
         resolved = resolve_config(cfg, entity, env)
         if resolved.automation_level == "autonomous":
             for stage in ledger.STAGES:
-                if stage in ledger.missing_stage2(resolved, entity, env):
+                if stage in ledger.missing_analysis(resolved, entity, env):
                     print(f"run {stage} for {entity} first: training needs it (autonomous)")
-                    STAGE2_RUNNERS[stage](cfg, entity, env, spark)
+                    ANALYSIS_RUNNERS[stage](cfg, entity, env, spark)
         out[cfg.use_case] = run_training(cfg, entity, env, spark).paths
     return out
 

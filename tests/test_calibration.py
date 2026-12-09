@@ -36,7 +36,7 @@ from core_modelling.statistics.calibration import (
     prior_shift_offset,
 )
 from core_modelling.statistics.losses import metric_loss
-from core_modelling.training.calibrate import calibrate
+from core_modelling.training.calibrate import _level_warning, calibrate
 from core_modelling.training.fold_models import (
     FOLD_COLUMN,
     every_dealing_loss,
@@ -209,10 +209,21 @@ def test_a_level_decided_by_a_few_rows_warns(variant: Callable[..., UseCaseConfi
     predicted, y, clients = _amounts(spikes=3)
     cfg = _config(variant, "regression", "tweedie", "mean")
     calibration, table, warnings = calibrate(np.log(predicted), y, clients, cfg, NO_SAMPLING)
-    assert len(warnings) == 1 and "decided by a few rows" in warnings[0]
+    (warning,) = warnings
+    assert warning["code"] == "level_factor_wide" and "wider than ±5% of it" in warning["text"]
+    assert warning["values"]["factor_low"] < warning["values"]["factor"]
+    assert warning["values"]["limit"] == 0.05
     assert calibration["method"] == "mean"
     assert calibration["parameters"]["factor"] == pytest.approx(y.sum() / predicted.sum())
     assert table["half_total_rows"].tolist() == [2, 2]
+
+
+def test_a_level_factor_without_an_interval_names_its_replicates() -> None:
+    """The record of a bootstrap whose replicates drew predictions totalling 0 states how many,
+    with the facts as its values."""
+    warning = _level_warning("level_factor_no_interval", {"factor": 1.2, "zero_replicates": 7})
+    assert warning["text"].startswith("the level factor 1.200 has no interval: 7 of the")
+    assert warning["values"] == {"factor": 1.2, "zero_replicates": 7}
 
 
 def test_a_clients_rows_share_one_weight_and_a_rerun_draws_the_same_interval() -> None:
@@ -291,10 +302,8 @@ def test_an_anti_predictive_model_stops_training(
     cfg = _config(variant, "regression", "squared_error", "none")
     calibration, table, warnings = calibrate(-predicted, y, clients, cfg, NO_SAMPLING)
     assert calibration["parameters"] == {} and table["factor"].lt(0).all()
-    assert warnings == [
-        "the level factor is not defined for this target: its total, or the predictions' "
-        "total, is not positive"
-    ]
+    assert [warning["code"] for warning in warnings] == ["level_factor_undefined"]
+    assert warnings[0]["values"]["factor"] is None or warnings[0]["values"]["factor"] < 0
     cancelling = np.resize([1.0, -1.0], ROWS)  # predictions with a total of exactly zero
     with np.errstate(divide="ignore", invalid="ignore"):
         _, table, _ = calibrate(cancelling, y, clients, cfg, NO_SAMPLING)
@@ -361,7 +370,7 @@ def _opened_step(
     meta = {"sampling": NO_SAMPLING}
     frames = Frames(snapshot=None, rows=None, train=collected, log=[], meta=meta)
     opened = Opened(
-        resolved=cfg, entries=[], stage2=None, opening={},
+        resolved=cfg, entries=[], analysis=None, opening={},
         frames=frames, encoder={}, screened=None, run="run_001", log=[], warnings=[],
     )  # fmt: skip
     data = TrainData(
@@ -369,7 +378,7 @@ def _opened_step(
         entered_encoder={}, shares=None, selection=None, statistics=None,
     )  # fmt: skip
     trials = pd.DataFrame({"family": ["lgbm"], "fold_loss": [judged_loss]})
-    return opened, data, Search("lgbm", params, trials, {}, {})
+    return opened, data, Search("lgbm", params, trials, {}, {}, {})
 
 
 @pytest.mark.parametrize(

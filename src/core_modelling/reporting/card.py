@@ -18,8 +18,10 @@ from core_modelling.reporting.html import render_report, style_table
 
 # 2: `data.rows_per_period` per period only, beside `data.rows_pooled` and
 # `data.rows_validation_test_clients`; `details.framework_versions.card` is the version writing
-# the card; `training.calibration_methods` holds the calibration table's `oof_loss`
-CARD_SCHEMA_VERSION = 2
+# the card; `training.calibration_methods` holds the calibration table's `oof_loss`. 3: each
+# consideration is `stage, code, values`, Training's warnings among them;
+# `details.analysis_runs` (was `stage2_runs`)
+CARD_SCHEMA_VERSION = 3
 # The card's sections in order, after its `schema_version`; `evaluation/card.py` writes them.
 CARD_SECTIONS = ("details", "intended_use", "data", "features", "training", "performance",
                  "considerations", "sign_off", "lifecycle")  # fmt: skip

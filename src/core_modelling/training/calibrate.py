@@ -5,9 +5,11 @@ validation rows (`CLAUDE.md` §4.7). The method is the config's (`training.calib
 filled at load from the decision or the objective, D-049), never chosen from the evidence;
 every method the task allows is fitted anyway (`TASK_SPECS[task]["calibration_fits"]`) and
 written to Training's `calibration` table with its evidence, so the cost of the choice is
-visible. The offset follows the method of sampling. The bundle takes the calibration as
-`{link, method, parameters, offset}` (`docs/components/model_bundle.md` → "The calibration and
-the output columns"); `apply_calibration` is the one code that applies it.
+visible. The offset follows the method of sampling. The task's calibration warnings come as
+codes with their facts (`tasks.py`), each made a warning record here (`LEVEL_WARNINGS`). The
+bundle takes the calibration as `{link, method, parameters, offset}`
+(`docs/components/model_bundle.md` → "The calibration and the output columns");
+`apply_calibration` is the one code that applies it.
 """
 
 import json
@@ -24,6 +26,7 @@ from core_modelling.model.calibration import (
     uncalibrated,
 )
 from core_modelling.run_artifacts import CALIBRATION_COLUMNS
+from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.calibration import prior_shift_offset
 from core_modelling.statistics.losses import metric_loss
 from core_modelling.tasks import TASK_SPECS
@@ -33,9 +36,9 @@ SAMPLING_METHODS = (None, "negative_downsampling", "client_sample")
 
 def calibrate(
     margins: np.ndarray, y: np.ndarray, clients: np.ndarray, cfg: UseCaseConfig, sampling: dict
-) -> tuple[dict, pd.DataFrame, list[str]]:
+) -> tuple[dict, pd.DataFrame, list[dict]]:
     """The bundle's calibration for the run's method, Training's `calibration` table and the
-    warnings.
+    warning records (`_level_warning`).
 
     Receives the train rows' out-of-fold margins as trained (at the sampled rate under
     sampling), their target and their `unit_id`, aligned, and the frames' sampling record.
@@ -66,7 +69,48 @@ def calibrate(
         for method, calibration in calibrations.items()
     }
     table = _calibration_table(calibrations, losses, evidence, sampling, chosen)
-    return calibrations[chosen], table, warnings
+    return calibrations[chosen], table, [_level_warning(code, facts) for code, facts in warnings]
+
+
+# Regression's level-factor warnings by code (`tasks.py` returns the code with its facts): what
+# happened, why it matters and what to do; the text is formatted with the facts
+LEVEL_WARNINGS = {
+    "level_factor_undefined": (
+        "the level factor is not defined for this target: its total, or the predictions' total, "
+        "is not positive",
+        "with no factor the predictions' level cannot be checked against the target's, and "
+        "`mean` cannot be chosen",
+        "check the target and the out-of-fold predictions in the train split: a target whose "
+        "total is not positive has no level to calibrate to",
+    ),
+    "level_factor_no_interval": (
+        "the level factor {factor:.3f} has no interval: {zero_replicates} of the bootstrap's "
+        "replicates drew clients whose predictions total 0",
+        "the factor is undefined in those replicates, so the level of this target rests on very "
+        "few clients and is uncertain whatever the calibration",
+        "read the level factor in the calibration table before relying on the model's level, "
+        "and consider a target with more non-zero clients",
+    ),
+    "level_factor_wide": (
+        "the level factor {factor:.3f} has the 95% interval {factor_low:.3f} … "
+        "{factor_high:.3f}, wider than ±{limit:.0%} of it",
+        "the level of this target is decided by a few rows, so the factor, and any model's "
+        "level, is uncertain whatever the calibration",
+        "read the level factor and its interval in the calibration table before relying on the "
+        "model's level, and consider a capped target built in the Target Factory",
+    ),
+}
+
+
+def _level_warning(code: str, facts: dict) -> dict:
+    """The warning record of one of regression's level-factor codes (`LEVEL_WARNINGS`), its
+    facts as the values, a non-finite number as None, which JSON takes."""
+    text, why, what_to_do = LEVEL_WARNINGS[code]
+    values = {
+        name: None if isinstance(v, float) and not math.isfinite(v) else v
+        for name, v in facts.items()
+    }
+    return build_warning(code, text.format(**facts), why, what_to_do, **values)
 
 
 def _check_order(fits: dict[str, dict], chosen: str) -> None:

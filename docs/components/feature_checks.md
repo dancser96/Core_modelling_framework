@@ -1,5 +1,5 @@
 # Feature Checks
-**Status:** built (2026-11-06, Stage 2 major step 3; spec settled 2026-11-02; the EDS's review 1 and its answers Q539–Q545 applied 2026-11-09) · **Legacy:** `src/leakage.py`, `src/feature_stats.py` (`signal_persistence`), `notebooks/Feature_Checks.ipynb`
+**Status:** built (2026-11-06, M2.2 major step 3; spec settled 2026-11-02; the EDS's review 1 and its answers Q539–Q545 applied 2026-11-09) · **Legacy:** `src/leakage.py`, `src/feature_stats.py` (`signal_persistence`), `notebooks/Feature_Checks.ipynb`
 **Related:** [feature ledger](feature_ledger.md) · [EDA](eda.md) · [training](training.md) ·
 [target factory](target_factory.md) (lineage) · [dataset](dataset.md) · [config](config.md) (the
 audit log) · [reporting](reporting.md) · [lifecycle](lifecycle.md) (register) ·
@@ -364,7 +364,7 @@ independently.
   travel-spend roll-ups 0.43–0.48), so none of the latter is held; `segment` and two roll-ups are
   the trap test's `dominant_level` control.
 - **Known limit:** the time-alignment screen on the eligibility `define` columns and the modelling
-  tags (T11) is not in Stage 2; on the eligible rows every tag is 1, so it needs a design of its
+  tags (T11) is not in M2.2; on the eligible rows every tag is 1, so it needs a design of its
   own (M4).
 
 #### `time_alignment`

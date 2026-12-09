@@ -2,8 +2,8 @@
 its format is owned by `docs/components/monitoring.md` → "The drift reference").
 
 `build_drift_reference` takes the final features' (the bundle's) distributions over the observation
-window from the run's own copy of EDA's counts (`stage2/`, opened through
-`run_artifacts.read_stage2_copy` only, by the caller), so an EDA rerun never changes it: a numeric
+window from the run's own copy of EDA's counts (`analysis/`, opened through
+`run_artifacts.read_analysis_copy` only, by the caller), so an EDA rerun never changes it: a numeric
 in EDA's stored bins plus the null bin, a categorical in EDA's levels (the 50 largest, the rest
 `__other__`) plus `null`, each bin's share of its period's rows. The window is the test part's
 periods. The score's distribution comes from every scored test row, a null target included
@@ -36,9 +36,9 @@ SCORE_COLUMNS = ["period", "group", "score_min", "score_max", "rows", "share"]
 
 
 def build_drift_reference(
-    stage2: dict[str, pd.DataFrame], counts: pd.DataFrame, features: list[str]
+    analysis: dict[str, pd.DataFrame], counts: pd.DataFrame, features: list[str]
 ) -> dict[str, pd.DataFrame]:
-    """The drift reference of a run from its `stage2/` copy (`run_artifacts.read_stage2_copy`),
+    """The drift reference of a run from its `analysis/` copy (`run_artifacts.read_analysis_copy`),
     the test part's score counts (`cells.reference_score_counts`: `period, score_bin, rows,
     score_min, score_max`, every scored test row) and `features`, the bundle's (`Bundle.features`).
 
@@ -51,8 +51,8 @@ def build_drift_reference(
         raise ValueError("build_drift_reference: the score counts hold no test row")
     periods = sorted(counts["period"].unique())
     return {
-        "features": _feature_shares(stage2, features, periods),
-        "edges": stage2["edges"].reset_index(drop=True),
+        "features": _feature_shares(analysis, features, periods),
+        "edges": analysis["edges"].reset_index(drop=True),
         "scores": _score_shares(counts, periods),
     }
 
@@ -85,27 +85,29 @@ def _bins(kind: str, edges: np.ndarray, current: pd.DataFrame) -> pd.DataFrame:
 
 
 def _feature_shares(
-    stage2: dict[str, pd.DataFrame], features: list[str], periods: list[str]
+    analysis: dict[str, pd.DataFrame], features: list[str], periods: list[str]
 ) -> pd.DataFrame:
     """`FEATURE_COLUMNS` for each of `features` in its order: each window period's rows per bin
     (the copy's current cells, folds and target bins added up) and its share of the period's
     rows, then the window pooled. A feature without cells in the copy or in a window period,
     or a level outside its bins, fails loud."""
-    cells = stage2["cells"]
+    cells = analysis["cells"]
     current = cells.loc[~cells["lagged"].astype(bool) & cells["period"].isin(periods)]
     missing = sorted(set(features) - set(current["feature"]))
     if missing:
         raise ValueError(
             f"the run's EDA copy has no cells of the final features {missing} in the window"
         )
-    kinds = stage2["ledger"].set_index("feature")["kind"]
+    kinds = analysis["ledger"].set_index("feature")["kind"]
     frames = []
     for feature in features:
         own = current.loc[current["feature"] == feature]
         absent = sorted(set(periods) - set(own["period"]))
         if absent:
             raise ValueError(f"the run's EDA copy has no cells of {feature!r} in {absent}")
-        edges = stage2["edges"].loc[stage2["edges"]["feature"] == feature].sort_values("position")
+        edges = (
+            analysis["edges"].loc[analysis["edges"]["feature"] == feature].sort_values("position")
+        )
         bins = _bins(kinds[feature], edges["edge"].to_numpy(dtype=float), own)
         counts = own.groupby(["period", "bin_order"])["n"].sum().unstack("period")
         stray = sorted(set(counts.index) - set(bins["bin_order"]))

@@ -30,7 +30,7 @@ from core_modelling.config.schema import Slices
 from core_modelling.dataset.frames import collect_frame
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.evaluation.permutation import PERMUTATION_ROWS
-from core_modelling.evaluation.slices import decision_slice
+from core_modelling.evaluation.slices import decision_slice, slice_wording
 from core_modelling.model.bundle import OUTPUT_COLUMNS, Bundle
 from core_modelling.model.encoder import encode_frame
 from core_modelling.model.families import FAMILIES
@@ -65,12 +65,12 @@ SHARE_SCHEMA = StructType(
 
 
 def explanation_cut(slices: pd.DataFrame, curves: pd.DataFrame, cfg: UseCaseConfig) -> dict:
-    """Where the explanation sample's `cut` row is taken: the decision's slice (`decision_slice`)
-    on the test part, pooled over its periods, or `FALLBACK_SLICE` when no slice is configured
-    or its row is unavailable; a configured slice without a row fails loud. Returns `slice`,
-    `available` (False on the fallback), `reason` (why it fell back, else ''), `depth` (the
-    slice's rows over the part's) and `score`, the lowest score of the first score bin of the
-    test curve that reaches the depth (`curve_at_depths`)."""
+    """Where the explanation sample's `cut` row is taken: the decision's slice (`decision_slice`,
+    named by `slice_wording`) on the test part, pooled over its periods, or `FALLBACK_SLICE`
+    when no slice is configured or its row is unavailable; a configured slice without a row
+    fails loud. Returns `slice`, `available` (False on the fallback), `reason` (why it fell
+    back, else ''), `depth` (the slice's rows over the part's) and `score`, the lowest score of
+    the first score bin of the test curve that reaches the depth (`curve_at_depths`)."""
     test = slices.loc[(slices["part"] == "test") & (slices["period"] == POOLED)]
     chosen = decision_slice(cfg)
     label = None if chosen is None else slice_labels(chosen)[0]
@@ -80,7 +80,7 @@ def explanation_cut(slices: pd.DataFrame, curves: pd.DataFrame, cfg: UseCaseConf
         if row.empty:
             raise ValueError(f"the test slices hold no row for the decision's slice {label!r}")
         if row["unavailable"].iloc[0]:
-            reason = f"the decision's slice {label} is {row['unavailable'].iloc[0]}"
+            reason = f"{slice_wording(cfg)} is {row['unavailable'].iloc[0]}"
     if reason:
         row = test.loc[test["slice"] == FALLBACK_SLICE]
         if row.empty:
@@ -260,7 +260,7 @@ def feature_table(
     share first: `feature, contribution_share, contribution_rank, null_share_train`, the null
     and unseen shares on test and validation (`encoding_shares`), and `null_not_in_train`, true
     when a feature holds nulls at scoring and none in train. Train's null share is the per-run
-    ledger's, the encoder's on the frame the model was fitted on (the Stage 2 copy's is EDA's,
+    ledger's, the encoder's on the frame the model was fitted on (the `analysis/` copy's is EDA's,
     over every client, test included); a final feature without one fails loud."""
     final = run_ledger.loc[run_ledger["selected"].astype(bool), "feature"].tolist()
     share = contribution_shares(contributions, final)

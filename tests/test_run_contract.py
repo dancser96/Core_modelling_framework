@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from core_modelling.artifacts import StageResult
-from core_modelling.run_artifacts import open_run_folder, read_run_ledger, read_stage2_copy
+from core_modelling.run_artifacts import open_run_folder, read_analysis_copy, read_run_ledger
 
 
 def _run_folder(evaluated: StageResult) -> Path:
@@ -27,13 +27,13 @@ def _run_folder(evaluated: StageResult) -> Path:
 
 def test_the_written_run_meets_the_run_contract(evaluated_card: StageResult) -> None:
     """`open_run_folder` accepts the written folder: one run across its pieces, the per-run
-    ledger and the `stage2/` copy read back."""
+    ledger and the `analysis/` copy read back."""
     folder = _run_folder(evaluated_card)
     read = open_run_folder(str(folder))
     assert read.run["run_id"] == read.training["run_id"] == folder.name
     assert read.training["final_features"] == read.bundle.features
     assert len(read_run_ledger(str(folder)))
-    assert set(read_stage2_copy(str(folder))["ledger"]["feature"]) >= set(read.bundle.features)
+    assert set(read_analysis_copy(str(folder))["ledger"]["feature"]) >= set(read.bundle.features)
 
 
 MISSING = object()  # `_change_json`'s value for a key to delete
@@ -160,15 +160,15 @@ DAMAGES = {
         ValueError,
         r"_ledger_run.json is not valid JSON .*train the run again",
     ),
-    "a stage2 stamp holding a list": (
-        partial(_write_text, "stage2/_stage2.json", "[1]"),
+    "an analysis stamp holding a list": (
+        partial(_write_text, "analysis/_analysis.json", "[1]"),
         ValueError,
-        r"_stage2.json holds a list, not a JSON object: train the run again",
+        r"_analysis.json holds a list, not a JSON object: train the run again",
     ),
-    "a stage2 copy of another version": (
-        partial(_change_json, "stage2/_stage2.json", ("stage2_copy_schema_version",), 0),
+    "an analysis copy of another version": (
+        partial(_change_json, "analysis/_analysis.json", ("analysis_copy_schema_version",), 0),
         ValueError,
-        "stage2_copy_schema_version 0",
+        "analysis_copy_schema_version 0",
     ),
 }
 

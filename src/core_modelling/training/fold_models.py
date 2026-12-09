@@ -1,15 +1,16 @@
 """The framework's own fits of one configuration: the K fold models, each scoring the fold it
 never saw (D-094 (b)), and the final model on every train row.
 
-Every out-of-fold number of a run comes from here: the pruning's contribution shares and loss,
-the calibration's margins, the out-of-fold metric and the sign-off view's contributions. The
+Every out-of-fold number of a run comes from here: the pruning's contribution shares, the
+calibration's margins, the out-of-fold metric, drop and refit's losses and the sign-off view's
+contributions. The
 folds are the dataset's client folds of the first dealing (`cv_fold`, D-106), so no client's
 rows are on both sides of a fit (`CLAUDE.md` §4.4, §4.11). `every_dealing_loss` fits the
 further dealings too, so the judged-model check compares the loss FLAML averaged over every
 dealing with the framework's own. The models are fitted through `FAMILIES` like every model the
 framework keeps; the fold models are discarded, and only the final model goes into the bundle.
-`out_of_fold_loss` is the one place the margins become the loss the search and the pruning
-compare.
+`out_of_fold_loss` is the one place the margins become the loss the search's trials are
+judged by.
 """
 
 from dataclasses import dataclass
@@ -43,7 +44,8 @@ def fit_fold_models(
     params: dict,
     task: str,
     threads: int | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    explain: bool = True,
+) -> tuple[np.ndarray, np.ndarray | None]:
     """The out-of-fold margins and contributions of `family` at `params` (the fixed parameters
     with the configuration merged over them) on the first dealing's folds.
 
@@ -51,14 +53,15 @@ def fit_fold_models(
     encoder's order, checked by the caller with `check_order`), its target `y` and `folds`, the
     frame's fold columns on the same rows. Returns `(margins, contributions)`: one margin per
     row, and one row of contributions per row with a column per feature in `X`'s order and the
-    base value last, each from the model fitted without that row's fold, predicted on `threads`.
-    A non-finite margin fails loud, as `score_frame` refuses one.
+    base value last, each from the model fitted without that row's fold, predicted on `threads`;
+    None instead of the contributions when not `explain`. A non-finite margin fails loud, as
+    `score_frame` refuses one.
     """
     if not (len(X) == len(y) == len(folds)):
         raise ValueError(
             f"the frame, the target and the folds differ in rows: {len(X)}, {len(y)}, {len(folds)}"
         )
-    return _fit_folds(X, np.asarray(y), folds[FOLD_COLUMN], family, params, task, threads, True)
+    return _fit_folds(X, np.asarray(y), folds[FOLD_COLUMN], family, params, task, threads, explain)
 
 
 def every_dealing_loss(

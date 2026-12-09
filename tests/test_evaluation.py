@@ -44,8 +44,15 @@ from core_modelling.evaluation.slices import SLICE_COLUMNS
 from core_modelling.evaluation.tables import METRIC_COLUMNS, STRATA_COLUMNS, VALIDATION_TEST_CLIENTS
 from core_modelling.model.bundle import load_bundle
 from core_modelling.periods import period_labels, period_spec
-from core_modelling.run_artifacts import TRAIN_SAMPLE, TRAINING_SIGNOFF, TRAINING_TRIALS, RunFolder
+from core_modelling.run_artifacts import (
+    TRAIN_SAMPLE,
+    TRAINING_DROP_REFIT,
+    TRAINING_SIGNOFF,
+    TRAINING_TRIALS,
+    RunFolder,
+)
 from core_modelling.runs import list_runs, read_run, show_run
+from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.statistics.metrics import binned_concordance
 from core_modelling.statistics.score_cells import MEAN, PARTS, POOLED
 from core_modelling.training import run_training
@@ -53,7 +60,8 @@ from core_modelling.training import run_training
 TABLES = {"metrics", "slices", "curves", "reliability", "score_distribution", "strata", "pooling",
           "baselines", "contributions", "features", "permutation_importance",
           "partial_dependence", "cells", "drift_features", "drift_edges", "drift_scores",
-          TRAINING_SIGNOFF, TRAINING_TRIALS, TRAIN_SAMPLE, EFFECTS}  # fmt: skip
+          TRAINING_SIGNOFF, TRAINING_TRIALS, TRAIN_SAMPLE, TRAINING_DROP_REFIT,
+          EFFECTS}  # fmt: skip
 COLUMNS = {"metrics": METRIC_COLUMNS, "slices": SLICE_COLUMNS, "strata": STRATA_COLUMNS,
            "partial_dependence": PDP_COLUMNS, "permutation_importance": PERMUTATION_COLUMNS,
            EFFECTS: EFFECT_COLUMNS, "drift_features": FEATURE_COLUMNS,
@@ -65,6 +73,7 @@ WARNING_CODES = {
     "explanation_cut_not_at_decision_slice",
     "single_feature_baseline_not_chosen",
     "single_feature_baseline_has_nulls",
+    "effects_against_eda",
 }
 FILES = ("evaluation.json", "log.json", "resolved_config.yml", "report.html", "model_card.json",
          "model_card.html", DRIFT_REFERENCE_FILE)  # fmt: skip
@@ -115,7 +124,7 @@ def test_evaluation_writes_every_table_and_its_identity(
     assert meta["trained_at"] and meta["training_seconds"]
     assert meta["unavailable"] == {} and "row_loss" in meta
     assert meta["training_config_hash"] == read_run(trained_env, cfg, run_id)["config_hash"]
-    assert all({"code", "text"} <= set(warning) for warning in meta["warnings"])
+    assert all(tuple(warning) == WARNING_KEYS for warning in meta["warnings"])
     assert {warning["code"] for warning in meta["warnings"]} <= WARNING_CODES
     training = read_stage_meta(models_dir(trained_env, cfg, run_id, "training"), "training")
     assert meta["training_warnings"] == training["warnings"]  # as Training wrote them
@@ -163,8 +172,9 @@ def test_the_metric_rows_hold_the_parts_and_periods_scored_and_their_counts(
 
 def test_the_warnings_are_those_the_run_found(evaluated: StageResult) -> None:
     """Each warning's code is a known one and appears once; the explanation-cut warning is there
-    exactly when the cut fell back from the decision's slice, and the nulls warning exactly
-    when the feature table marks a feature null at scoring and never in train, naming them."""
+    exactly when the cut fell back from its slice, the nulls warning exactly when the feature
+    table marks a feature null at scoring and never in train, naming them, and the effects
+    warning exactly when the effects table marks a feature against EDA."""
     meta, features = evaluated.meta, evaluated.tables["features"]
     warnings = {warning["code"]: warning for warning in meta["warnings"]}
     assert len(warnings) == len(meta["warnings"]) and set(warnings) <= WARNING_CODES
@@ -173,7 +183,9 @@ def test_the_warnings_are_those_the_run_found(evaluated: StageResult) -> None:
     unseen = features.loc[features["null_not_in_train"], "feature"].tolist()
     assert ("nulls_not_in_train" in warnings) == bool(unseen)
     if unseen:
-        assert warnings["nulls_not_in_train"]["features"] == unseen
+        assert warnings["nulls_not_in_train"]["values"]["features"] == unseen
+    against = evaluated.tables[EFFECTS]["against_eda"].eq(True).any()
+    assert ("effects_against_eda" in warnings) == against
 
 
 def test_the_scores_hold_one_row_per_client_period_and_part(
@@ -342,8 +354,8 @@ def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
 ) -> None:
     """The older card run, named while a later one exists, is evaluated again: `evaluation/` is
     rewritten whole (a file planted in it is gone), every other file of the run folder stays
-    byte-identical, the audit log gains one entry, and the json lists the validation periods the
-    earlier Evaluation runs scored."""
+    byte-identical, the audit log gains no entry (one already records this run, period and
+    config), and the json lists the validation periods the earlier Evaluation runs scored."""
     older = evaluated_card.meta["run_id"]
     folder = Path(models_dir(env, card_quick, older))
     before = _digests(folder)
@@ -354,9 +366,7 @@ def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
     assert result.meta["run_id"] == older and older != second_card
     assert _digests(folder) == before and not planted.exists()
     assert (folder / "evaluation" / "evaluation.json").is_file()
-    after = read_entries(audit_log_dir(env, card_quick, ENTITY))
-    assert after[: len(entries)] == entries and len(after) == len(entries) + 1
-    assert (after[-1].stage, after[-1].run_id) == ("evaluation", older)
+    assert read_entries(audit_log_dir(env, card_quick, ENTITY)) == entries
     earlier = [entry for entry in entries if entry.stage == "evaluation" and entry.op == "run"]
     assert earlier
     assert [item["seq"] for item in result.meta["earlier_validations"]] == [
@@ -377,7 +387,7 @@ def test_trains_in_sample_concordance_is_read_on_tests_cells(tmp_path: Path) -> 
     oof.to_parquet(tables / "oof.parquet")
     edges = {"score": np.array([0.3, 0.8]), "target": np.array([0.5, 2.5])}
     read = RunFolder(folder=str(tmp_path), run={}, bundle=None, manifest={}, training={},
-                     run_ledger=pd.DataFrame(), stage2={})  # fmt: skip
+                     run_ledger=pd.DataFrame(), analysis={})  # fmt: skip
     assert _in_sample_concordance(read, edges) == pytest.approx(15 / 16)
     assert _in_sample_concordance(read, edges) == binned_concordance(
         score, target, edges["score"], edges["target"]

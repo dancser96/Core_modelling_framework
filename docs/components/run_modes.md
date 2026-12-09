@@ -1,5 +1,5 @@
 # Run modes: CLI, Python API, guided notebooks
-**Status:** built thin (Stage 1, 2026-10-27: `run` with its one stage, the CLI `run` and `decide`, the first guided notebook; Stage 2 adds the `eda` and `feature_checks` stages and notebooks 02 and 03; M2.3 major step 1, 2026-11-13/14: the CLI `runs` and `show-run` and `decide --sign-off`; M2.3 major step 2, 2026-11-16: the `training` stage and notebook 04; major step 3: the `evaluation` stage and `run --run`) · **Legacy:** `run_product.py`, `notebooks/`
+**Status:** built thin (M2.1, 2026-10-27: `run` with its one stage, the CLI `run` and `decide`, the first guided notebook; M2.2 adds the `eda` and `feature_checks` stages and notebooks 02 and 03; M2.3 major step 1, 2026-11-13/14: the CLI `runs` and `show-run` and `decide --sign-off`; M2.3 major step 2, 2026-11-16: the `training` stage and notebook 04; major step 3: the `evaluation` stage and `run --run`) · **Legacy:** `run_product.py`, `notebooks/`
 **Related:** [config](config.md) · [environment](environment.md) · [dataset](dataset.md) (experiment sweeps) ·
 `notebooks/README.md` · D-006, D-022, D-024, D-039, D-047, D-083, D-125, D-137 · OD-02, OD-04
 
@@ -43,7 +43,7 @@ so users can see and debug what happens under the hood.
    docs. Then: load config → call the stage → display the artifacts. Written as instructions, not
    commentary. Thin in M2 (load, call, display); the guidance text is written in M3 with the LDS
    reviewing as the proxy user (D-022). Notebooks 02 (EDA) and 03 (Feature Checks) exist from
-   Stage 2 with first-draft guidance (D-137).
+   M2.2 with first-draft guidance (D-137).
 5. **Example notebooks on release** = the guided notebooks run end to end on the synthetic dataset,
    outputs included. No other example modes are needed for now (the LDS, 2026-11-03).
 6. **Users may copy the notebooks and explore.** Production runs, registered models and reports never
@@ -78,7 +78,7 @@ In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.p
   `show-run` (these three need `--entity`; requirement 1); `__main__` parses and calls.
   `init <folder>` is planned for M2.4: it copies the shipped notebooks out of the wheel and
   refuses to overwrite (D-137).
-- Public API of Stage 2: `run_eda`, `run_feature_checks`, `StageResult` and
+- Public API of M2.2: `run_eda`, `run_feature_checks`, `StageResult` and
   `pivot_target` (the table in [architecture](../architecture.md#public-api)); the stage
   functions return a `StageResult` that the notebooks display.
 - `notebooks/01_target_factory.ipynb`: the guide cell, the setup cell (`load_environment`,

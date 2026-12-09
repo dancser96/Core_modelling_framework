@@ -73,7 +73,7 @@ is refused (T5). Credentials references, if any, also live here and never in the
    layout under it is root → use case → layer, with no entity segment (the layers of
    `data/README.md`):
    - `<use_case>/04_feature/<data_definition_hash>/`: the decision audit log under `decisions/`
-     (Stage 1) and, from M2.2, `eda/`, `feature_checks/`, `ledger.parquet` and `_ledger.json`;
+     (M2.1) and, from M2.2, `eda/`, `feature_checks/`, `ledger.parquet` and `_ledger.json`;
    - `05_model_input`: where the environment file's source entry for `data.model_input` points
      (D-131), e.g. `05_model_input/<use_case>/<entity>`;
    - `<use_case>/06_models/r007/` (the run number: `r` and at least three digits): local-tier runs (M2.3, [model bundle](model_bundle.md#the-run-folder)); `<use_case>/07_model_output/`
@@ -93,7 +93,7 @@ is refused (T5). Credentials references, if any, also live here and never in the
    integration is designed after the work stream that learns it. One use case config shows the
    three source settings (the feature store, other sources, both); outside the bank only the
    other-sources setting runs, on synthetic data, and the two feature-store settings ship
-   commented out. In Phase 2 the feature store integration is limited to Stage 1, where a use
+   commented out. In Phase 2 the feature store integration is limited to M2.1, where a use
    case's data comes in; no later stage knows about it (D-021).
 6. The model libraries' threads: `threads`, optional, a strict positive integer (`4`, not
    `"4"` or `4.0`) or null. Training runs its search, every fit and every predict on that many

@@ -215,7 +215,7 @@ def _record(entry: dict, scope: dict, prior_rows: float) -> dict:
     """One feature's row from its train scope (`scope_statistics`). A numeric is judged on its
     best-order concordance when the train rows show it as non-monotone (`is_non_monotone` on
     its plain concordance, its best-order one and its SE, the rule EDA marks features with);
-    Stage 2's own mark is not read, since it has seen test labels (`CLAUDE.md` §4.4). A
+    EDA's own mark is not read, since it has seen test labels (`CLAUDE.md` §4.4). A
     concordance without an SE fails loud."""
     available = not scope["reason"]
     if available and np.isnan(scope["se"]):

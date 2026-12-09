@@ -10,7 +10,8 @@ a ledger from another run. `read_candidates` gives the rows a step reads. The le
 decides nothing and stores no decision: `render_decisions` derives `held`, `kept`, `excluded` and
 `verdict` from the resolved config and the audit log's entries whenever a view is drawn,
 `resolve_features` gives Training its feature set (candidates − lineage − unsupported − excluded
-− held) and `missing_stage2` the `STAGES` that have not run on a data definition. Local paths
+− held), `cluster_members` the model's features by redundancy cluster, and `missing_analysis`
+the `STAGES` that have not run on a data definition. Local paths
 only in 0.x, through `artifacts.py` (D-136).
 """
 
@@ -50,7 +51,7 @@ COLUMNS_BY_STAGE: dict[str, list[str]] = {
 STAGES = ("eda", "feature_checks")  # the keys `add_columns` takes, in run order
 
 
-def missing_stage2(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[str]:
+def missing_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[str]:
     """The stages of `STAGES`, in run order, without a `<stage>.json` for the resolved config's
     data definition: the ones that have not run on it (a stale one is not missing), which
     `run` reads at `autonomous` and Training's gate refuses on."""
@@ -347,3 +348,20 @@ def resolve_features(ledger: pd.DataFrame, resolved: UseCaseConfig) -> list[str]
     out = set(resolved.features.excluded) | set(resolved.features.held)
     read = read_candidates(ledger)
     return read.loc[~read["feature"].isin(out), "feature"].tolist()
+
+
+def cluster_members(
+    features: list[str], ledger: pd.DataFrame
+) -> list[tuple[int | None, list[str]]]:
+    """The model's features grouped by their Feature Checks cluster (the ledger's `cluster`),
+    in the features' order: `(cluster, members)`, a feature with a null cluster alone under
+    None; a feature without a row fails."""
+    known = ledger.set_index("feature")["cluster"]
+    missing = [name for name in features if name not in known.index]
+    if missing:
+        raise ValueError(f"the clusters table has no row for the model's features {missing}")
+    groups: dict[int | str, list[str]] = {}
+    for name in features:
+        key = name if pd.isna(known[name]) else int(known[name])  # alone: keyed by its name
+        groups.setdefault(key, []).append(name)
+    return [(None if isinstance(key, str) else key, members) for key, members in groups.items()]

@@ -1,15 +1,15 @@
 """Training's gate: no model without data knowledge (`CLAUDE.md` §4.13; training.md → "The
 gate").
 
-`read_stage2` refuses to go on unless EDA and Feature Checks artifacts exist for the config's
+`read_analysis` refuses to go on unless EDA and Feature Checks artifacts exist for the config's
 data definition, with the settings and sources the resolved config has now, and the ledger is
 the one those two runs wrote. `feature_set` gives the feature set in force and what Training
 opens its log with: the held, excluded and kept features with the entries that set them.
 `check_counts` and `check_kinds` compare the panel Training reads with what EDA saw (D-088): the
 per-period counts on every client of the window, and each feature's type; `check_target_range`
-refuses a target the objective cannot fit. `save_stage2` writes the run's own copy of what it
-read, exactly the copy's frozen columns (`run_artifacts.STAGE2_COLUMNS`, which `read_stage2`
-checks are there before the run number), and `run_artifacts.read_stage2_copy` reads it back
+refuses a target the objective cannot fit. `save_analysis` writes the run's own copy of what it
+read, exactly the copy's frozen columns (`run_artifacts.ANALYSIS_COLUMNS`, which `read_analysis`
+checks are there before the run number), and `run_artifacts.read_analysis_copy` reads it back
 after checking the copy's own version. Nothing here runs an upstream stage: at `autonomous`
 that is `run`'s job (D-132), so the refusals name `run`.
 """
@@ -25,19 +25,20 @@ from core_modelling.environment import EnvironmentConfig, feature_dir
 from core_modelling.ledger import (
     LEDGER_SCHEMA_VERSION,
     STAGES,
-    missing_stage2,
+    missing_analysis,
     read_ledger,
     render_decisions,
     resolve_features,
 )
 from core_modelling.run_artifacts import (
+    ANALYSIS_COLUMNS,
+    ANALYSIS_COPY_SCHEMA_VERSION,
+    ANALYSIS_FILE,
+    ANALYSIS_TABLES,
     BASE_COLUMN,
     CONTRIBUTION_SUFFIX,
-    STAGE2_COLUMNS,
-    STAGE2_COPY_SCHEMA_VERSION,
-    STAGE2_FILE,
-    STAGE2_TABLES,
 )
+from core_modelling.stage_warnings import build_warning
 from core_modelling.training.selection import NOISE_COLUMNS
 
 COUNT_COLUMNS = ["eligible_rows", "known_target", "positive_rows"]  # D-088's, per window period
@@ -46,7 +47,7 @@ NON_NEGATIVE_OBJECTIVES = ("tweedie", "poisson")
 
 
 @dataclass
-class Stage2:
+class Analysis:
     """What the gate read: EDA's json and tables, Feature Checks' json, the ledger of the data
     definition (every candidate's row) and the two runs' tokens, `{stage: run_token}`."""
 
@@ -57,12 +58,12 @@ class Stage2:
     tokens: dict[str, str]
 
 
-def read_stage2(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> Stage2:
+def read_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> Analysis:
     """EDA's and Feature Checks' artifacts of the resolved config's data definition. A stage
     that has not run is refused naming `run`; a stale one (other settings, other sources, another
     data definition) by `read_upstream`; a ledger from other runs than the two folders by
-    `read_ledger`; a table without the columns the run's copy keeps by `check_stage2_columns`."""
-    missing = missing_stage2(resolved, entity, env)
+    `read_ledger`; a table without the columns the run's copy keeps by `check_analysis_columns`."""
+    missing = missing_analysis(resolved, entity, env)
     if missing:
         raise FileNotFoundError(
             f"Training needs the artifacts of {' and '.join(missing)} for this data definition "
@@ -75,44 +76,48 @@ def read_stage2(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) ->
     tokens = {"eda": eda_meta["run_token"], "feature_checks": feature_checks_meta["run_token"]}
     ddh = resolved.housekeeping["data_definition_hash"]
     ledger = read_ledger(feature_dir(env, resolved, entity), ddh, tokens)
-    stage2 = Stage2(eda_meta, eda_tables, feature_checks_meta, ledger, tokens)
-    check_stage2_columns(stage2)
-    return stage2
+    analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, ledger, tokens)
+    check_analysis_columns(analysis)
+    return analysis
 
 
-def _copied_tables(stage2: Stage2) -> dict[str, pd.DataFrame]:
-    """The tables the run's copy is taken from, by `STAGE2_COLUMNS`' names: the ledger and EDA's
-    `STAGE2_TABLES`, whole."""
-    return {"ledger": stage2.ledger, **{name: stage2.eda_tables[name] for name in STAGE2_TABLES}}
+def _copied_tables(analysis: Analysis) -> dict[str, pd.DataFrame]:
+    """The tables the run's copy is taken from, by `ANALYSIS_COLUMNS`' names: the ledger and EDA's
+    `ANALYSIS_TABLES`, whole."""
+    return {
+        "ledger": analysis.ledger,
+        **{name: analysis.eda_tables[name] for name in ANALYSIS_TABLES},
+    }
 
 
-def check_stage2_columns(stage2: Stage2) -> None:
+def check_analysis_columns(analysis: Analysis) -> None:
     """Fail loud, naming the table and the columns, when the ledger or one of EDA's tables lacks
-    a column of `STAGE2_COLUMNS`, the run's copy's frozen columns."""
-    for name, table in _copied_tables(stage2).items():
-        missing = [column for column in STAGE2_COLUMNS[name] if column not in table]
+    a column of `ANALYSIS_COLUMNS`, the run's copy's frozen columns."""
+    for name, table in _copied_tables(analysis).items():
+        missing = [column for column in ANALYSIS_COLUMNS[name] if column not in table]
         if missing:
             raise ValueError(
-                f"Stage 2's {name} table lacks the columns {missing} the run's stage2/ copy "
-                f"keeps (stage2_copy_schema_version {STAGE2_COPY_SCHEMA_VERSION}): rerun eda, "
+                f"the {name} table lacks the columns {missing} the run's analysis/ copy "
+                f"keeps (analysis_copy_schema_version {ANALYSIS_COPY_SCHEMA_VERSION}): rerun eda, "
                 "then feature_checks, with this framework version"
             )
 
 
 def feature_set(
-    stage2: Stage2, resolved: UseCaseConfig, entries: list[Entry]
-) -> tuple[list[str], dict, list[str]]:
-    """`(the feature set in force, its log entry, the warnings)`.
+    analysis: Analysis, resolved: UseCaseConfig, entries: list[Entry]
+) -> tuple[list[str], dict, list[dict]]:
+    """`(the feature set in force, its log entry, the warning records)`.
 
     The features are `resolve_features`' (candidates − lineage − unsupported − excluded − held).
     The entry names the held, excluded and kept features with the numbers of the audit-log
     entries that set them, beside the count Feature Checks' run held. A feature that run held
-    and that now has no decision at all was released by a `revert`: a warning, never a refusal.
+    and that now has no decision at all was released by a `revert`: a warning
+    (`held_features_in_training`), never a refusal.
     A constraint or a level order on a name that is no candidate fails loud, and so does a
     feature named like a pruning noise column (`check_noise_names`) or like a column Training
     derives from the feature names (`check_derived_names`).
     """
-    ledger = stage2.ledger
+    ledger = analysis.ledger
     features = resolve_features(ledger, resolved)
     check_noise_names(features, resolved.training.selection.prune)
     check_derived_names(features)
@@ -128,7 +133,7 @@ def feature_set(
         verdict: decided.index[decided["verdict"] == verdict].tolist()
         for verdict in ("held", "excluded", "kept")
     }
-    held_then = stage2.feature_checks_meta["held"]
+    held_then = analysis.feature_checks_meta["held"]
     released = [name for name in held_then if decided.loc[name, "verdict"] == "pass"]
     entry = {
         "step": "feature_set",
@@ -141,11 +146,15 @@ def feature_set(
     }
     warnings = []
     if released:
-        warnings.append(
-            f"{len(released)} features Feature Checks' run held are in training with no decision "
-            f"({', '.join(released)}): a revert undid their flags; rerun feature_checks to hold "
-            "them again, or record a keep or an exclude"
-        )
+        warnings.append(build_warning(
+            "held_features_in_training",
+            f"{len(released)} features Feature Checks' run held are in training with no "
+            f"decision: {', '.join(released)}",
+            "a revert undid their flags, so no person has kept or excluded them",
+            "rerun feature_checks to hold them again, or record a `keep` or an `exclude` for "
+            "each in the audit log",
+            features=released,
+        ))  # fmt: skip
     return features, entry, warnings
 
 
@@ -188,28 +197,29 @@ def check_target_range(train: pd.DataFrame, objective: str) -> None:
         )
 
 
-def save_stage2(folder: str, stage2: Stage2, final: list[str]) -> None:
-    """Write a run's own copy of what it needs from Stage 2 into `folder` (its `stage2/`, which
-    must not exist), so an EDA rerun never changes the run (D-139 (b)): the ledger rows of every
-    candidate (the sign-off table lists the held and the excluded ones too) and, for the `final`
-    features, EDA's cells (the shares per period), its numeric bin edges and its lift tables
-    (`bins`, `levels`), each with exactly its `STAGE2_COLUMNS` (`check_stage2_columns` names a
-    missing one). `STAGE2_FILE` records the copy's own `stage2_copy_schema_version`, which a
-    later reader checks, and as provenance the versions it is a copy of (EDA's stage version
-    and the ledger's, as read) and the two runs' tokens."""
-    check_stage2_columns(stage2)
+def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None:
+    """Write a run's own copy of what it needs from EDA and Feature Checks into `folder` (its
+    `analysis/`, which must not exist), so an EDA rerun never changes the run (D-139 (b)): the
+    ledger rows of every candidate (the sign-off table lists the held and the excluded ones too)
+    and, for the `final` features, EDA's cells (the shares per period), its numeric bin edges and
+    its lift tables (`bins`, `levels`), each with exactly its `ANALYSIS_COLUMNS`
+    (`check_analysis_columns` names a missing one). `ANALYSIS_FILE` records the copy's own
+    `analysis_copy_schema_version`, which a later reader checks, and as provenance the versions it
+    is a copy of (EDA's stage version and the ledger's, as read) and the two
+    runs' tokens."""
+    check_analysis_columns(analysis)
     target = local_path(folder)
     target.mkdir()
-    for name, table in _copied_tables(stage2).items():
+    for name, table in _copied_tables(analysis).items():
         rows = table if name == "ledger" else table.loc[table["feature"].isin(final)]
-        write_parquet(rows[list(STAGE2_COLUMNS[name])], target / f"{name}.parquet")
+        write_parquet(rows[list(ANALYSIS_COLUMNS[name])], target / f"{name}.parquet")
     stamp = {
-        "stage2_copy_schema_version": STAGE2_COPY_SCHEMA_VERSION,
-        "eda_schema_version": stage2.eda_meta["schema_version"],
+        "analysis_copy_schema_version": ANALYSIS_COPY_SCHEMA_VERSION,
+        "eda_schema_version": analysis.eda_meta["schema_version"],
         "ledger_schema_version": LEDGER_SCHEMA_VERSION,
-        "runs": stage2.tokens,
+        "runs": analysis.tokens,
     }
-    write_json(stamp, target / STAGE2_FILE)
+    write_json(stamp, target / ANALYSIS_FILE)
 
 
 def check_counts(population: pd.DataFrame, eda_population: list[dict]) -> None:

@@ -40,12 +40,12 @@ from core_modelling.config.replay import RUN_NUMBER, Entry, check_resolved, sign
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, data_path, models_dir
 
-RUN_SCHEMA_VERSION = 1
+RUN_SCHEMA_VERSION = 2  # 2: the key `analysis` (was `stage2`)
 RUN_KEYS = ("run_schema_version", "run_id", "use_case", "entity", "started_at", "started_by",
             "config_hash", "data_definition_hash", "resolved_input_hash", "replayed_to",
-            "hash_version", "training_settings_digest", "training_settings", "stage2",
+            "hash_version", "training_settings_digest", "training_settings", "analysis",
             "sources_digest", "framework_version")  # fmt: skip
-STAGE2_KEYS = {"eda", "feature_checks"}  # the Stage 2 runs a run was trained against
+ANALYSIS_KEYS = {"eda", "feature_checks"}  # the EDA and Feature Checks runs a run trained on
 CREATE_ATTEMPTS = 5
 CRASHED = "no run.json: the run crashed before it was written; inspect or remove the folder"
 FIXED_COLUMNS = ["run", "started_at", "started_by", "data_definition"]
@@ -94,14 +94,14 @@ def _check_entity(resolved: UseCaseConfig, entity: str, what: str) -> None:
         )
 
 
-def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, stage2: dict[str, str]) -> dict:
+def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[str, str]) -> dict:
     """`run.json`'s content but the run number: the resolved config's identity, Training's
     settings digest and values, the sources digest (as `stage_identity` computes them), the
-    Stage 2 run tokens, who and when."""
-    if set(stage2) != STAGE2_KEYS:
+    EDA and Feature Checks run tokens, who and when."""
+    if set(analysis) != ANALYSIS_KEYS:
         raise ValueError(
-            f"create_run: stage2 holds {sorted(stage2)}; it names exactly the run tokens of "
-            f"{sorted(STAGE2_KEYS)} the run is trained against"
+            f"create_run: analysis holds {sorted(analysis)}; it names exactly the run tokens of "
+            f"{sorted(ANALYSIS_KEYS)} the run is trained against"
         )
     identity = stage_identity(resolved, "training", env)
     return {
@@ -112,14 +112,14 @@ def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, stage2: dict[st
         **{key: identity[key] for key in HOUSEKEEPING_KEYS},
         "training_settings_digest": identity["settings_digest"],
         "training_settings": identity["settings"],
-        "stage2": stage2,
+        "analysis": analysis,
         "sources_digest": identity["sources_digest"],
         "framework_version": __version__,
     }
 
 
 def create_run(
-    env: EnvironmentConfig, resolved: UseCaseConfig, entity: str, stage2: dict[str, str]
+    env: EnvironmentConfig, resolved: UseCaseConfig, entity: str, analysis: dict[str, str]
 ) -> str:
     """Reserve the next run number and write its `run.json` once; returns the number. The folder
     is created exclusively: when another run took the number meanwhile, the next one is taken,
@@ -127,7 +127,7 @@ def create_run(
     fails."""
     check_resolved(resolved, "create_run")
     _check_entity(resolved, entity, "create_run")
-    record = _run_record(env, resolved, stage2)
+    record = _run_record(env, resolved, analysis)
     models = local_path(models_dir(env, resolved))
     models.mkdir(parents=True, exist_ok=True)
     run_ids = _use_case_run_ids(env, resolved)

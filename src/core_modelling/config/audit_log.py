@@ -8,7 +8,8 @@ in `replay.py`; this module stores and writes entries and holds the public funct
 `record_decision`, `resolve_config` and `show_decisions` (the CLI command `decide` is in
 `__main__`), `read_resolved_config` for a saved resolved config, `load_entries`, a log's checked
 entries, and `record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature
-Checks', Training's and Evaluation's). The log is on the local filesystem only; the HDFS
+Checks', Training's and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that
+already records a rerun). The log is on the local filesystem only; the HDFS
 transport comes with M2.4.
 """
 
@@ -573,6 +574,22 @@ def record_stage_entry(
         return _append_run_entry(cfg, entity, env, fields, log_dir)
     entries = load_entries(cfg, entity, env, warn_if_missing=False)
     return _write_entry(Entry(seq=len(entries) + 1, time=utc_now(), **fields), log_dir)
+
+
+def find_evaluation_entry(
+    entries: list[Entry], run_id: str, validation_period: str, input_hash: str
+) -> Entry | None:
+    """The latest Evaluation `run` entry that already records this evaluation: the same run,
+    validation period and resolved input (`resolved_input_hash`: the config and the replayed
+    entries, so a changed config or decision is another input); None when there is none."""
+    same = [
+        entry
+        for entry in entries
+        if (entry.stage, entry.op, entry.run_id) == ("evaluation", "run", run_id)
+        and entry.validation_period == validation_period
+        and entry.resolved_input_hash == input_hash
+    ]
+    return same[-1] if same else None
 
 
 def _append_run_entry(

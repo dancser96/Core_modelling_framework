@@ -9,7 +9,8 @@ its meta (`evaluation.json`) and the resolved config only; views 12 and 13 read 
 `run_artifacts.TRAINING_SIGNOFF` and `TRAINING_TRIALS`. A value prints with its
 client-bootstrap interval in one cell (`interval_text`), a reason where a cell is not available,
 and a row below `strata.min_events` greyed, never hidden. The explanation views are
-`views_explain.py`'s; the compatibility table and the page are `report.py`'s.
+`views_importance.py`'s and `views_explain.py`'s; the compatibility table and the page are
+`report.py`'s.
 """
 
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from functools import partial
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.slices import CAPTURE_DEPTHS
+from core_modelling.evaluation.slices import CAPTURE_DEPTHS, slice_wording
 from core_modelling.evaluation.tables import VALIDATION_TEST_CLIENTS, metric_key, pooled_metrics
 from core_modelling.reporting.formats import COUNT, SHARE, plain_number
 from core_modelling.reporting.html import paragraph, style_table
@@ -143,9 +144,9 @@ def _period_rows(plain: pd.DataFrame) -> pd.DataFrame:
 
 
 def metrics_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 2: every metric per part and period with its interval, the validation period beside
-    the window's, test pooled, the periods' mean last; the headline metric by period. A period
-    below `strata.min_events` is greyed."""
+    """View 2: the headline metric by period, then every metric per part and period with its
+    interval, the validation period beside the window's, test pooled, the periods' mean last. A
+    period below `strata.min_events` is greyed."""
     plain = _plain_metrics(tables["metrics"])
     rows = labelled_metrics(_period_rows(plain), meta["row_loss"])
     table, short_rows = wide_metrics(rows, ["part", "period"])
@@ -153,7 +154,7 @@ def metrics_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
     key = metric_key(resolved, resolved.decision.metric)
     timed = _shown_parts(plain).loc[lambda df: (df["metric"] == key) & (df["period"] != MEAN)]
     lines = metric_lines(timed, from_zero=key not in REFERENCES, reference=REFERENCES.get(key))
-    return [style_table(table, SUPPORT_FORMATS, greyed=short_rows, caption=caption), lines]
+    return [lines, style_table(table, SUPPORT_FORMATS, greyed=short_rows, caption=caption)]
 
 
 def curves_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
@@ -214,8 +215,7 @@ def reliability_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseC
     few = table.loc[table["events"] < floor, "part"].tolist() if floor else []
     if few:
         note = (
-            f"Fewer than {floor} {spec['events_noun']} on {', '.join(few)}: the groups are noisy; "
-            "read the intervals, not the points."
+            f"Fewer than {floor} {spec['events_noun']} on {', '.join(few)}: the groups are noisy."
         )
         blocks.append(paragraph(note))
     return blocks
@@ -229,9 +229,9 @@ def distribution_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: Use
 def strata_table(levels: pd.DataFrame, composition: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
     """One stratum variable's table: per part and level (levels by rows, largest first) the
     support and the task's metrics (`wide_metrics` of `levels`, its metric rows), then the
-    decision's slice, the level's share of the population and of the list, the capture inside
-    it and why the list is not available (`composition`, its `strata` rows). Returns the table
-    and each row's `insufficient` flag."""
+    list's slice (`slices.decision_slice`), the level's share of the population and of the
+    list, the capture inside it and why the list is not available (`composition`, its `strata`
+    rows). Returns the table and each row's `insufficient` flag."""
     table, short_rows = wide_metrics(levels, ["part", "level"])
     columns = ["part", "level", "slice", "population_share", "list_share", "capture", "unavailable"]
     return table.merge(composition[columns], on=["part", "level"], how="left"), short_rows
@@ -239,7 +239,8 @@ def strata_table(levels: pd.DataFrame, composition: pd.DataFrame) -> tuple[pd.Da
 
 def strata_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 7: per stratum variable and level the support, the task's metrics and the list's
-    composition at the decision's slice; a level below `strata.min_events` greyed."""
+    composition at the decision's slice (`slice_wording`); a level below `strata.min_events`
+    greyed."""
     variables = resolved.strata.variables
     if not variables:
         return [paragraph("No strata variables are configured (strata.variables).")]
@@ -247,18 +248,15 @@ def strata_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseCo
     chosen = metrics["metric"].isin(TASK_SPECS[resolved.task]["strata_metrics"])
     formats = {**SUPPORT_FORMATS, "population_share": SHARE, "list_share": SHARE, "capture": SHARE}
     clause = TASK_SPECS[resolved.task]["strata_clause"]
-    blocks: list = [paragraph(
-        "No tests across levels: many levels read together will show some differences by chance. "
-        f"Greyed: {few_events(resolved)}.{clause}"
-    )]  # fmt: skip
+    wording = slice_wording(resolved)
+    note = f"No significance test across levels. Greyed: {few_events(resolved)}.{clause}"
+    blocks: list = [paragraph(note)]
     for variable in variables:
         levels = metrics.loc[chosen & (metrics["stratum"] == variable)]
         table, short_rows = strata_table(
             levels, composition.loc[composition["stratum"] == variable]
         )
-        caption = (
-            f"{variable}: per part and level, value (interval); the list at the decision's slice"
-        )
+        caption = f"{variable}: per part and level, value (interval); the list at {wording}"
         blocks.append((variable, [style_table(table, formats, greyed=short_rows, caption=caption)]))
     return blocks
 
@@ -274,14 +272,14 @@ def sign_off_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCase
 
 
 def search_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 13: the search per family, the best fold metric so far against cumulative seconds,
-    and Training's seconds per step."""
+    """View 13: the best fold metric so far against cumulative seconds per family, the search
+    per family, and Training's seconds per step."""
     metric, trials = resolved.decision.metric, tables[TRAINING_TRIALS]
     seconds = meta["training_seconds"]
     steps = pd.DataFrame({"step": list(seconds), "seconds": list(seconds.values())})
     return [
-        search_table(trials, metric),
         search_progress_chart(trials, metric),
+        search_table(trials, metric),
         style_table(steps, {"seconds": "{:.1f}"}, caption="Training's seconds per step"),
     ]
 

@@ -1,5 +1,5 @@
 # Reporting and model card
-**Status:** built in part 2026-11-04 (Stage 2 major step 2: the renderer, the five primitives and `side_by_side`, the blocks and the theme, built with the EDA report; reviews 2 and 3 applied 2026-11-05/06; the Feature Checks report and `formats.py` built 2026-11-06, major step 3); the four explanation charts built 2026-11-16 (M2.3 major step 2); the model results report, the model charts, `effect_chart`, `pdp_ice_chart` and the model card built 2026-11-17 (M2.3 major step 3) · **Legacy:** `src/card.py`, `src/analysis.py` plotting helpers
+**Status:** built in part 2026-11-04 (M2.2 major step 2: the renderer, the five primitives and `side_by_side`, the blocks and the theme, built with the EDA report; reviews 2 and 3 applied 2026-11-05/06; the Feature Checks report and `formats.py` built 2026-11-06, major step 3); the four explanation charts built 2026-11-16 (M2.3 major step 2); the model results report, the model charts, `effect_chart`, `pdp_ice_chart` and the model card built 2026-11-17 (M2.3 major step 3); the EDS's first review iteration of M2.3 applied 2026-11-24 · **Legacy:** `src/card.py`, `src/analysis.py` plotting helpers
 **Related:** [EDA](eda.md) · [feature checks](feature_checks.md) · [feature ledger](feature_ledger.md) ·
 [evaluation](evaluation.md) (the tables behind the model results report) · [training](training.md)
 (the sign-off and search views) · [model bundle](model_bundle.md) (the run folder the card reads) ·
@@ -15,7 +15,7 @@ every detail.
 One shared renderer turns any stage's results into a **self-contained HTML report**: pandas Styler
 tables and plotly charts, plotly.js embedded once per file so a report opens offline inside the
 bank. Every report has the same four parts: **summary → core → extended → appendix** (D-036).
-Stage 2 builds the renderer, the chart primitives, the shared blocks and a neutral theme
+M2.2 builds the renderer, the chart primitives, the shared blocks and a neutral theme
 (`src/core_modelling/reporting/`, built 2026-11-04 with the EDA report), and two reports with
 them: `eda/report.html` and `feature_checks/report.html`, each beside its stage's
 artifacts (D-136). Every figure is
@@ -41,7 +41,7 @@ SHAP-style charts in plotly, and the generated **model card**
 4. It returns `StageResult(tables, ledger, log, meta, paths, views, frame, config)`; `views` holds
    the same Stylers and figures the report embeds, so the notebook shows what the report shows.
 
-### The two Stage 2 reports
+### The two reports
 Each stage is standalone and writes its own file; the Feature Checks summary repeats EDA's
 headline numbers from `eda.json` so its reader knows the population.
 - **EDA:** summary (choices, how to read, headline numbers, numbered warnings, one events
@@ -58,16 +58,16 @@ explain, not the report's (D-032).
 
 ### The model results report and the model card
 - **The report** is Evaluation's: summary (the headline, the choices, the model beside each
-  baseline, how to read, what these numbers cannot say, the warnings) → core (metrics per
-  period, curves, capture, reliability, score distribution, strata, the importance bar, the
-  beeswarm, effects, waterfalls, Training's sign-off and search views) → extended (thresholds,
-  permutation importance per cluster, PDP and ICE, validation on test clients only) → appendix.
+  baseline, the limits of these numbers, the warnings) → core (metrics per period, curves,
+  capture, reliability, score distribution, strata, importance three ways, the beeswarm, effects
+  against EDA, waterfalls, Training's sign-off and search views) → extended (thresholds, every
+  effect feature, PDP and ICE, validation on test clients only) → appendix (how to read first).
   Each view is one row of Evaluation's `VIEWS` table (`evaluation/report.py`: its title, its
   section and the view function, or per task the function or the reason the task cannot produce
   it); the names are the ones `evaluation.skip_views` takes. A view a task cannot produce reads
   "Not available: reason." (D-035); every view but the summary can be skipped. Training's warnings
-  show in the summary's warnings under "From Training"; the card's considerations do not carry
-  them (Open questions).
+  show in the summary's warnings under "From Training", and the card's considerations carry both
+  stages' warnings.
 - A run builds the views once (`report_views`, kept in `StageResult.views`) and renders them
   with `render_views`; a page renders again from the stored tables, so from `evaluation/`
   without Spark.
@@ -92,14 +92,15 @@ explain, not the report's (D-032).
   its format, a pivot's cells included), `column_formats(df, task)` (`format_of` per column),
   `plain_number(x)` and `p_value(x)`;
 - `blocks.py`: `CHOICES` (31 rows), `choices_block(resolved, names, values) -> Styler`,
-  `identity_values(meta)`, `headline(numbers, formats)`, `warnings_block(items)` (numbered),
+  `identity_values(meta)`, `headline(numbers, formats)`, `warnings_block(items)` (numbered: a
+  sentence as it is, a warning record as its text with why it matters and what to do),
   `not_available(reason)` and `appendix(resolved, decisions, seconds, caption)`, the resolved
   config, the audit log and the timings every report ends with; a stage adds its own appendix
   parts beside them;
 - `model_charts.py`: `roc_chart`, `pr_chart`, `capture_chart`, `reliability_chart`,
   `score_distribution`, `metric_lines`, `predicted_vs_observed`, each from a table;
-- `explain_charts.py`: `importance_bar`, `beeswarm`, `waterfall`, `dependence`, `effect_chart`,
-  `pdp_ice_chart`, and `group_means` (the mean contribution per group, which Evaluation's
+- `explain_charts.py`: `importance_bar`, `importance_losses`, `beeswarm`, `waterfall`,
+  `dependence`, `effect_chart`, `pdp_ice_chart`, and `group_means` (the mean contribution per group, which Evaluation's
   effects table also uses);
 - `card.py`: `render_card(card) -> str`, which refuses a card of another version, and the two
   constants it owns, `CARD_SCHEMA_VERSION` and `CARD_SECTIONS`; the card's content is
@@ -128,8 +129,9 @@ of it.
    figures; the size isn't optimised in Phase 2 (D-036).
 2. **Every report has the same structure:**
    1. **Summary**, one page for business and governance readers: the choices block (the `CHOICES`
-      rows that apply, with their values from the resolved config), the how-to-read notes, the
-      headline numbers and numbered rule-based warnings (e.g. few positive events, a choice
+      rows that apply, with their values from the resolved config), the how-to-read notes (the
+      model results report's open its appendix, requirement 8), the headline numbers and
+      numbered rule-based warnings (e.g. few positive events, a choice
       among variants made on test metrics, D-083). EDA has one events warning, with two
       thresholds: below 100 converting clients or 200 events ([EDA](eda.md)).
    2. **Core** views.
@@ -162,8 +164,8 @@ of it.
 7. **Reports regenerate from the resolved config** and the stage's artifacts, never from a
    notebook (D-039). Decisions are read from the audit log when the report is written, never
    stored ([feature ledger](feature_ledger.md)).
-8. **How-to-read notes,** in the summary of every report that shows a concordance, five short
-   paragraphs. EDA's (`_how_to_read`, beside its report) are below; the Feature Checks report writes
+8. **How-to-read notes,** in every report that shows a concordance, five short paragraphs: in
+   the summary, except the model results report, whose appendix opens with them. EDA's (`_how_to_read`, beside its report) are below; the Feature Checks report writes
    its own five (concordance read in the window's direction, a flag, a note, grey, `null`; [feature
    checks](feature_checks.md) "The report"), and so does the model results report ("The model
    results report" below):
@@ -220,7 +222,7 @@ columns and wording: [feature checks](feature_checks.md) "The report".
 ### The model results report
 Written by Evaluation as `evaluation/report.html`, from the tables of [evaluation](evaluation.md)
 alone: Training's tables the report draws are stored among them (`training_signoff`,
-`training_trials` and `training_explanation_sample`), so the page renders again from
+`training_trials`, `training_explanation_sample` and `training_drop_refit`), so the page renders again from
 `evaluation/` without Spark. Every view renders by default; `evaluation.skip_views` leaves any
 of them out by its `VIEWS` name, except the summary, and a name that is no view is refused
 before anything is scored (`check_skip_views`). The table's order is the page's: the summary,
@@ -232,34 +234,36 @@ never chosen on). A regression's `deviance` is named by the run's row loss (`met
 e.g. `tweedie_deviance`) and left out when the run has none (`labelled_metrics`), in views 1, 2
 and 17. A view the task cannot produce reads "Not available: reason." (D-035); the table stores the
 reason bare and `not_available` adds the prefix and the full stop. The views are in `evaluation/views_summary.py` (1), `evaluation/views.py` (2–7, 12–14,
-17) and `evaluation/views_explain.py` (8–11, 15, 16).
+17), `evaluation/views_importance.py` (8) and `evaluation/views_explain.py` (9–11, 15, 16).
 
 | # | Name | What it shows | Regression |
 |---|---|---|---|
-| 1 | `summary` | the run, its model and what it was scored on; the headline (the run, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; how to read; what these numbers cannot say; the warnings, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
-| 2 | `metrics` | every metric per part and period with its interval: test's periods, the validation period, test pooled, the periods' mean last; `metric_lines` of `decision.metric` per period; a period below `strata.min_events` greyed | the regression metrics |
+| 1 | `summary` | the run, its model and what it was scored on; the headline (the run, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
+| 2 | `metrics` | `metric_lines` of `decision.metric` per period, then every metric per part and period with its interval: test's periods, the validation period, test pooled, the periods' mean last; a period below `strata.min_events` greyed | the regression metrics |
 | 3 | `curves` | ROC and precision–recall, one line per part, on all of the part's rows | not available: no classes |
 | 4 | `capture` | the capture curve per part; the slice table: the declared slices, then the depths 1, 2, 5, 10, 20, 30 and 50%, each cut inside each period and added up over the part's periods, with capture, rate and lift each with its interval; an unavailable slice leaves them empty beside its reason | the capture of the amount, the mean for the rate |
 | 5 | `reliability` | `score` against the observed rate in 10 quantile groups of the score (T16); observed to expected, the calibration slope and intercept pooled per part beside it; a note on a part under 200 events | predicted against observed in 20 groups of the prediction (`predicted_vs_observed`), predicted to observed beside it |
 | 6 | `score_distribution` | per class, its share in a score bin over the bin's share of all rows (1 is chance) against the score's percentile, one panel per part | not available: no classes |
-| 7 | `strata` | per stratum variable, part and level: support, AUC and observed to expected, then at the decision's slice the level's share of the population, its share of the list and the capture inside it; greyed below `strata.min_events` positive rows (`TASK_SPECS[task]["events_noun"]`); a note that no test runs across levels and that a level's metrics use coarser score bins than the pooled ones (binary: every fourth edge, `STRATA_STEP`), so its ordering metrics read slightly lower | RMSE, MAE and predicted to observed per level, greyed below `strata.min_events` rows with a non-zero target; the levels keep the full score grid |
-| 8 | `importance` | `importance_bar`: contribution shares, test beside train out of fold | the same |
+| 7 | `strata` | per stratum variable, part and level: support, AUC and observed to expected, then at `decision_slice`'s list (named by `slice_wording`: the decision's top N for a `top_n` decision, else the first configured slice; [evaluation](evaluation.md#slices)) the level's share of the population, its share of the list and the capture inside it; greyed below `strata.min_events` positive rows (`TASK_SPECS[task]["events_noun"]`); a note that no test runs across levels and that a level's metrics use coarser score bins than the pooled ones (binary: every fourth edge, `STRATA_STEP`), so its ordering metrics read slightly lower | RMSE, MAE and predicted to observed per level, greyed below `strata.min_events` rows with a non-zero target; the levels keep the full score grid |
+| 8 | `importance` | "Importance, three ways": first `importance_bar`, the contribution shares, test beside train out of fold; then `importance_losses`, two markers per redundancy cluster for the 20 largest by test contribution share (`IMPORTANCE_TOP`), each ± one standard deviation and a percentage of the model's own loss: **shuffled** (permutation importance: the loss rise on the permutation sample, up to 50,000 seeded test rows, when the cluster's members are permuted together, the mean of five permutations) and **dropped and refitted** (Training's drop and refit: the rise of the out-of-fold loss when the fold models are refitted without the cluster, over the K folds; "not refitted" for a cluster Training did not refit); then a table: the feature or cluster (named by its largest member, `income + 2`), contribution share, shuffled, dropped and refitted, and a members column only when a cluster has several. A paragraph of three sentences at most gives this run's rows and folds, the clusters the others cannot replace (a measurable rise when dropped and refitted) and, of the rest, those without a measurable loss when shuffled, five names at most and "and N more"; measurable is mean − 2 · sd > 0 (`MEASURABLE_SDS`). No cluster is called replaceable: the refit shows only large rises. What each kind means is in the appendix's how to read. Not available, decided up front (D-035) and shown with its reason: shuffled when `meta["unavailable"]` names permutation importance (fewer than `strata.min_events` events in the sample, the count shown; a target of one value; a deviance metric under an objective without a log link: [evaluation](evaluation.md#the-explanation-tables)); dropped and refitted for a model of one cluster; either when its base loss is zero | the same |
 | 9 | `beeswarm` | the top 15 features, at most 1,500 seeded test rows, the same for every feature | the same |
-| 10 | `effects` | per effect feature (the model's ten largest by Training's out-of-fold contribution share plus EDA's key features it uses, twenty at most): `effect_chart` from the effects table, the mean contribution per EDA group beside EDA's lift, a count of the sample rows no group covers, and a level table for a categorical; the `dependence` scatter with the reason from the feature's `unavailable` cell in the effects table (not one of EDA's key features, or EDA's base is not positive) | the same |
-| 11 | `waterfalls` | three rows: the highest score of test, the row at the decision's cut, a typical row (the sample's median score); labels read `feature = value` | the same |
+| 10 | `effects` | "Effects against EDA": the effect features (the model's ten largest by Training's out-of-fold contribution share plus EDA's key features it uses, twenty at most) that run against EDA's lift (`against_eda`: more of the sample's rows in groups that oppose EDA than in groups that agree; the rule: [evaluation](evaluation.md#the-explanation-tables)), or one line saying none of the compared features is, and how many could not be compared; per feature, headed by its two shares ("agrees with EDA on X% of the sample's rows, opposes on Y%"): `effect_chart` from the effects table, the mean contribution per EDA group beside EDA's lift, a count of the sample rows no group covers, and a level table for a categorical | the same |
+| 11 | `waterfalls` | three rows: the highest score of test, the row at the cut (`decision_slice`'s list, or the fallback slice with why), a typical row (the sample's median score); labels read `feature = value` | the same |
 | 12 | `sign_off` | Training's sign-off view, train-only: the final list by out-of-fold contribution, the held and the excluded features with their reasons, the wrong-sign warnings | the same |
-| 13 | `search` | `search_table` per family and the best fold metric so far against cumulative seconds, one line per family ([training](training.md)); Training's seconds per step | the same |
+| 13 | `search` | the best fold metric so far against cumulative seconds, one line per family, then `search_table` per family ([training](training.md)); Training's seconds per step | the same |
 | 14 | `thresholds` | per part, at the score threshold where the list first reaches each capture depth: the threshold, depth, rows, target captured, capture, rate, lift and false positive rate | not available: no classes |
-| 15 | `permutation_importance` | per redundancy cluster, the loss change when its members are permuted together on the permutation sample, up to 50,000 seeded test rows, of which the first 5,000 are the explanation sample (the mean of five seeded permutations) with its standard deviation (`loss_change_sd`; a change within it is noise), beside its contribution share and rank; Spearman's rank correlation of the two orders; the three largest rank gaps marked; "Not available: reason." when `meta["unavailable"]` names it: fewer than `strata.min_events` events in the sample (the count is shown), a target of one value, or a deviance metric under an objective without a log link ([evaluation](evaluation.md#the-explanation-tables)) | the same |
-| 16 | `pdp_ice` | `pdp_ice_chart` for view 10's features | the same |
+| 15 | `effects_all` | every effect feature, each headed by its two shares ("not compared" without them) and drawn as in view 10; a feature without EDA's lift as the `dependence` scatter with the reason from its `unavailable` cell in the effects table (not one of EDA's key features, or EDA's base is not positive) | the same |
+| 16 | `pdp_ice` | `pdp_ice_chart` for every effect feature | the same |
 | 17 | `validation_test_clients` | the validation period's metrics on all of its clients beside its test-split clients only: unseen clients and an unseen period | the same |
 
-Views 8–11 open with a line on the margin's scale the contributions are on: the log-odds, the
-log scale of a Tweedie or Poisson objective, or the prediction's own scale. The objective is
-the run's own (`meta["choices"]["objective"]`), since a named run may have been trained under
-another config.
-
-**How to read** (the summary's five notes, requirement 8):
+**How to read** (the appendix's first subsection, requirement 8): five notes on the numbers,
+then six on the explanations (`_explanation_notes`), so that no view repeats a definition: the
+contributions and the margin's scale they are on (the log-odds, the log scale of a Tweedie or
+Poisson objective, or the prediction's own scale, from the run's own objective in
+`meta["choices"]["objective"]`); shuffled; dropped and refitted (an upper bound, since nothing
+is searched again, and a ± that is the standard deviation of the folds' differences); that
+the two loss rises are not one scale; partial dependence and ICE; and when a group agrees with
+or opposes EDA. The five on the numbers:
 - concordance: how well the score orders clients by the target, 0.5 no better than chance and 1
   a perfect ordering; for a yes/no target it is the AUC;
 - lift: a slice's rate (regression: mean) divided by its part's, 1 the part's level;
@@ -273,10 +277,15 @@ another config.
   interval, not the point;
 - null: a missing feature value, grey in the explanation charts and its own group, last.
 
-**What these numbers cannot say** is a list in the summary; its statements and why each holds
-are in [evaluation](evaluation.md) → "What the report states".
+**Limits of these numbers** is a list in the summary, one line each; its statements and why
+each holds are in [evaluation](evaluation.md#what-the-report-states).
 
-**The appendix:** the resolved config, the audit log's entries, the frames collected (one
+**The warnings** follow it: each record's text in bold, with why it matters and what to do
+under it (`warnings_block`), Evaluation's first, then Training's under "From Training". Each
+stage's table of codes is its own doc's: [evaluation](evaluation.md#evaluations-warnings),
+[training](training.md).
+
+**The appendix:** how to read (above), the resolved config, the audit log's entries, the frames collected (one
 row per `collect` step of the stage's log: the frame, its rows and columns, the estimated and
 measured bytes, the budget) and the seconds per phase.
 
@@ -287,14 +296,16 @@ call as the rest of `evaluation/` (texts `model_card.json` and `model_card.html`
 rewritten with it; a written run folder rebuilds the card from `read_stage`'s tables and meta
 under the config Evaluation ran with.
 - `model_card.json`: generated facts, never typed by hand: every value is read from the run
-  folder (`run.json`, the bundle, `training/`, the per-run ledger, the `stage2/` copy),
+  folder (`run.json`, the bundle, `training/`, the per-run ledger, the `analysis/` copy),
   Evaluation's tables and meta, or the resolved config, and the card writes no sentence and
   parses none. It opens with `schema_version` (`CARD_SCHEMA_VERSION`, owned by
   `reporting/card.py` with `CARD_SECTIONS`, `CLAUDE.md` §2), then the sections in `CARD_SECTIONS`
   order; `render_card` refuses a card of another version. A missing value (None, NaN) is JSON `null`; an
-  infinite one fails. The version is 2: `data.rows_per_period` holds the per-period rows only, with
-  `rows_pooled` and `rows_validation_test_clients` beside it, and `framework_versions.card` is the
-  framework version that wrote the card ([evaluation](evaluation.md)). What the card copies is
+  infinite one fails. The version is 3: each consideration is `{stage, code, values}`;
+  `data.rows_per_period` holds the per-period rows only, with `rows_pooled` and
+  `rows_validation_test_clients` beside it; `framework_versions.card` is the framework version
+  that wrote the card ([evaluation](evaluation.md)); `training.calibration_methods` holds the
+  calibration table's `oof_loss`. What the card copies is
   declared in `evaluation/card.py`, never derived from another module's list: the metric rows'
   columns (`CARD_METRIC_COLUMNS`), the keys of each `folds` and `search` record and the
   calibration table's columns (`CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`,
@@ -313,8 +324,8 @@ under the config Evaluation ran with.
   across `run.json`, the manifest, `training.json` and Evaluation's meta; Evaluation's
   `model_hash` not the bundle's; Training's final features not the bundle's; a resolved config
   whose `config_hash` is not the one Evaluation ran with; another `run_schema_version`; a
-  missing file, key or table; a warning without a code, from a run evaluated before the
-  structured warnings ("evaluate it again").
+  missing file, key or table; a warning of Evaluation or Training that is no record with a code
+  and values, written by an older framework version ("run that stage again").
 - **Its shape follows the config schema:** `intended_use`, `data.split` and
   `performance.intervals` hold config sections as the resolved config dumps them, and
   `training.path` and a time budget are read from `training.json`'s settings under the dotted
@@ -324,7 +335,7 @@ under the config Evaluation ran with.
     run; the parent run and its metrics (None until a refit, M2.4, D-052); the family, the
     library versions and the framework versions (Training's and the card's); the hashes
     (`model_hash`, `recipe_hash`, `feature_signature`, `config_hash`, `data_definition_hash`,
-    `resolved_input_hash`, `hash_version` and the evaluation's `config_hash`); the Stage 2 runs;
+    `resolved_input_hash`, `hash_version` and the evaluation's `config_hash`); the EDA and Feature Checks runs;
     the dates (run started, trained, card written). Who started the run is not in the card.
   - `intended_use`: the decision, the slices, the population (each eligibility step with its
     list), the target with its window and period, and the score: its column, what it estimates
@@ -344,10 +355,13 @@ under the config Evaluation ran with.
     metric rows (`CARD_METRIC_COLUMNS`: metric, part, period, stratum, level, value, low, high,
     rows, events, insufficient) and the
     baselines comparison (scorer, part, metric, value, low, high, `available`); no gates.
-  - `considerations`: codes with their values, no text: Evaluation's warnings
-    (`meta["warnings"]` without their `text`), then those the recorded facts raise:
-    `validation_period_moved` (earlier Evaluation runs scored another validation period),
-    `reproducible_to_recipe` (a time budget), `monotone_against_eda`, `pruning_undone`.
+  - `considerations`: `{stage, code, values}` each, no text: Evaluation's warnings
+    (`meta["warnings"]`), then Training's (`meta["training_warnings"]`), each record without
+    its three sentences ([evaluation](evaluation.md#evaluations-warnings), [training](training.md)),
+    then `validation_period_moved`, which only the audit log records and the card derives
+    itself (earlier Evaluation runs scored another validation period). A time budget and a
+    monotone constraint against EDA arrive as Training's `time_budget_set` and
+    `constraint_against_eda`.
   - `sign_off` and `lifecycle`: empty (`{}`) until `decide` and `register` fill them in M2.4.
 
 ### The renderer
@@ -427,6 +441,9 @@ under the config Evaluation ran with.
 10. **Titles and axes:** a short centred title, every axis titled, the details in the caption,
     nothing clipped (automargin, bar text placed by plotly); two related charts share one figure
     of two panels (`side_by_side`).
+11. **Chart first.** A view with a chart and a table puts the chart first and the table under it
+    as the detail (the model results report's metrics per period and search, Training's views).
+    The baselines and the sign-off keep the table first: there the table is the view.
 
 ### The chart primitives
 Every primitive takes `title`, `x_title` and `y_title` (rule 10), places bar text with plotly
@@ -484,8 +501,8 @@ column fails naming the chart.
   pooled row left out, an insufficient period greyed; a table of two metrics is refused.
 
 ### The explanation charts
-`reporting/explain_charts.py`: the four familiar SHAP-style charts, `effect_chart` and
-`pdp_ice_chart`, drawn in plotly from the
+`reporting/explain_charts.py`: the four familiar SHAP-style charts, `importance_losses`,
+`effect_chart` and `pdp_ice_chart`, drawn in plotly from the
 libraries' own contributions (D-141 (f)), one implementation for the notebook and the report;
 the package imports no `shap`. They take `shap`'s colours, so a DS recognises them at once (red
 raises, blue lowers; blue to red for a low to high feature value), and the house fonts, titles
@@ -500,6 +517,10 @@ trailing zeros; 123,456 reads 123,500 there), and a waterfall step keeps its siz
   part colours of the model charts (`part_colour`: test the first sequence colour, validation's place
   kept, train out of fold the third), so no bar takes the red that means "raises the score". A
   frame of only zero contributions fails loud.
+- `importance_losses(table)`: per redundancy cluster, in the table's order from the top, the
+  loss rise when shuffled (on test) and when dropped and refitted (train, out of fold), each a
+  share of its own base loss with ± one standard deviation, around a zero line, in
+  `importance_bar`'s part colours (test, train out of fold); a kind with no value is not drawn, and a table with none fails loud.
 - `beeswarm`: one point per sampled row and feature, coloured by the feature's value; at most
   1,500 seeded rows (`ROW_CAP`), the same rows for every feature; the y axis is titled
   "Feature". A `clients` outside 1…1,500 is refused.
@@ -554,8 +575,8 @@ cannot follow the page's text colour, and the report page is white. The path
   column lists.
 - `reporting/theme.py`: `THEME`.
 - `reporting/model_charts.py`: the seven model charts, each one function from a table.
-- `reporting/explain_charts.py`: the four SHAP-style charts, `effect_chart`, `pdp_ice_chart`
-  and `group_means`.
+- `reporting/explain_charts.py`: the four SHAP-style charts, `importance_losses`,
+  `effect_chart`, `pdp_ice_chart` and `group_means`.
 - `reporting/card.py`: `render_card`, `CARD_SCHEMA_VERSION`, `CARD_SECTIONS`.
 - `reporting/training_views.py`: `search_table(trials, metric)` and the sign-off view, shared by
   the Training and the model results reports.
@@ -564,12 +585,13 @@ cannot follow the page's text colour, and the report page is white. The path
   - `evaluation/report.py`: `VIEWS` (one row per view: its title, its section and its function,
     or per task the function or the reason it is not available), `check_skip_views`,
     `report_views`, `render_views` (the four parts and the appendix);
-  - `evaluation/views_summary.py`: `summary_view`, `baseline_table`;
+  - `evaluation/views_summary.py`: `summary_view`, `baseline_table`, `how_to_read`;
   - `evaluation/views.py`: the core and extended views of the metrics, `CALIBRATION_CHARTS` (per
     task the calibration chart; the calibration metrics, the events note's floor, the strata
     metrics and the summary's task statement are `TASK_SPECS` entries), `interval_text`,
     `wide_metrics`;
-  - `evaluation/views_explain.py`: the six explanation views;
+  - `evaluation/views_importance.py`: the importance view; `evaluation/views_explain.py`: the
+    five other explanation views;
   - `evaluation/card.py`: `check_card_inputs`, `build_card`; the `RunFolder` they pass is
     `run_artifacts.py`'s.
 - Reading order for review: `render_report`, then one chart primitive against the chart rules, then
@@ -610,6 +632,7 @@ def metric_lines(metrics: pd.DataFrame, from_zero: bool = False, y_format: str |
                  reference: float | None = None) -> go.Figure: ...
 def importance_bar(contributions: pd.DataFrame, compare: pd.DataFrame | None = None,
                    top: int = 15) -> go.Figure: ...
+def importance_losses(table: pd.DataFrame) -> go.Figure: ...
 def beeswarm(contributions: pd.DataFrame, values: pd.DataFrame, top: int = 15,
              clients: int = 1500, seed: int = 0) -> go.Figure: ...
 def waterfall(contributions: pd.Series, base: float, values: pd.Series,
@@ -645,10 +668,6 @@ folder, name, texts={"report.html": page})`. Evaluation's texts are `report.html
 ## Open questions
 - Unverified: the explanation charts' hover text, and how they look in the bank's JupyterLab
   (spike 5). The waterfall's bars are rectangles with a small arrow head, not `shap`'s arrows.
-- The card's considerations carry Evaluation's warnings and the facts above, not Training's
-  warnings, which `training.json` stores as sentences (the report shows them under "From
-  Training"); storing them as codes with values is a Training artifact change for the EDS's
-  review.
 - The effects table finds a numeric's EDA group by parsing the group label's opening bound;
   EDA storing each group's first bin and the lift's interval in `bins` and `levels` (an EDA
   schema change) would retire the parsing. For the EDS's review.

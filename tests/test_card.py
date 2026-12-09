@@ -3,10 +3,12 @@ variant (the session fixtures of `conftest.py`, Spark), it holds every section i
 its schema version, survives a JSON round trip, carries the bundle's final features and every
 metric row, and is the same built from Evaluation's result in memory as from the written folder.
 The page renders a card read back from JSON, names every section and embeds no script. The
-helpers' tests (the considerations, the refusals, the page of a small card) need no Spark.
+helpers' tests (the considerations, Evaluation's warning records, the refusals, the page of a
+small card) need no Spark.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -15,19 +17,22 @@ import pytest
 
 from core_modelling import __version__
 from core_modelling.artifacts import StageResult, read_stage
+from core_modelling.config import UseCaseConfig
 from core_modelling.evaluation.card import (
     _check_evaluation,
+    _moved_validation,
     _plain,
-    _recorded_considerations,
     _records,
     _require,
     _warning_codes,
     build_card,
 )
+from core_modelling.evaluation.meta import _against_eda_warnings, _cut_warnings
 from core_modelling.model.bundle import Bundle, load_bundle
 from core_modelling.reporting.card import CARD_SCHEMA_VERSION, CARD_SECTIONS, render_card
 from core_modelling.run_artifacts import _check_run_pieces, _read_run_json
 from core_modelling.runs import RUN_SCHEMA_VERSION
+from core_modelling.stage_warnings import WARNING_KEYS, build_warning
 from core_modelling.statistics.score_cells import PARTS
 
 
@@ -53,8 +58,11 @@ def _headings() -> list[str]:
 
 def test_card_holds_every_section_and_survives_json(evaluated: StageResult) -> None:
     """The schema version, then the sections in order; sign-off and lifecycle empty, the model
-    key None; the JSON round trip changes nothing."""
+    key None; Training's warnings among the considerations by code; the JSON round trip changes
+    nothing."""
     card, _, _ = _written_card(evaluated)
+    trained = [item["code"] for item in card["considerations"] if item["stage"] == "training"]
+    assert trained == [warning["code"] for warning in evaluated.meta["training_warnings"]]
     assert list(card) == ["schema_version", *CARD_SECTIONS]
     assert card["schema_version"] == CARD_SCHEMA_VERSION
     assert card["sign_off"] == {} and card["lifecycle"] == {}
@@ -126,27 +134,55 @@ def test_a_training_record_enters_the_card_with_the_declared_keys_only() -> None
         _records(records, ("family", "seconds"), "search")
 
 
-def test_considerations_are_codes_from_facts() -> None:
-    """Evaluation's warnings are copied without their text, a sentence warning fails; the
-    recorded facts raise their own codes."""
-    warnings = [{"code": "nulls_not_in_train", "features": ["a"], "text": "a sentence"}]
-    assert _warning_codes(warnings) == [{"code": "nulls_not_in_train", "features": ["a"]}]
-    with pytest.raises(ValueError, match="carries no code"):
-        _warning_codes(["a sentence"])
-    meta = {
-        "validation_period": "2025-11",
-        "earlier_validations": [{"validation_period": "2025-10"}],
-    }
-    training = {"reproducible_to": "recipe", "settings": {"training": {"time_budget_s": 60}}}
-    selection = pd.DataFrame({"feature": ["a", "b"], "outcome": ["undone", "passed"]})
-    agrees = pd.array([False, pd.NA], dtype="boolean")
-    ledger = pd.DataFrame({"feature": ["a", "b"], "monotone_agrees": agrees})
-    assert _recorded_considerations(meta, training, selection, ledger) == [
-        {"code": "validation_period_moved", "earlier_periods": ["2025-10"]},
-        {"code": "reproducible_to_recipe", "time_budget_s": 60},
-        {"code": "monotone_against_eda", "features": ["a"]},
-        {"code": "pruning_undone", "features": ["a"]},
-    ]
+def test_considerations_are_codes_from_records() -> None:
+    """Each stage's warning records enter as stage, code and values, their sentences dropped; a
+    sentence or a flat record of an older version fails; a moved validation period, which only
+    the audit log records, raises its own code."""
+    record = build_warning("nulls_not_in_train", "t", "w", "d", features=["a"])
+    expected = {"code": "nulls_not_in_train", "values": {"features": ["a"]}}
+    assert _warning_codes([record], "training") == [{"stage": "training", **expected}]
+    for older in ("a sentence", {"code": "nulls_not_in_train", "features": ["a"], "text": "t"}):
+        with pytest.raises(ValueError, match="no record with a code and values"):
+            _warning_codes([older], "evaluation")
+    meta = {"validation_period": "2025-11",
+            "earlier_validations": [{"validation_period": "2025-10"},
+                                    {"validation_period": "2025-11"}]}  # fmt: skip
+    assert _moved_validation(meta) == [{"stage": "evaluation", "code": "validation_period_moved",
+                                        "values": {"earlier_periods": ["2025-10"]}}]  # fmt: skip
+    assert _moved_validation({**meta, "earlier_validations": []}) == []
+
+
+def test_evaluations_warnings_are_records_with_their_advice(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """The effects against EDA warn once, naming each such feature with its opposing share; the
+    fallen-back cut's text is its reason, its advice depends on its case (none configured, or a
+    slice the test part cannot fill, named by its field); every warning is a full record."""
+    effects = pd.DataFrame({"feature": ["a", "a", "b", "c"], "group": ["1", "2", "1", "1"],
+                            "agreeing_share": [0.1, 0.1, 0.9, np.nan],
+                            "opposing_share": [0.6, 0.6, 0.0, np.nan],
+                            "against_eda": [True, True, False, False]})  # fmt: skip
+    against = _against_eda_warnings(effects)
+    assert [w["values"] for w in against] == [{"features": ["a"], "opposing_share": {"a": 0.6}}]
+    assert "a (60%)" in against[0]["text"]
+    assert _against_eda_warnings(effects.assign(against_eda=False)) == []
+    unset = variant(evaluation={"slices": {"top_pct": [], "top_n": []}})
+    cut = {"available": False, "slice": "top 10%", "reason": "no slice is configured"}
+    (fallen,) = _cut_warnings(cut, unset)
+    assert fallen["text"] == "no slice is configured on test"
+    assert fallen["values"]["case"] == "none_configured"
+    assert "top 10%" in fallen["why"] and "`evaluation.slices`" in fallen["what_to_do"]
+    unfilled = {**cut, "reason": "the decision's top 5,000 is not available: above the part"}
+    top_n = variant(decision={"type": "top_n", "n": 5000, "metric": None})
+    (small,) = _cut_warnings(unfilled, top_n)
+    assert small["values"]["case"] == "unavailable_on_test"
+    assert "`decision.n`" in small["what_to_do"] and "nothing to change" in small["what_to_do"]
+    (first,) = _cut_warnings(unfilled, variant())
+    assert "first slice in `evaluation.slices`" in first["what_to_do"]
+    assert _cut_warnings({**cut, "available": True}, unset) == []
+    for warning in (*against, fallen, small, first):
+        assert tuple(warning) == WARNING_KEYS
+        assert all(warning[key] and not warning[key].endswith(".") for key in WARNING_KEYS[2:])
 
 
 def _run_pieces() -> tuple[dict, dict, dict, dict, Bundle]:

@@ -22,7 +22,7 @@ Whether this glossary is also published to the wider unit is part of the open do
   current-month values and backward rollups. What retail use cases read inside the bank, and what
   the synthetic data mimics (D-041).
 - **Feature store:** a shared store of engineered features with its own framework and team. The
-  first release reads from it in Stage 1 (M2.1 Foundation), where a use case's data comes in,
+  first release reads from it in M2.1 Foundation, where a use case's data comes in,
   alone or with other sources; no later stage knows about it (D-021).
 - **Data observability framework:** the existing framework for watching data, with its own team:
   a Great Expectations-style suite of data checks on production (maybe sandpit) tables. Every
@@ -228,11 +228,9 @@ Whether this glossary is also published to the wider unit is part of the open do
   after it (`docs/components/training.md`, "Selection").
 - **Importance pruning:** Training's third selection rule: five random noise columns are added,
   the fold models are fitted at the pruning's own size (sized to the frame, about ten offers per
-  column), and the features that do no better than the best noise column are candidates to drop.
-  The drops are undone when the out-of-fold loss rises, judged on two fits that offer every
-  column to every tree, on at most 300 trees; they judge the candidates as a set, so one needed
-  feature keeps them all. A best noise share of 0 compared nothing, so nothing is dropped. It
-  uses the dataset's client folds (D-106).
+  column), and a feature whose contribution share is not above the best noise column's is
+  dropped; a person's `keep` protects it. A best noise share of 0 compared nothing, so nothing
+  is dropped. It uses the dataset's client folds (D-106).
 - **Null pattern:** the train rows a feature is null on (`null_pattern`, a digest of its null
   mask). Features with the same pattern share one null indicator, so the pattern clears
   Training's floor for at most one of them; a member the floor drops names the member that
@@ -314,6 +312,8 @@ Whether this glossary is also published to the wider unit is part of the open do
 - **Choices block:** the opening section of every report: what was chosen, the alternatives, and
   rule-based warnings. It is one table (choice, value, alternatives) built from the
   resolved config (`docs/components/reporting.md`).
+- **Warning (Training, Evaluation):** a record with a `code`, the `text`, `why` it matters and
+  `what_to_do` (`src/core_modelling/stage_warnings.py`).
 
 ## Stages and modelling
 
@@ -346,6 +346,11 @@ Whether this glossary is also published to the wider unit is part of the open do
 - **Fold models:** the K models of one configuration, each fitted on K − 1 client folds of the
   first dealing and scoring the fold it did not see; they give every out-of-fold number and are
   discarded (`docs/components/training.md`).
+- **Drop and refit:** the rise of the kept model's out-of-fold loss when its fold models are
+  refitted without one redundancy cluster: what the other features cannot replace. Training
+  computes it for the 20 clusters with the largest contribution share
+  (`docs/components/training.md`); Evaluation's importance view draws it beside the contribution
+  share and permutation importance.
 - **Fold dealing:** how the dataset assigns train clients to the K folds: the converting clients
   are dealt in turn in the order of a salted hash, every other client takes the hash cut, so a
   fold holds whole clients and the folds' converting-client counts differ by at most one;
@@ -412,9 +417,9 @@ Whether this glossary is also published to the wider unit is part of the open do
   `docs/components/model_bundle.md`).
 - **`run.json`:** the run's identity record, written first and never rewritten
   (`docs/components/model_bundle.md`).
-- **`stage2/` copy:** the run's own copy of what Training read from Stage 2 (the ledger rows and
-  EDA's tables for the final features), so an EDA rerun never changes what the run shows. It
-  has its own schema version and frozen columns, so a later EDA version leaves it readable
+- **`analysis/` copy:** the run's own copy of what Training read from EDA and Feature Checks (the
+  ledger rows and EDA's tables for the final features), so an EDA rerun never changes what the
+  run shows. It has its own schema version and frozen columns, so a later EDA version leaves it readable
   (`docs/components/training.md`, "What Training writes").
 - **Run comparison:** `compare_runs`: two runs' metrics side by side on the rows both scored, with
   each difference and its interval on the test split only; validation is shown, never compared

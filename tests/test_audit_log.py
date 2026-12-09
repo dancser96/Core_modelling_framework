@@ -24,6 +24,8 @@ from core_modelling.config.audit_log import (
     Entry,
     _is_period_label,
     _write_entry,
+    find_evaluation_entry,
+    load_entries,
     read_entries,
     read_resolved_config,
     record_decision,
@@ -1306,6 +1308,27 @@ def test_an_evaluation_run_naming_the_validation_period_blocks_nothing(
     record_decision(config_path, ENTITY, set={"time.validation_period": "2025-12-01"}, **decide)
     record_decision(config_path, ENTITY, set={"time.validation_period": "2025-11-01"}, **decide)
     assert str(resolve_config(cfg, ENTITY, env).time.validation_period) == "2025-11-30"
+
+
+def test_an_evaluation_rerun_finds_the_entry_that_records_it(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """Evaluation's own `run` entry leaves the resolved input as it was, so a rerun with the same
+    config finds that entry; another run, period or input finds none, nor does another stage's."""
+    before = resolve_config(cfg, ENTITY, env).housekeeping["resolved_input_hash"]
+    entry = record_stage_entry(cfg, ENTITY, env, stage="evaluation", op="run", run_id="r001",
+                               validation_period="2025-11", reason="evaluated",
+                               resolved_input_hash=before)  # fmt: skip
+    entries = load_entries(cfg, ENTITY, env)
+    again = resolve_config(cfg, ENTITY, env).housekeeping["resolved_input_hash"]
+    assert again == before
+    assert find_evaluation_entry(entries, "r001", "2025-11", again) == entry
+    assert find_evaluation_entry(entries, "r002", "2025-11", again) is None
+    assert find_evaluation_entry(entries, "r001", "2025-12", again) is None
+    assert find_evaluation_entry(entries, "r001", "2025-11", "0" * 64) is None
+    training = record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r002",
+                                  replayed_to=1, reason="trained")  # fmt: skip
+    assert find_evaluation_entry([training], "r002", "2025-11", again) is None
 
 
 def test_a_dropped_entry_fails_as_an_unknown_op(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:

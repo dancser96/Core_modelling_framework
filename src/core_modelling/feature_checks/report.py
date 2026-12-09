@@ -46,7 +46,13 @@ from core_modelling.config.schema import UseCaseConfig
 from core_modelling.eda.population import headline_formats
 from core_modelling.feature_checks.findings import FINDINGS, STEP_ORDER
 from core_modelling.reporting import blocks, charts
-from core_modelling.reporting.formats import COUNT, column_formats, format_of, plain_number
+from core_modelling.reporting.formats import (
+    COUNT,
+    column_formats,
+    finding_number,
+    format_of,
+    plain_number,
+)
 from core_modelling.reporting.html import paragraph, preformatted, style_table
 from core_modelling.tasks import TASK_SPECS
 
@@ -202,7 +208,7 @@ def _summary_views(meta: dict, resolved: UseCaseConfig, held: pd.DataFrame) -> d
 
 def _values_text(values: dict) -> str:
     """A held feature's `flag_values` as dict-like text, `{'concordance_window': 0.9532}`."""
-    shown = (f"'{measure}': " + ("'not raised'" if value is None else plain_number(value))
+    shown = (f"'{measure}': " + ("'not raised'" if value is None else finding_number(value))
              for measure, value in values.items())  # fmt: skip
     return "{" + ", ".join(shown) + "}"
 
@@ -332,7 +338,7 @@ def _review_views(proposed: pd.DataFrame) -> list:
     if proposed.empty:
         return [paragraph("No flag is open: nothing to decide.")]
     features = [
-        "\n".join(f"{name}: {'not raised' if value is None else plain_number(value)}"
+        "\n".join(f"{name}: {'not raised' if value is None else finding_number(value)}"
                   for name, value in zip(row.features, row.values, strict=True))
         for row in proposed.itertuples()
     ]  # fmt: skip
@@ -341,7 +347,7 @@ def _review_views(proposed: pd.DataFrame) -> list:
         "One row per open flag, each feature with this run's value ('not raised': open from an "
         "earlier run); a keep settles only the finding it names"
     )
-    styler = style_table(table, {"threshold": plain_number}, caption=caption)
+    styler = style_table(table, {"threshold": finding_number}, caption=caption)
     calls = "\n\n".join(
         f"# {row.finding}\n{row.keep_call}\n{row.exclude_call}" for row in proposed.itertuples()
     )

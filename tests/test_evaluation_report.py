@@ -3,6 +3,7 @@ tables, the skip-views check on a config, and the rendered page of the card run 
 regression variant (Spark, through the session's `evaluated_card` and `evaluated_regression`).
 """
 
+from collections.abc import Callable
 from html import escape
 
 import pandas as pd
@@ -21,6 +22,7 @@ from core_modelling.evaluation.report import (
     render_views,
     report_views,
 )
+from core_modelling.evaluation.slices import slice_wording
 from core_modelling.evaluation.tables import headline_names, metric_key, pooled_metrics
 from core_modelling.evaluation.views import (
     _period_rows,
@@ -30,7 +32,12 @@ from core_modelling.evaluation.views import (
     validation_clients_view,
     wide_metrics,
 )
-from core_modelling.evaluation.views_summary import _warnings_blocks, baseline_table
+from core_modelling.evaluation.views_summary import (
+    _pooled_validation,
+    _warnings_blocks,
+    baseline_table,
+    how_to_read,
+)
 from core_modelling.reporting.blocks import warnings_block
 from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.theme import THEME
@@ -151,14 +158,58 @@ def test_a_row_below_the_support_rule_is_greyed_in_the_rendered_view(
     assert "0.9 (0.5 to 1)" in html
 
 
+def _warning(code: str, text: str) -> dict:
+    """A warning record as `stage_warnings` builds it."""
+    return {"code": code, "values": {}, "text": text, "why": "it matters",
+            "what_to_do": "look"}  # fmt: skip
+
+
 def test_the_warnings_section_lists_evaluations_then_trainings() -> None:
-    """Evaluation's own warnings come first, then a "From Training" list from
-    `meta["training_warnings"]`."""
-    meta = {"warnings": [{"code": "a", "text": "own sentence"}],
-            "training_warnings": ["held feature released"]}  # fmt: skip
+    """Evaluation's own warning records come first, then a "From Training" list from
+    `meta["training_warnings"]`, each passed whole so its advice shows."""
+    own_records, trained_records = [_warning("a", "own")], [_warning("b", "held feature released")]
+    meta = {"warnings": own_records, "training_warnings": trained_records}
     own, (heading, trained) = _warnings_blocks(meta)
-    assert own == warnings_block(["own sentence"])
-    assert heading == "From Training" and trained == [warnings_block(["held feature released"])]
+    assert own == warnings_block(own_records) and "What to do: look." in own
+    assert heading == "From Training" and trained == [warnings_block(trained_records)]
+
+
+@pytest.mark.parametrize(
+    ("decision", "slices", "expected"),
+    [({"type": "top_n", "n": 5000}, {"top_pct": [0.01]}, "the decision's top 5,000"),
+     ({}, {"top_pct": [0.01, 0.1], "top_n": [1000]}, "the top 1%, the first configured slice"),
+     ({}, {"top_pct": [], "top_n": [1000]}, "the top 1,000, the first configured slice"),
+     ({}, {"top_pct": [], "top_n": []}, "no slice (none is configured)")],
+)  # fmt: skip
+def test_the_slice_is_named_as_the_decisions_only_when_it_names_one(
+    variant: Callable[..., UseCaseConfig], decision: dict, slices: dict, expected: str
+) -> None:
+    """A `top_n` decision's list is the decision's; otherwise the outputs say it is the first
+    configured slice."""
+    assert slice_wording(variant(decision=decision, evaluation={"slices": slices})) == expected
+
+
+def test_the_scale_note_reads_the_runs_objective_not_the_configs(
+    regression_cfg: UseCaseConfig,
+) -> None:
+    """How to read names the margin's scale of the objective the run was trained under, which
+    may differ from the evaluating config's, and states it once."""
+    poisson = " ".join(how_to_read({"choices": {"objective": "poisson"}}, regression_cfg))
+    squared = " ".join(how_to_read({"choices": {"objective": "squared_error"}}, regression_cfg))
+    assert poisson.count("margin&#x27;s scale") == 1 and "poisson" in poisson
+    assert "poisson" not in squared
+
+
+def test_the_d030_line_gives_validations_test_clients_only_when_there_is_a_value() -> None:
+    """The pooled-validation clause reads the order metric on all and on test clients only, and
+    is left out when the test clients' value is missing."""
+    pooled = pd.Series(
+        {("validation", "roc_auc"): 0.71, ("validation_test_clients", "roc_auc"): 0.7}
+    )
+    clause = _pooled_validation(pooled, "roc_auc")
+    assert "pools train and test clients: roc_auc 0.71 on all, 0.7" in clause
+    assert _pooled_validation(pooled.iloc[:1], "roc_auc") == ""
+    assert _pooled_validation(pooled.replace(0.7, float("nan")), "roc_auc") == ""
 
 
 def test_a_new_view_is_one_row_of_the_views(
@@ -168,7 +219,8 @@ def test_a_new_view_is_one_row_of_the_views(
     with no second structure to edit."""
     row = {"title": "A new view", "section": "extended", "view": lambda *_: []}
     monkeypatch.setitem(VIEWS, "new_view", row)
-    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}}}
+    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}},
+            "choices": {"objective": "binary"}}  # fmt: skip
     views = {ALWAYS: [paragraph("the summary")], "new_view": [paragraph("shown")]}
     log = [{"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}]
     page = render_views(views, meta, cc_config, log, NO_DECISIONS)
@@ -176,16 +228,18 @@ def test_a_new_view_is_one_row_of_the_views(
 
 
 def test_the_page_ends_with_the_appendix(cc_config: UseCaseConfig) -> None:
-    """The rendered page holds the appendix: the resolved config, the audit log, the frames
-    collected and the timings."""
-    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}}}
+    """The rendered page holds the appendix, opening with how to read the report: the resolved
+    config, the audit log, the frames collected and the timings."""
+    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}},
+            "choices": {"objective": "binary"}}  # fmt: skip
     collect = {"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}
     log = [{"step": "join", "source": "spine"}, collect]
     views = {ALWAYS: [paragraph("the summary")]}
     page = render_views(views, meta, cc_config, log, NO_DECISIONS)
-    for heading in ("Appendix", "Resolved config", "Audit log", "Collected frames", "Timings"):
+    for heading in ("Appendix", "How to read", "Resolved config", "Audit log", "Collected frames",
+                    "Timings"):  # fmt: skip
         assert f">{heading}</h" in page
-    assert page.index(">Appendix</h") > page.index(">Summary</h")
+    assert page.index(">Summary</h") < page.index(">Appendix</h") < page.index(">How to read</h")
     assert "explanation_sample" in page
 
 
@@ -215,12 +269,12 @@ def _assert_numbers_on_the_page(result: StageResult, page: str) -> None:
     assert all(text in page for text in _headline_texts(result))
     for warning in result.meta["warnings"]:
         assert escape(warning["text"]) in page
-    for sentence in result.meta["training_warnings"]:
-        assert escape(sentence) in page
+    for warning in result.meta["training_warnings"]:
+        assert escape(warning["text"]) in page
     cfg = result.config
     pooled = pooled_metrics(result.tables["metrics"]).set_index(["part", "metric"])
     first = pooled.loc[("test", metric_key(cfg, cfg.decision.metric))]
-    table = VIEWS["metrics"]["view"](result.tables, result.meta, cfg)[0]
+    _, table = VIEWS["metrics"]["view"](result.tables, result.meta, cfg)
     assert isinstance(table, Styler)
     assert interval_text(first["value"], first["low"], first["high"]) in table.to_html()
 

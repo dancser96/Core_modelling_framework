@@ -2,6 +2,79 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-11-24 — The review of steps 2 and 3 opens: both guides in reading order, the local config
+- 2026-11-24, iteration 1 built after the EDS's answers (Q690 ten offers kept, Q692 the undo
+  check dropped, Q694 to Q698 as proposed, Q699 all three kinds of importance in one view,
+  Q700 the rename now):
+  - Built: warnings as records with why and what to do in both stages; pruning without the
+    undo check; drop and refit after the calibration (20 largest clusters, paired by fold);
+    "Importance, three ways"; "Effects against EDA" in the core section with a warning; the
+    summary's limits and the appendix's how to read; no second `run` entry for the same
+    evaluation; `stage2` renamed to `analysis` everywhere. Formats: Training and Evaluation
+    stage 3, the card 3, `run.json` 2, the per-run ledger 3, so earlier runs are trained again.
+  - Four review agents, no broken invariant. Findings of the ML audit that changed the build:
+    the rank correlation behind "against EDA" is negative half of the time under no relation
+    (replaced by a rule on the groups' intervals, A168); the sentence calling clusters
+    replaceable was wrong for five of eight irreplaceable features, since the refit shows only
+    large rises (removed, A167). The silent-failure review found the cut warning claiming the
+    samples sit above the cut; only the waterfall's cut row uses it (fixed).
+  - Findings that go to the EDS as questions: pruning's row-drawn noise is no yardstick for a
+    feature constant per client on a panel (94 of 96 simulated cases, Q701); nothing catches a
+    real feature pruning drops, rare flags above all (Q702); also Q703 to Q706. Defaults A165
+    to A171. Record: `review_iteration.md` §1.4 to §1.7; decisions D-140 (e), D-141 (f), (j),
+    (k); T53 reworded for drop and refit.
+  - Checks after the fix rounds. The full suite (1,363 tests) was not one clean run: 946
+    passed, then it stood still because the laptop changed network while Spark's driver was
+    bound to the old address (new trap T55; long local runs now start with
+    `SPARK_LOCAL_IP=127.0.0.1`). The other 417 rerun: 416 passed, 1 failed on a stale
+    assertion in `tests/test_run.py` (notebook 01's config path), fixed and passing.
+  - Notebooks 04 and 05 executed in place on the local config, run `r002`: the same model as
+    `r001` to the hash (XGBoost, 38 features; pruning dropped 15), so the batch changed no fit.
+    Drop and refit took 41 of Training's 384 s. The others cannot replace four clusters; the
+    other 16 refitted clusters all show a small positive rise (0.1% to 0.2% of the loss, about
+    one standard deviation), which looks like a floor of the measure itself: not investigated.
+    None of the six effect features EDA covers runs against its lift. The notebooks hold
+    their outputs, to be cleared before a commit.
+- 2026-11-24, iteration 1 of the review (the questions and the notebooks; the record is
+  `worknotes/m2_3_modelling/review_iteration.md`):
+  - Answered at their defaults: Q687 to Q689 (OD-29 says decided), Q691, Q693. Q690 and Q692
+    explained and still open; on Q692 the recommendation is now to drop the undo check, since
+    "any rise" undid the pruning in four of five real-shaped runs and let it stand in the
+    EDS's `r001`.
+  - Remarks R74 to R89, answered in chat, nothing built yet. Findings: the many-digit value is
+    two views of `feature_checks/report.py` still on `plain_number`;
+    `cc_propensity_score_trap_honest` is the synthetic control and stays by design (the
+    model's first feature, 24% of the contribution); every Evaluation appends a `run` entry
+    and nothing is deduplicated; notebook 04 lists eleven warnings in advance because a
+    warning carries no advice of its own; the "decision's slice" of a `probability` decision
+    is the first configured slice (A120); `direction_agrees` is false for 7 of 38 model
+    features in `r001` and no view warns.
+  - New questions Q694 to Q700, each with a default; the update batch waits for the EDS's go.
+- The EDS starts the joint review of Training and Evaluation and has seen neither step before,
+  so both guides were rewritten to describe the current state once, in the order a run
+  executes: in short, the open questions, the review route, one walkthrough per step (what a
+  part does, what to read, the defaults to veto there), what was run and measured, what is
+  not verified. No history wording and no settled question number is left in them.
+- `plan.md` is no longer used: every default still open to veto is written out in the guides,
+  A82 to A91 and A136 to A150 in guide 2, A92 to A135 and A151 to A164 in guide 3; where a
+  later default replaced part of an earlier one, the item carries both numbers. A52 to A81 are
+  treated as settled (A52 vetoed, A53 to A64 approved with the plan, A65 to A81 not vetoed in
+  review 1 of step 1). Open questions: Q687 to Q693, all in guide 2 §1.
+- Found while checking the old text against the code, not changed: `reporting.md` says
+  `dependence` uses `group_means` (it draws a scatter only; the group means are `effect_chart`);
+  `training.md` → "How it is checked" calls the 10% calibration-level check "not built yet"
+  though the acceptance tests cover it through Evaluation; the regression gap read on rows is
+  up to 0.016 (the audit's table), where the old guide said about 0.01.
+- `conf/local/cc_acquisition.yml` (gitignored) is the base example plus the EDS's two additions
+  (the `established_client` analysis filter, three listed key features) and loads and resolves
+  under 0.5.0. Its data definition's stored EDA and Feature Checks are from 0.3.0 (stage
+  versions 2), so notebooks 02 and 03 rerun before 04. The setup cells of the seven notebooks
+  point at it (`01` keeps `td_acquisition` from `conf/base/`); the guide cells' CLI examples
+  still name the committed example, which `tests/test_run.py` asserts. Open for the EDS: the
+  committed notebooks now name a gitignored file, so another clone fails at the setup cell.
+- Files: `worknotes/m2_3_modelling/review_guide.md`, `review_guide_3.md`, `worknotes/README.md`,
+  `notebooks/*.ipynb` (setup cells).
+
 ### 2026-11-24 — No stored run folder until 1.0
 - The EDS asked whether the golden run folder (item 25) is needed before release, since 0.x has
   no backward-compatibility promise. It isn't: it was regenerated at every format bump. Deleted

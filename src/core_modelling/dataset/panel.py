@@ -1,5 +1,5 @@
 """The panel: the sources joined with one target column per use case, and its preparation for
-one use case (D-129, D-131; the Stage 1 addendum, section B).
+one use case (D-129, D-131).
 
 `load_panel` takes configs sharing one data definition (the same feature sources, keys, model
 input and period). It reads every source of the entity through `read_keyed_source`, left-joins

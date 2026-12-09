@@ -36,7 +36,7 @@ will read real data. Stubs hid every environment bug in the crunch (T15).
   unknown): the client key, the month and the six 0/1 holding flags, nothing else. The mart keeps
   every column. Its months carry the last day (`2025-03-31`), the mart's and the oracle's the first
   (`2025-03-01`), so the two sources exercise the framework's month conversion on reading (D-129).
-  The framework's Stage 1 reads it as the target source (targets from `holdings`,
+  Target Factory reads it as the target source (targets from `holdings`,
   features from `mart`, joined on client and month).
 - **The feature-store extract (`fs_extract`):** a second feature source standing in for a saved
   feature-store dataset: about 85% of the clients, its own key names (`customer_no` a string id,
@@ -860,7 +860,7 @@ framework does ([dataset](dataset.md#sources-and-joins-d-129)):
 - **accepted by design:** the validation period missing from the extract leaves its columns
   null there only (the left join; the EDS, 2026-10-30);
 - **not caught, documented:** half the ids zero-padded only lower the matched share. The
-  look-ahead column passes Stage 1 by design and is Feature Checks' to flag (M2.2).
+  look-ahead column passes the model input's checks by design and is Feature Checks' to flag (M2.2).
 
 ### Trap summary
 Traps sit on **two products** (D-064): credit card acquisition (`cc_flag` 0 → 1) and personal-loan
@@ -1340,7 +1340,7 @@ Nothing is stored until 1.0 (below).
 `tests/test_run_contract.py` (Spark, on the session's `evaluated_card` run) opens the run folder
 Training and Evaluation wrote through `open_run_folder`
 ([model bundle](model_bundle.md#requirements-and-design-constraints), item 7): one run across
-its pieces, the per-run ledger and the `stage2/` copy read back. A copy of the folder damaged
+its pieces, the per-run ledger and the `analysis/` copy read back. A copy of the folder damaged
 in 18 ways (a file deleted, a version changed, a key or a column removed, a JSON truncated, …)
 is refused each time, the error naming the damage.
 

@@ -16,14 +16,18 @@ from conftest import build_entry
 from core_modelling.config.identities import feature_signature, resolved_input_hash
 from core_modelling.config.replay import Entry, replay, validate_raw
 from core_modelling.config.schema import UseCaseConfig
+from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.training_views import (
+    PRUNING_CAVEAT,
     calibration_view,
     search_progress_chart,
     search_summary,
     selection_view,
     signoff_view,
+    wrong_sign_warnings,
 )
 from core_modelling.run_artifacts import SIDECAR_FILE, read_run_ledger
+from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.training.ledger_run import build_run_ledger, ledger_warnings, save_run_ledger
 from core_modelling.training.signoff import signoff_table
 
@@ -35,7 +39,7 @@ MONOTONE = {"bal": "increasing", "tenure": "increasing", "grade": "decreasing",
             "noise": "decreasing", "held_f": "increasing", "excl_f": "increasing"}  # fmt: skip
 KEPT = ["tenure"]
 META = {"run_id": "r007", "data_definition_hash": "d" * 64,
-        "stage2": {"eda": "e1", "feature_checks": "f1"}}  # fmt: skip
+        "analysis": {"eda": "e1", "feature_checks": "f1"}}  # fmt: skip
 ENTRIES = [
     build_entry(1, "flag", finding="time_alignment.client_constant", features=["tenure", "held_f"]),
     build_entry(2, "keep", features=["tenure"], findings=["time_alignment.client_constant"],
@@ -46,8 +50,7 @@ ENTRIES = [
 
 def _selection() -> pd.DataFrame:
     """The cluster rule keeps `bal` over `bal_6m` and the kept `tenure` beside it, the floor
-    drops `noise` and `prod` passes it on its nulls, pruning protects `tenure` and was undone
-    for `prod`."""
+    drops `noise` and `prod` passes it on its nulls, pruning protects `tenure`."""
     rows = [
         ("bal", "cluster", 0.70, 0.70, "passed", None, None),
         ("bal_6m", "cluster", 0.68, 0.70, "dropped", "bal", None),
@@ -59,7 +62,7 @@ def _selection() -> pd.DataFrame:
         ("noise", "floor", 0.501, 0.52, "dropped", None, None),
         ("bal", "prune", 0.6, 0.01, "passed", None, None),
         ("tenure", "prune", 0.005, 0.01, "protected", None, None),
-        ("prod", "prune", 0.004, 0.01, "undone", None, None),
+        ("prod", "prune", 0.02, 0.01, "passed", None, None),
         ("grade", "prune", 0.05, 0.01, "passed", None, None),
     ]
     columns = ["feature", "rule", "value", "threshold", "outcome", "represented_by", "cleared_by"]
@@ -118,8 +121,8 @@ def _statistics() -> pd.DataFrame:
     })  # fmt: skip
 
 
-def _stage2() -> pd.DataFrame:
-    """Every candidate's Stage 2 row: EDA reads `bal` falling, against its declared increase;
+def _analysis() -> pd.DataFrame:
+    """Every candidate's feature ledger row: EDA reads `bal` falling, against its declared increase;
     `grade`'s `+` is a categorical's (signal, no order); `noise` has no direction."""
     kinds = ["numeric"] * 3 + ["categorical"] * 2 + ["numeric"] * 4
     return pd.DataFrame({
@@ -136,7 +139,7 @@ def _run_ledger(splits: dict | None = LGBM_SPLITS) -> pd.DataFrame:
     description, contributions, values = _model_inputs(splits)
     encoder, shares = _encoder()
     return build_run_ledger(_selection(), _statistics(), description, contributions, values,
-                            encoder, shares, MONOTONE, _stage2(), KEPT)  # fmt: skip
+                            encoder, shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
 
 
 def _resolved(variant: Callable[..., UseCaseConfig]) -> UseCaseConfig:
@@ -152,7 +155,7 @@ def _signoff(
 ) -> pd.DataFrame:
     """The sign-off table of the constructed run (or of `ledger`)."""
     ledger = _run_ledger() if ledger is None else ledger
-    return signoff_table(ledger, _stage2(), ENTRIES, _resolved(variant))
+    return signoff_table(ledger, _analysis(), ENTRIES, _resolved(variant))
 
 
 def test_the_run_ledger_has_the_doc_columns_and_round_trips(
@@ -178,7 +181,7 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
     with pytest.raises(FileExistsError, match="written once"):
         save_run_ledger(ledger, str(tmp_path), META)
     sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
-    assert sidecar["ledger_run_schema_version"] == 2 and sidecar["stage2"] == META["stage2"]
+    assert sidecar["ledger_run_schema_version"] == 3 and sidecar["analysis"] == META["analysis"]
     (tmp_path / SIDECAR_FILE).write_text(json.dumps({**sidecar, "ledger_run_schema_version": 1}))
     with pytest.raises(ValueError, match="ledger_run_schema_version 1.*train a new run"):
         read_run_ledger(str(tmp_path))
@@ -186,8 +189,8 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
 
 def test_the_rule_and_model_columns_follow_selection_and_the_model() -> None:
     """`noise` is dropped by the floor: no prune row, no model numbers; `bal` represents the
-    cluster member `bal_6m`; a protected and an undone outcome stay selected; the model columns
-    follow the final model."""
+    cluster member `bal_6m`; a protected outcome stays selected; the model columns follow the
+    final model."""
     ledger = _run_ledger().set_index("feature")
     noise = ledger.loc["noise"]
     assert noise["dropped_by"] == "floor" and not noise["selected"]
@@ -203,7 +206,7 @@ def test_the_rule_and_model_columns_follow_selection_and_the_model() -> None:
     tenure, prod = ledger.loc["tenure"], ledger.loc["prod"]
     assert tenure["cluster_outcome"] == "protected" and tenure["selected"] and tenure["protected"]
     assert tenure["represents"] == []
-    assert prod["prune_outcome"] == "undone" and prod["selected"] and prod["dropped_by"] is None
+    assert prod["prune_outcome"] == "passed" and prod["selected"] and prod["dropped_by"] is None
     assert ledger.loc["grade", "in_model"] == False  # noqa: E712 (a nullable boolean)
     assert ledger.loc["bal", "contribution_rank"] == 1 and ledger.loc["bal", "gain_share"] == 0.6
     assert ledger.loc["bal", "direction_model"] == "+"
@@ -212,14 +215,13 @@ def test_the_rule_and_model_columns_follow_selection_and_the_model() -> None:
     assert ledger.loc["grade", "levels_kept"] == 3
 
 
-def test_the_ledger_warns_on_a_wrong_constraint_and_a_final_feature_without_a_split() -> None:
-    """`bal`'s constraint goes against EDA's direction, and the final feature `grade` got no
-    split: each is one warning naming the features; a dropped feature is in neither."""
-    constraint, unused = ledger_warnings(_run_ledger())
-    assert constraint.startswith("the constraints on ['bal'] go against EDA's direction")
-    assert unused.startswith("the final features ['grade'] got no split in the final model")
-    everywhere = {feature: 1 for feature in FINAL}
-    assert ledger_warnings(_run_ledger(everywhere)) == [constraint]
+def test_the_ledger_warns_on_a_final_feature_without_a_split() -> None:
+    """The final feature `grade` got no split: one warning record naming it, with its advice;
+    none when every final feature is split on."""
+    (unused,) = ledger_warnings(_run_ledger())
+    assert set(unused) == set(WARNING_KEYS) and unused["code"] == "feature_without_split"
+    assert unused["values"] == {"features": ["grade"]} and "grade" in unused["text"]
+    assert ledger_warnings(_run_ledger({feature: 1 for feature in FINAL})) == []
 
 
 def test_a_family_without_split_counts_reads_in_model_from_the_gain() -> None:
@@ -243,9 +245,14 @@ def test_a_constraint_against_edas_direction_warns(variant: Callable[..., UseCas
     assert pd.isna(ledger.loc["noise", "monotone_agrees"])
     table = _signoff(variant).set_index("feature")
     assert pd.isna(table.loc["grade", "wrong_sign"]) and table.loc["grade", "direction_eda"] is None
-    warnings = signoff_view(table.reset_index(), None)["warnings"]
-    assert "bal: declared increasing, but EDA&#x27;s direction is -" in warnings
-    assert "tenure" not in warnings and "grade" not in warnings
+    (warning,) = wrong_sign_warnings(table.reset_index())
+    assert warning["code"] == "constraint_against_eda"
+    assert warning["values"] == {
+        "against": {"bal": "declared increasing, but EDA's direction is -"}
+    }
+    shown = signoff_view(table.reset_index(), None)["warnings"]
+    assert "bal: declared increasing, but EDA&#x27;s direction is -" in shown
+    assert "tenure" not in shown and "grade" not in shown
 
 
 def test_the_signoff_table_has_one_row_per_feature(variant: Callable[..., UseCaseConfig]) -> None:
@@ -319,7 +326,11 @@ def test_every_view_builds_for_both_tasks(task: str, variant: Callable[..., UseC
     assert set(selection) == {"summary", "counts", "dropped"}
     assert "4 of the 6 features" in selection["summary"]
     assert "1 of the 5 features the floor measured passed it on their nulls" in selection["summary"]
-    assert "Pruning was undone" in selection["dropped"][-1]
+    assert len(selection["dropped"]) == 1  # the floor dropped one, pruning none: no caveat
+    pruned = _selection()
+    pruned.loc[(pruned["feature"] == "prod") & (pruned["rule"] == "prune"), "outcome"] = "dropped"
+    blocks = selection_view(ledger, pruned)["dropped"]
+    assert len(blocks) == 2 and blocks[-1] == paragraph(PRUNING_CAVEAT)
     calibration = calibration_view(_calibration(task), task)
     assert set(calibration) == {"methods", "summary"}
     assert ("offset" in calibration["summary"]) == (task == "binary")
@@ -348,12 +359,12 @@ def test_inputs_that_break_a_shape_fail_loud() -> None:
                        "value": 0.6, "threshold": 0.5, "outcome": "passed"}])])  # fmt: skip
     with pytest.raises(ValueError, match=r"unknown features.*ghost"):
         build_run_ledger(ghost, _statistics(), description, contributions, values, encoder,
-                         shares, MONOTONE, _stage2(), KEPT)  # fmt: skip
+                         shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
     short = contributions.drop(columns="prod")
     with pytest.raises(ValueError, match="every final feature needs its contributions"):
         build_run_ledger(_selection(), _statistics(), description, short, values[short.columns],
-                         encoder, shares, MONOTONE, _stage2(), KEPT)  # fmt: skip
+                         encoder, shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
     no_gain = {**description, "gain": dict.fromkeys(FINAL, 0.0)}
     with pytest.raises(ValueError, match="made no split"):
         build_run_ledger(_selection(), _statistics(), no_gain, contributions, values, encoder,
-                         shares, MONOTONE, _stage2(), KEPT)  # fmt: skip
+                         shares, MONOTONE, _analysis(), KEPT)  # fmt: skip

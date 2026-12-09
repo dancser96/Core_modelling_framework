@@ -1,5 +1,5 @@
 """The model input: the sources joined with one target column per use case, saved once and
-prepared on read by every use case's own config (D-131; the Stage 1 addendum, section B).
+prepared on read by every use case's own config (D-131).
 
 `save_model_input` writes the panel of `panel.load_panel` (the keys, every feature column, one
 `target_<use_case>` column per config) to the path the environment file maps for

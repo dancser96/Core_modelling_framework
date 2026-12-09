@@ -3,7 +3,7 @@ ground truth", feature_checks.md "Trap acceptance test").
 
 Target Factory, EDA and Feature Checks run once on the `dev` preset (20,000 clients, generated
 from its seed in the test run) for the two example configs, card and term-deposit acquisition
-(`dev_stage2` in `conftest.py`, shared with the modelling acceptance tests).
+(`dev_analysis` in `conftest.py`, shared with the modelling acceptance tests).
 The acceptance list is `truth.json`'s trap list: each row, keyed by trap kind and target, is
 mapped to the findings that must catch it (`TRAP_FINDINGS`, `KIND_CHECKS`), to the findings it
 must not raise as a control close to their thresholds (`CONTROL_FINDINGS`; a row may be both), a
@@ -144,12 +144,12 @@ class TrapRun:
 
 
 @pytest.fixture(scope="module")
-def trap_runs(dev_stage2: dict[str, str]) -> dict[str, TrapRun]:
+def trap_runs(dev_analysis: dict[str, str]) -> dict[str, TrapRun]:
     """Both configs' EDA and Feature Checks artifacts from the session's one run of Target
-    Factory, EDA and Feature Checks on them (`dev_stage2`); by the truth's target."""
+    Factory, EDA and Feature Checks on them (`dev_analysis`); by the truth's target."""
     out = {}
     for target, config in CONFIGS.items():
-        folder = Path(dev_stage2[config.stem])
+        folder = Path(dev_analysis[config.stem])
         eda, tables = read_stage(str(folder.parent / "eda"), "eda")
         _, check_tables = read_stage(str(folder), "feature_checks")
         ledger = read_ledger(str(folder.parent))

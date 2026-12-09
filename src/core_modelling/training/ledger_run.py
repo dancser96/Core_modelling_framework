@@ -6,11 +6,11 @@ drops, D-125), what the final model does with
 the feature (splits, gain, out-of-fold contributions and their direction), the encoder's shares
 on the train frame and the declared monotone constraint against EDA's direction. Everything in it
 is train-only evidence (D-031). `save_run_ledger` writes it into the run folder with its sidecar,
-the way `ledger.save_ledger` writes the Stage 2 file, and `run_artifacts.read_run_ledger`
-refuses another schema version. `ledger_warnings` gives the run's warnings the ledger shows: a
-constraint against EDA's direction, a final feature the final model never split on.
-`eda_direction` and `monotone_agrees` are the direction rules the sign-off table (`signoff.py`)
-restates.
+the way `ledger.save_ledger` writes the feature ledger file, and `run_artifacts.read_run_ledger`
+refuses another schema version. `ledger_warnings` gives the run's warning the ledger shows: a
+final feature the final model never split on. `eda_direction` and `monotone_agrees` are the
+direction rules the sign-off table (`signoff.py`) restates; its wrong-sign warning is the
+sign-off view's (`reporting.training_views.wrong_sign_warnings`).
 """
 
 import secrets
@@ -28,6 +28,7 @@ from core_modelling.run_artifacts import (
     RULES,
     SIDECAR_FILE,
 )
+from core_modelling.stage_warnings import build_warning
 
 RULE_PARTS = ("value", "threshold", "outcome")
 LEDGER_RUN_COLUMNS = [
@@ -198,12 +199,12 @@ def eda_direction(kind: str, direction: object) -> str | None:
     return direction
 
 
-def _stage2_rows(stage2: pd.DataFrame, features: list[str]) -> pd.DataFrame:
-    """The Stage 2 rows of `features`, indexed by `feature`; a feature without one fails."""
-    missing = sorted(set(features) - set(stage2["feature"]))
+def _analysis_rows(analysis: pd.DataFrame, features: list[str]) -> pd.DataFrame:
+    """The feature ledger rows of `features`, indexed by `feature`; a feature without one fails."""
+    missing = sorted(set(features) - set(analysis["feature"]))
     if missing:
-        raise ValueError(f"the Stage 2 ledger has no row for {missing}")
-    return stage2.set_index("feature").loc[features]
+        raise ValueError(f"the feature ledger has no row for {missing}")
+    return analysis.set_index("feature").loc[features]
 
 
 def build_run_ledger(
@@ -215,7 +216,7 @@ def build_run_ledger(
     encoder: dict,
     encoder_shares: pd.DataFrame,
     monotone: dict[str, str],
-    stage2: pd.DataFrame,
+    analysis: pd.DataFrame,
     kept: list[str],
 ) -> pd.DataFrame:
     """The per-run ledger: one row per feature of `encoder_shares` (the features that entered
@@ -238,7 +239,7 @@ def build_run_ledger(
     out["protected"] = [name in kept for name in features]
     out = out.astype({"in_model": "boolean", "splits": "Int64", "contribution_rank": "Int64"})
     out["direction_model"] = text_or_none(out["direction_model"])
-    rows = _stage2_rows(stage2, features)
+    rows = _analysis_rows(analysis, features)
     directions = list(map(eda_direction, rows["kind"], rows["direction"]))
     agrees = map(_agrees, out["direction_model"], directions)
     out["direction_agrees"] = pd.array(list(agrees), dtype="boolean")
@@ -259,36 +260,32 @@ def build_run_ledger(
     return out.reset_index()[LEDGER_RUN_COLUMNS]
 
 
-def ledger_warnings(run_ledger: pd.DataFrame) -> list[str]:
-    """The run's warnings the per-run ledger shows: constraints against EDA's direction or its
-    `non_monotone` mark (they hold: a person may know more than the window shows), and final
-    features the final model never split on (in the bundle's list, they change no score)."""
-    notes = []
-    wrong = run_ledger.loc[run_ledger["monotone_agrees"].eq(False).fillna(False), "feature"]
-    if len(wrong):
-        notes.append(
-            f"the constraints on {wrong.tolist()} go against EDA's direction or its "
-            "non_monotone mark; they hold: a person may know more than the window shows"
-        )
+def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]:
+    """The run's warning the per-run ledger shows (`feature_without_split`): final features
+    the final model never split on, which stay in the bundle's list and change no score."""
     unused = run_ledger.loc[
         run_ledger["selected"] & run_ledger["in_model"].eq(False).fillna(False), "feature"
-    ]
-    if len(unused):
-        notes.append(
-            f"the final features {unused.tolist()} got no split in the final model: they stay "
-            "in the bundle's feature list and change no score"
-        )
-    return notes
+    ].tolist()
+    if not unused:
+        return []
+    return [build_warning(
+        "feature_without_split",
+        f"the final features {', '.join(unused)} got no split in the final model",
+        "they stay in the bundle's feature list, so scoring needs them, and change no score",
+        "record an `exclude` in the audit log for each before the sign-off, unless a person "
+        "wants them in the list",
+        features=unused,
+    )]  # fmt: skip
 
 
 def _sidecar(meta: dict) -> dict:
     """`_ledger_run.json`'s content: the version stamp, the `run_id`, the data-definition hash and
-    `stage2`, the Stage 2 run tokens the run paired with."""
-    keys = {"run_id", "data_definition_hash", "stage2"}
+    `analysis`, the EDA and Feature Checks run tokens the run paired with."""
+    keys = {"run_id", "data_definition_hash", "analysis"}
     missing, other = sorted(keys - set(meta)), sorted(set(meta) - keys)
     if missing or other:
         raise ValueError(
-            f"save_run_ledger's meta holds run_id, data_definition_hash and stage2; it lacks "
+            f"save_run_ledger's meta holds run_id, data_definition_hash and analysis; it lacks "
             f"{missing} and may not set {other}"
         )
     return {

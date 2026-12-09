@@ -39,22 +39,32 @@ from core_modelling.ledger import LEDGER_SCHEMA_VERSION, read_ledger
 from core_modelling.model.bundle import load_bundle
 from core_modelling.run import run
 from core_modelling.run_artifacts import (
-    STAGE2_COLUMNS,
-    STAGE2_COPY_SCHEMA_VERSION,
-    STAGE2_FILE,
-    STAGE2_TABLES,
+    ANALYSIS_COLUMNS,
+    ANALYSIS_COPY_SCHEMA_VERSION,
+    ANALYSIS_FILE,
+    ANALYSIS_TABLES,
+    DROP_REFIT_COLUMNS,
     open_run_folder,
+    read_analysis_copy,
     read_run_ledger,
-    read_stage2_copy,
 )
 from core_modelling.runs import list_runs, show_run
+from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.statistics.losses import mean_fold_loss
 from core_modelling.training import run_training
-from core_modelling.training.gate import Stage2, save_stage2
+from core_modelling.training.gate import Analysis, save_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = {"trials", "selection", "oof", "explanation_sample", "calibration", "signoff"}
-META_KEYS = {"run_id", "stage2", "summary", "best", "search", "search_space", "metrics",
+TABLES = {
+    "trials",
+    "selection",
+    "oof",
+    "explanation_sample",
+    "calibration",
+    "signoff",
+    "drop_refit",
+}
+META_KEYS = {"run_id", "analysis", "summary", "best", "search", "search_space", "metrics",
              "final_features", "sampling", "folds", "reproducible_to", "warnings",
              "timings", "judged_model", "threads", "library_versions"}  # fmt: skip
 LIBRARIES = {"flaml", "lightgbm", "xgboost", "catboost", "numpy", "scikit-learn"}
@@ -86,7 +96,7 @@ def env(
 def test_the_run_folder_holds_every_artifact(
     trained: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """The run folder holds `run.json`, the bundle, the per-run ledger, the `stage2/` copies of
+    """The run folder holds `run.json`, the bundle, the per-run ledger, the `analysis/` copies of
     the final features and `training/` with its json, tables and FLAML's log, and each reads
     back; the listing shows the run as trained."""
     cfg, run_id = trained.config, trained.meta["run_id"]
@@ -97,9 +107,11 @@ def test_the_run_folder_holds_every_artifact(
     saved = read_run_ledger(str(folder))
     assert list(saved.columns) == list(trained.ledger.columns)
     assert saved["feature"].tolist() == trained.ledger["feature"].tolist()
-    for name in STAGE2_TABLES:
-        assert set(pd.read_parquet(folder / "stage2" / f"{name}.parquet")["feature"]) <= set(final)
-    candidates = pd.read_parquet(folder / "stage2" / "ledger.parquet")["feature"]
+    for name in ANALYSIS_TABLES:
+        assert set(pd.read_parquet(folder / "analysis" / f"{name}.parquet")["feature"]) <= set(
+            final
+        )
+    candidates = pd.read_parquet(folder / "analysis" / "ledger.parquet")["feature"]
     assert set(trained.ledger["feature"]) < set(candidates)
     meta, tables = read_stage(str(folder / "training"), "training")
     assert META_KEYS <= set(meta) and set(tables) == TABLES and set(trained.views) == VIEWS
@@ -111,26 +123,29 @@ def test_the_run_folder_holds_every_artifact(
     assert meta["judged_model"]["agrees"] and meta["judged_model"]["dealings"] == 1
     assert meta["threads"] >= 1 and set(meta["library_versions"]) == LIBRARIES
     assert tables["oof"]["score_in_sample"].notna().all()
+    assert all(set(warning) == set(WARNING_KEYS) for warning in meta["warnings"])
+    assert list(tables["drop_refit"].columns) == DROP_REFIT_COLUMNS
+    assert "drop_refit" in meta["timings"]["seconds"]
     listed = list_runs(cfg, ENTITY, trained_env).set_index("run").loc[run_id]
     assert listed["trained"] and listed["family"] == "lgbm" and not listed["signed_off"]
     assert meta["summary"]["model_hash"] in show_run(cfg, ENTITY, trained_env, run_id)
 
 
-def test_the_run_keeps_its_stage2_versions_and_the_report_blocks(
+def test_the_run_keeps_its_analysis_versions_and_the_report_blocks(
     trained: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """`stage2/_stage2.json` records the versions of the copies and the two runs' tokens, and
-    `read_stage2_copy` reads every copy back; the metrics carry their optimism note; the views
+    """`analysis/_analysis.json` records the versions of the copies and the two runs' tokens, and
+    `read_analysis_copy` reads every copy back; the metrics carry their optimism note; the views
     hold the search's best and the calibration's train-side metrics."""
     folder = Path(models_dir(trained_env, trained.config, trained.meta["run_id"]))
-    versions = json.loads((folder / "stage2" / STAGE2_FILE).read_text())
+    versions = json.loads((folder / "analysis" / ANALYSIS_FILE).read_text())
     assert versions == {
-        "stage2_copy_schema_version": STAGE2_COPY_SCHEMA_VERSION,
+        "analysis_copy_schema_version": ANALYSIS_COPY_SCHEMA_VERSION,
         "eda_schema_version": STAGE_SCHEMA_VERSIONS["eda"],
         "ledger_schema_version": LEDGER_SCHEMA_VERSION,
-        "runs": trained.meta["stage2"],
+        "runs": trained.meta["analysis"],
     }
-    assert set(read_stage2_copy(str(folder))) == {"ledger", *STAGE2_TABLES}
+    assert set(read_analysis_copy(str(folder))) == {"ledger", *ANALYSIS_TABLES}
     note = trained.meta["metrics"]["note"]
     assert isinstance(note, str) and note
     assert "best" in trained.views["search"]
@@ -156,48 +171,48 @@ def test_a_trained_folder_meets_the_run_contract_and_a_missing_key_is_named(
 
 
 def _frozen(features: list[str], name: str) -> pd.DataFrame:
-    """A table with `STAGE2_COLUMNS[name]` and one row per feature, plus a column the copy drops."""
-    columns = {column: [0] * len(features) for column in STAGE2_COLUMNS[name]}
+    """A table with `ANALYSIS_COLUMNS[name]`, one row per feature, plus a column the copy drops."""
+    columns = {column: [0] * len(features) for column in ANALYSIS_COLUMNS[name]}
     return pd.DataFrame({**columns, "feature": features, "dropped": 1})
 
 
-def test_the_stage2_copy_reads_back_and_refuses_a_version_it_cannot_read(
+def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
     tmp_path: Path,
 ) -> None:
-    """No Spark: a copy `save_stage2` wrote reads back table by table with its frozen columns
+    """No Spark: a copy `save_analysis` wrote reads back table by table with its frozen columns
     (the final features' rows, every candidate's ledger row); a copy of another
-    `stage2_copy_schema_version` or of none, a missing column and a missing `_stage2.json` are
-    refused, and so is a Stage 2 table lacking a frozen column before anything is written."""
-    tables = {name: _frozen(["age", "income"], name) for name in STAGE2_TABLES}
+    `analysis_copy_schema_version` or of none, a missing column and a missing `_analysis.json` are
+    refused, and so is an EDA table lacking a frozen column before anything is written."""
+    tables = {name: _frozen(["age", "income"], name) for name in ANALYSIS_TABLES}
     ledger = _frozen(["age", "income", "segment"], "ledger")
-    stage2 = Stage2({"schema_version": STAGE_SCHEMA_VERSIONS["eda"]}, tables, {}, ledger,
+    analysis = Analysis({"schema_version": STAGE_SCHEMA_VERSIONS["eda"]}, tables, {}, ledger,
                     {"eda": "aa", "feature_checks": "bb"})  # fmt: skip
     run_folder = tmp_path / "r001"
     run_folder.mkdir()
-    save_stage2(str(run_folder / "stage2"), stage2, final=["income"])
-    copy = read_stage2_copy(str(run_folder))
-    pd.testing.assert_frame_equal(copy["ledger"], ledger[list(STAGE2_COLUMNS["ledger"])])
-    assert all(copy[name]["feature"].tolist() == ["income"] for name in STAGE2_TABLES)
-    versions_file = run_folder / "stage2" / STAGE2_FILE
+    save_analysis(str(run_folder / "analysis"), analysis, final=["income"])
+    copy = read_analysis_copy(str(run_folder))
+    pd.testing.assert_frame_equal(copy["ledger"], ledger[list(ANALYSIS_COLUMNS["ledger"])])
+    assert all(copy[name]["feature"].tolist() == ["income"] for name in ANALYSIS_TABLES)
+    versions_file = run_folder / "analysis" / ANALYSIS_FILE
     versions = json.loads(versions_file.read_text())
-    versions_file.write_text(json.dumps({**versions, "stage2_copy_schema_version": 0}))
-    with pytest.raises(ValueError, match="stage2_copy_schema_version 0, this framework reads"):
-        read_stage2_copy(str(run_folder))
-    versions.pop("stage2_copy_schema_version")
+    versions_file.write_text(json.dumps({**versions, "analysis_copy_schema_version": 0}))
+    with pytest.raises(ValueError, match="analysis_copy_schema_version 0, this framework reads"):
+        read_analysis_copy(str(run_folder))
+    versions.pop("analysis_copy_schema_version")
     versions_file.write_text(json.dumps(versions))
-    with pytest.raises(ValueError, match="stage2_copy_schema_version None.*train the run again"):
-        read_stage2_copy(str(run_folder))
-    versions_file.write_text(json.dumps({**versions, "stage2_copy_schema_version": 1}))
-    cells = run_folder / "stage2" / "cells.parquet"
+    with pytest.raises(ValueError, match="analysis_copy_schema_version None.*train the run again"):
+        read_analysis_copy(str(run_folder))
+    versions_file.write_text(json.dumps({**versions, "analysis_copy_schema_version": 1}))
+    cells = run_folder / "analysis" / "cells.parquet"
     pd.read_parquet(cells).drop(columns="sum_y2").to_parquet(cells)
     with pytest.raises(ValueError, match=r"lacks the columns \['sum_y2'\]"):
-        read_stage2_copy(str(run_folder))
+        read_analysis_copy(str(run_folder))
     versions_file.unlink()
-    with pytest.raises(FileNotFoundError, match=rf"holds no {STAGE2_FILE}"):
-        read_stage2_copy(str(run_folder))
-    stage2.eda_tables["edges"] = tables["edges"].drop(columns="edge")
-    with pytest.raises(ValueError, match=r"Stage 2's edges table lacks the columns \['edge'\]"):
-        save_stage2(str(tmp_path / "r002" / "stage2"), stage2, final=["income"])
+    with pytest.raises(FileNotFoundError, match=rf"holds no {ANALYSIS_FILE}"):
+        read_analysis_copy(str(run_folder))
+    analysis.eda_tables["edges"] = tables["edges"].drop(columns="edge")
+    with pytest.raises(ValueError, match=r"the edges table lacks the columns \['edge'\]"):
+        save_analysis(str(tmp_path / "r002" / "analysis"), analysis, final=["income"])
 
 
 def test_the_kept_model_is_the_one_the_search_judged(trained: StageResult) -> None:
@@ -221,13 +236,13 @@ def test_training_sees_the_feature_set_in_force_and_no_held_feature(
     cfg = trained_card.config
     opening = next(entry for entry in trained_card.log if entry.get("step") == "feature_set")
     definition = cfg.housekeeping["data_definition_hash"]
-    stage2 = read_ledger(
-        feature_dir(trained_env, cfg, ENTITY), definition, trained_card.meta["stage2"]
+    analysis = read_ledger(
+        feature_dir(trained_env, cfg, ENTITY), definition, trained_card.meta["analysis"]
     )
     held = set(opening["held"])
     entered = set(trained_card.ledger["feature"])
     assert opening["step"] == "feature_set" and held and len(entered) == opening["features"]
-    assert not held & entered and entered < set(stage2["feature"])
+    assert not held & entered and entered < set(analysis["feature"])
     assert set(trained_card.meta["final_features"]) <= entered
 
 
@@ -359,7 +374,7 @@ def test_run_adds_the_missing_stages_at_autonomous_and_training_alone_refuses(
     out = run(_config_file(tmp_path, "autonomous"), env_path=env_file, stages=["training"])
     paths = out[ENTITY]["training"]["cc_acquisition"]
     meta = json.loads(Path(paths["training.json"]).read_text())
-    assert meta["run_id"] == "r001" and sorted(meta["stage2"]) == ["eda", "feature_checks"]
+    assert meta["run_id"] == "r001" and sorted(meta["analysis"]) == ["eda", "feature_checks"]
     assert 0 < len(meta["final_features"]) <= len(A_FEW_CANDIDATES)
 
 
@@ -393,7 +408,7 @@ def test_xgboost_and_catboost_complete_the_stage_on_the_unit_preset(
 @pytest.fixture(scope="module")
 def family_env_file(dev_output: tuple[str, dict], tmp_path_factory: pytest.TempPathFactory) -> str:
     """An environment file on the dev preset with a data root of its own. The family runs read
-    the sources directly; under `dev_env_file` they would meet `dev_stage2`'s EDA, which read the
+    the sources directly; under `dev_env_file` they would meet `dev_analysis`'s EDA, which read the
     model input, and Training refuses artifacts read from other data."""
     return str(write_environment_file(dev_output[0], tmp_path_factory.mktemp("family_env")))
 

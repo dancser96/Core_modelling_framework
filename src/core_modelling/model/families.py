@@ -6,7 +6,7 @@ scoring in Spark treat a model one way, with the same constants for every fit. A
 the encoder as plain data (`encoder.py` writes it) and saves the library's native file, never a
 pickle (D-051).
 
-What every family pins, from the Stage 3 measurements on the pinned versions: the frame in the
+What every family pins, from the measurements on the pinned versions: the frame in the
 booster's own column order with numerics as float64 (LightGBM scores a wrong order silently),
 every tree at scoring, declared categoricals as integer codes, monotone constraints in the
 library's own form (each library fails silently on another's), and a saved file whose bytes

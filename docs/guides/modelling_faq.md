@@ -9,7 +9,7 @@ Expert DS's joint review of steps 2 and 3 is still open, so an answer may change
 **Related:** [training](../components/training.md) · [evaluation](../components/evaluation.md) ·
 [model bundle](../components/model_bundle.md) (the run folder, the bundle, the calibration's
 formulas, the hashes) · [reporting](../components/reporting.md) (the views, the model card) · [monitoring](../components/monitoring.md) (the drift reference) ·
-[config](../components/config.md#the-modelling-fields-stage-3) · [feature
+[config](../components/config.md#the-modelling-fields) · [feature
 ledger](../components/feature_ledger.md) · [EDA and Feature Checks
 FAQ](eda_fc_faq.md) · `notebooks/00_modelling_helper.ipynb` (each artifact's grain and columns,
 beside the function that wrote it)
@@ -42,7 +42,7 @@ that moves inside its rank error with the partition layout
 ([evaluation](../components/evaluation.md) → Finding the run, Score cells).
 
 **EDA was rerun with another setting. Can an older run still be evaluated?**
-Yes. Training copies into the run's `stage2/` every candidate's Stage 2 ledger rows and EDA's
+Yes. Training copies into the run's `analysis/` every candidate's feature ledger rows and EDA's
 cells, edges, bins and levels of the final features. Evaluation, the model card, the sign-off view
 and the drift reference read only the run folder and the data (D-139 (b): a run is complete in
 itself), and `register` (M2.4) needs that anyway ([training](../components/training.md) → What
@@ -64,8 +64,9 @@ on a client it was fitted on (§4.11). For a binary task the dataset deals the c
 clients to the K folds in turn, so each holds its share: 20 of 100, where a plain hash gives
 anything from about 12 to 28. A fold without a positive can then only happen with fewer converting
 clients than folds, and Training fails loud on it (D-106: client folds, dealt by the dataset and
-given to FLAML as a splitter). One fold assignment serves the search, pruning, the fold models and
-the calibration ([training](../components/training.md) → The frame and the folds).
+given to FLAML as a splitter). One fold assignment serves the search, pruning, the fold models,
+drop and refit and the calibration ([training](../components/training.md) → The frame and the
+folds).
 
 **There are few events. Should I use fewer folds?**
 No. Fewer folds train every trial on less data, which biases the estimate down, and buy no
@@ -76,8 +77,8 @@ their intervals; automated tuning adds instability at few events [Riley23]. Copy
 the rare class buys no AUC and damages the probabilities [Goorbergh22][Carriero25].
 
 **Why does FLAML only search, and why is its transformer off?**
-The framework's own `fit` trains every model it keeps (pruning, the fold models, the final model)
-from the best configuration, so the bundle holds one native booster and a production retrain needs
+The framework's own `fit` trains every model at the best configuration (the fold models, drop and
+refit, the final model), so the bundle holds one native booster and a production retrain needs
 no FLAML (D-140 (a): FLAML only searches; one rule gives every fit its parameters). Given a
 DataFrame, FLAML fills numeric nulls with the median before the folds are cut, so the search would
 judge data the saved booster never scores (0.40 apart in probability on a 6,000-row check).
@@ -138,20 +139,17 @@ Accuracy hardly suffers (0.004 to 0.008 AUC to 390 noise columns [Grinsztajn22])
 grows in a straight line with the features, and noise fills the importance chart and the sign-off
 list. Pruning asks whether the model still needs a feature once the others are there: five seeded
 noise columns join the frame, LightGBM's fold models rank every feature's out-of-fold contribution
-share, and the features doing no better than the best noise column are the candidates to drop. The
-pruning model has its own size, set by the frame: 4 leaves, ⌈10 · P / 3⌉ trees for P columns and
-three columns a tree, so each column is offered to about ten trees. A model of the search's start
-size cannot split every column of a wide frame; with no split on any noise column the threshold is
-0 and every unsplit real feature would look like noise, so a best noise share of 0 prunes nothing
-and the run warns. With candidates, two more fits, with and without them, each offer every column
-to every tree on at most 300 trees and are compared on the out-of-fold loss; any rise undoes the
-drops. (At three columns a tree the two frames would draw different columns, and that chance alone
-would move the loss.) The comparison judges the candidates as a set: one needed feature keeps them
-all, many weak ones go together, and a feature that works only jointly with another is not
-reliably caught, so a `keep` is the answer there ([training](../components/training.md) →
-Selection, with the measurements). The AutoML tools do this in place of a univariate floor [AG-FS][mljar][probatus]. Every drop
-is a row of the per-run ledger, never an audit-log entry, since the next run recomputes its own
-(D-125: the audit log holds what shapes a run's input).
+share, and a feature whose share is not above the best noise column's is dropped. The AutoML tools
+do this in place of a univariate floor [AG-FS][mljar][probatus]. A person's `keep` is what protects
+a feature, also one that works only jointly with another. The pruning model has its own size, set
+by the frame: 4 leaves, ⌈10 · P / 3⌉ trees for P columns and three columns a tree, so each column
+is offered to about ten trees. A model of the search's start size cannot split every column of a
+wide frame; with no split on any noise column the threshold is 0 and every unsplit real feature
+would look like noise, so a best noise share of 0 prunes nothing and the run warns. What the other
+features cannot replace is measured after the search, by drop and refit, and nothing is chosen on
+it ([training](../components/training.md) → Selection, with the measurements, and Drop and
+refit). Every drop is a row of the per-run ledger, never an audit-log entry, since the next run
+recomputes its own (D-125: the audit log holds what shapes a run's input).
 
 **Why are class weights refused?**
 `scale_pos_weight`, `is_unbalance`, `class_weight`, `class_weights` and `auto_class_weights` count a
@@ -641,7 +639,7 @@ framework chose are in [training](../components/training.md) → The search, ite
   values with everything else fixed; no regulator text naming monotone constraints was found.
 
 **The cross-component review** found no reason to rethink. It found five choices that would cause
-rework if made late (what a run keeps from Stage 2, `compare_runs` and the validation period, where
+rework if made late (what a run keeps from EDA and Feature Checks, `compare_runs` and the validation period, where
 the regression metric comes from, where an ordered categorical's order is declared, and gates),
 about twenty details the plan could default, seven places where settled answers contradicted each
 other (each resolved by one of those), and the doc sentences the design changed, which the spec

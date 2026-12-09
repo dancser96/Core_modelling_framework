@@ -2,7 +2,8 @@
 Spark: a sample row joins the EDA
 group its value falls in (singletons, a by-level numeric, a value below the first group or
 between two groups, a null with and without EDA's null group), a feature without a lift gets
-one row saying why, and a group table that does not fit EDA's edges fails loud."""
+one row saying why, a group table that does not fit EDA's edges fails loud, and the agreement
+with EDA's lift is read per well-supported group from both intervals."""
 
 import numpy as np
 import pandas as pd
@@ -13,9 +14,11 @@ from core_modelling.evaluation.effects import (
     NO_BASE,
     NOT_KEY,
     _bucket_groups,
+    eda_opposition,
     effect_features,
     effect_table,
 )
+from core_modelling.reporting.explain_charts import MIN_GROUP_ROWS
 from core_modelling.statistics.distributions import bin_labels, quantile_edges, range_label
 
 EDGES = np.array([1.0, 2.0, 3.0])  # buckets: < 1, [1, 2), [2, 3), ≥ 3
@@ -100,7 +103,7 @@ def test_groups_that_do_not_fit_the_edges_fail_loud() -> None:
 
 
 def test_a_feature_in_both_of_edas_group_tables_is_refused() -> None:
-    """A feature EDA lists in both its bins and its levels has two group tables, so the stage2
+    """A feature EDA lists in both its bins and its levels has two group tables, so the analysis
     copy is not of one EDA run: refused, naming the feature."""
     sample = pd.DataFrame({"f": ["x"], "f__contribution": [0.1]})
     groups = _groups("f", ["x"])
@@ -110,7 +113,7 @@ def test_a_feature_in_both_of_edas_group_tables_is_refused() -> None:
 
 
 def test_a_numeric_without_edges_fails_loud() -> None:
-    """The kind comes from the ledger, not from the edges: a numeric the `stage2/` copy holds
+    """The kind comes from the ledger, not from the edges: a numeric the `analysis/` copy holds
     no edges for is refused, never read as a categorical whose every row is a left-out level."""
     sample = pd.DataFrame({"f": [0.5, 2.5], "f__contribution": [0.1, -0.1]})
     no_edges = pd.DataFrame({"feature": [], "position": [], "edge": []})
@@ -131,10 +134,60 @@ def test_a_feature_without_a_lift_has_one_row_saying_why() -> None:
     assert table["feature"].tolist() == ["f", "g"]
     assert table["unavailable"].tolist() == [NO_BASE, NOT_KEY]
     assert table["group"].isna().all()
+    assert table[["agreeing_share", "opposing_share"]].isna().all().all()
+    assert not table["against_eda"].any()
+
+
+def _agreement_rows(means: list[tuple], lifts: list[tuple], rows: list[int]) -> pd.DataFrame:
+    """One feature's effects rows: per group the mean contribution's interval `(low, high)`,
+    EDA's lift interval `(low, high)` and the sample rows, EDA's support sufficient everywhere."""
+    return pd.DataFrame({"mean_low": [m[0] for m in means], "mean_high": [m[1] for m in means],
+                         "lift_low": [lift[0] for lift in lifts],
+                         "lift_high": [lift[1] for lift in lifts], "sample_rows": rows,
+                         "insufficient": False})  # fmt: skip
+
+
+def test_a_group_agrees_or_opposes_only_when_both_intervals_clear_their_line() -> None:
+    """A group agrees when its mean contribution's interval and EDA's lift interval sit on the
+    same side of 0 and 1, opposes on opposite sides, and is neither when an interval crosses;
+    the shares weigh the groups by sample rows, so a two-group flag is compared too."""
+    many = MIN_GROUP_ROWS
+    up, down, across = (0.1, 0.3), (-0.3, -0.1), (-0.1, 0.1)
+    high, low = (1.2, 1.5), (0.5, 0.8)
+    assert eda_opposition(_agreement_rows([up, down], [high, low], [many] * 2)) == (1.0, 0.0)
+    assert eda_opposition(_agreement_rows([up, down], [low, high], [many] * 2)) == (0.0, 1.0)
+    agreeing, opposing = eda_opposition(_agreement_rows([up, up, across], [high, low, low],
+                                                        [3 * many, many, many]))  # fmt: skip
+    assert (agreeing, opposing) == (0.6, 0.2)
+
+
+def test_a_group_without_support_is_not_counted() -> None:
+    """A group under `MIN_GROUP_ROWS` sample rows, or marked insufficient by EDA, is left out:
+    with none counted both shares are NaN."""
+    rows = _agreement_rows([(0.1, 0.3), (0.1, 0.3)], [(0.5, 0.8), (0.5, 0.8)],
+                           [MIN_GROUP_ROWS - 1, MIN_GROUP_ROWS])  # fmt: skip
+    rows.loc[1, "insufficient"] = True
+    assert all(np.isnan(share) for share in eda_opposition(rows))
+
+
+def test_the_effects_table_marks_a_feature_against_eda() -> None:
+    """A numeric whose contribution falls over four groups whose lift rises: the lowest group
+    agrees (both below), the two highest oppose, the second is neither (its lift interval
+    holds 1), so `against_eda` holds on every one of its rows."""
+    edges = np.array([1.0, 2.0, 3.0])
+    values = np.repeat([0.5, 1.5, 2.5, 3.5], MIN_GROUP_ROWS)
+    sample = pd.DataFrame({"f": values, "f__contribution": -values})
+    groups = _groups("f", bin_labels(edges))
+    edge_rows = pd.DataFrame({"feature": "f", "position": range(3), "edge": edges})
+    table = effect_table(sample, groups, groups.iloc[:0], edge_rows, pd.Series({"f": "numeric"}),
+                         ["f"])  # fmt: skip
+    assert table["agreeing_share"].tolist() == [0.25] * 4
+    assert table["opposing_share"].tolist() == [0.5] * 4
+    assert table["against_eda"].tolist() == [True] * 4
 
 
 def _eda_ledger(keys: list[str]) -> pd.DataFrame:
-    """A `stage2/` ledger in which `keys` are EDA's key features and one more feature is not."""
+    """An `analysis/` ledger in which `keys` are EDA's key features and one more feature is not."""
     flags = [*["top_n"] * len(keys), None]
     return pd.DataFrame({"feature": [*keys, "other"], "key_feature": flags})
 

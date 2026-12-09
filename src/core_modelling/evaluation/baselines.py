@@ -22,7 +22,7 @@ Nothing passes or fails: the person who approves a promotion judges (D-032).
 
 `choice`, as `carried_columns`, `baseline_columns` and `add_baselines` read it, holds `features`
 (the bundle's, `load_bundle(…).features`) and `single_feature` (`choose_single_feature` on the
-run's `read_run_ledger`, the `ledger` of `read_stage2_copy` and `run.json`'s
+run's `read_run_ledger`, the `ledger` of `read_analysis_copy` and `run.json`'s
 `training_settings["features.order"]`; None when no feature qualifies).
 """
 
@@ -38,6 +38,7 @@ from core_modelling.evaluation.cells import scorer_loss
 from core_modelling.evaluation.scores import BASELINE_PREFIX
 from core_modelling.evaluation.tables import pooled_metrics
 from core_modelling.model.encoder import CLIP, ENCODER_SCHEMA_VERSION, encode_frame
+from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.metrics import NAN
 from core_modelling.statistics.score_cells import PARTS
 from core_modelling.tasks import TASK_SPECS
@@ -54,22 +55,22 @@ UNDEFINED = "not available: undefined on this part's rows"  # a NaN no reason wa
 
 
 def choose_single_feature(
-    run_ledger: pd.DataFrame, stage2_ledger: pd.DataFrame, order: dict[str, list[str]]
+    run_ledger: pd.DataFrame, analysis_ledger: pd.DataFrame, order: dict[str, list[str]]
 ) -> dict | None:
     """The single-feature baseline, from the ledgers alone: the per-run ledger's feature with
     the highest `train_concordance` (the direction taken out) among the numerics and the
     ordered categoricals, the ledger's first on a tie; None when none has a train concordance.
 
-    The kind is the Stage 2 ledger's (`numeric`, `categorical`); a categorical is ordered when
+    The kind is the feature ledger's (`numeric`, `categorical`); a categorical is ordered when
     `order` (the run's `features.order`) names it. An unordered categorical has no order to
     score by and is never chosen. Returns `feature`, `kind` (`numeric` or `ordered`), `sign`
     (train's raw direction, ±1), `levels` (the declared order, lowest first; None for a numeric)
     and `train_concordance`.
     """
-    kinds = stage2_ledger.set_index("feature")["kind"]
+    kinds = analysis_ledger.set_index("feature")["kind"]
     missing = sorted(set(run_ledger["feature"]) - set(kinds.index))
     if missing:
-        raise ValueError(f"choose_single_feature: the Stage 2 ledger has no row for {missing}")
+        raise ValueError(f"choose_single_feature: the feature ledger has no row for {missing}")
     kind = run_ledger["feature"].map(kinds)
     ordered = (kind == "categorical") & run_ledger["feature"].isin(list(order))
     scorable = (kind == "numeric") | ordered
@@ -94,23 +95,32 @@ def single_feature_warnings(
     """Evaluation's warnings on the single-feature baseline (`single`, `choose_single_feature`'s):
     configured but not chosen, or chosen with nulls on train, since it was chosen on the train
     rows where it is known while its nulls score lowest on every row. The share is the per-run
-    ledger's `null_share` (the encoder's, on the train frame). Each is a `code`, its values and
-    the `text`."""
+    ledger's `null_share` (the encoder's, on the train frame). Each is a `build_warning` record."""
     configured = "single_feature" in cfg.decision.baselines
     if configured and single is None:
-        return [{"code": "single_feature_baseline_not_chosen",
-                 "text": f"the single-feature baseline is {NOT_CHOSEN}"}]  # fmt: skip
+        return [build_warning(
+            "single_feature_baseline_not_chosen",
+            f"the single-feature baseline is {NOT_CHOSEN}",
+            "the model is compared with no single feature, so what it adds over its strongest "
+            "input is not measured",
+            "declare the order of a categorical in `features.order`, or take `single_feature` "
+            "out of `decision.baselines`",
+        )]  # fmt: skip
     if single is None:
         return []
     name = single["feature"]
     share = float(run_ledger.set_index("feature").loc[name, "null_share"])
     if not share > 0:
         return []
-    text = (f"the single-feature baseline {name} was chosen on the train rows where it is "
-            f"known; it is null on {share:.1%} of train rows and nulls score lowest, so the "
-            "baseline may be weaker than it looks")  # fmt: skip
-    return [{"code": "single_feature_baseline_has_nulls", "feature": name,
-             "train_null_share": share, "text": text}]  # fmt: skip
+    return [build_warning(
+        "single_feature_baseline_has_nulls",
+        f"the single-feature baseline {name} is null on {share:.1%} of train rows, and its nulls "
+        "score lowest",
+        "it was chosen on the train rows where it is known, so the baseline may be weaker than "
+        "the feature and the model's lead over it larger than it is",
+        "read the model's lead over this baseline in the baselines view as an upper bound",
+        feature=name, train_null_share=share,
+    )]  # fmt: skip
 
 
 def _forms(cfg: UseCaseConfig) -> dict[str, str | float | None]:

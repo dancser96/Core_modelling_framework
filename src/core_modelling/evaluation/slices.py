@@ -4,7 +4,8 @@
 decision) and the capture view's fixed depths, each cut inside each period
 (`statistics/metrics.py`'s `slice_metrics`) and added up over the periods, its capture, rate
 and lift with client-bootstrap intervals, since no formula covers them. `composition` splits the
-decision's list (`decision_slice`) over a stratum's levels. Both cut through `cut_slices`, so a
+decision's list (`decision_slice`, named in the outputs by `slice_wording`) over a stratum's
+levels. Both cut through `cut_slices`, so a
 `top_n` above its period's eligible population, or a slice narrower than `MIN_SLICE_BINS` of the
 finest score bins of the cells it reads (`narrowest_slice`), is not available, decided from the
 declared slice and the population before any number (D-035). `metric_tables` (`tables.py`)
@@ -19,7 +20,13 @@ import pandas as pd
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Slices
 from core_modelling.statistics.bootstrap import bootstrap_intervals
-from core_modelling.statistics.metrics import NAN, cut_slices, slice_metrics, slice_rates
+from core_modelling.statistics.metrics import (
+    NAN,
+    cut_slices,
+    slice_labels,
+    slice_metrics,
+    slice_rates,
+)
 from core_modelling.statistics.score_cells import POOLED, narrowest_bin
 from core_modelling.tasks import TASK_SPECS
 
@@ -57,6 +64,19 @@ def decision_slice(cfg: UseCaseConfig) -> Slices | None:
     if slices.top_n:
         return Slices(top_pct=[], top_n=slices.top_n[:1])
     return None
+
+
+def slice_wording(cfg: UseCaseConfig) -> str:
+    """How the outputs name `decision_slice`'s list: `the decision's top 5,000` for a `top_n`
+    decision, else `the top 1%, the first configured slice`, since a decision that names no
+    slice falls back on the configured order; `no slice (none is configured)` without one."""
+    chosen = decision_slice(cfg)
+    if chosen is None:
+        return "no slice (none is configured)"
+    label = slice_labels(chosen)[0]
+    if cfg.decision.type == "top_n":
+        return f"the decision's {label}"
+    return f"the {label}, the first configured slice"
 
 
 def _slice_lists(cfg: UseCaseConfig) -> tuple[Slices, Slices]:

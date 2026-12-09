@@ -1,6 +1,6 @@
 """Training's train-split statistics and its three selection rules on constructed frames (no
 Spark): a panel of clients over several periods with their `cv_fold`, a strong numeric and a
-noisy copy of it in one Stage 2 cluster, a U-shaped numeric, pure noise, a rarely-set noise
+noisy copy of it in one redundancy cluster, a U-shaped numeric, pure noise, a rarely-set noise
 flag, a high-cardinality noise level column and an ordered categorical; a wide frame of a few
 strong and many weak features; a feature whose values are noise and whose nulls predict the
 target; and a frame of seven real features beside a rarely-set flag. The floor and the pruning
@@ -50,7 +50,7 @@ TASKS = {  # each case's config sections and objective (None: the task's default
     "tweedie": ({**REGRESSION, "decision": {"metric": "tweedie_deviance"}}, "tweedie"),
 }
 PANEL_OF = {"binary": "binary", "regression": "regression", "tweedie": "regression"}
-STAGE2 = pd.DataFrame(
+ANALYSIS = pd.DataFrame(
     {
         "feature": FEATURES,
         "kind": list(KINDS.values()),
@@ -174,8 +174,8 @@ def test_the_floor_reads_the_best_order_for_a_non_monotone_feature(
 ) -> None:
     """A U-shaped signal passes the floor on its best-order concordance, which the row names;
     its plain one would drop it. Whether a feature is non-monotone is decided on the train rows
-    by EDA's rule, never from Stage 2's mark, which has seen test labels (§4.4): the statistics
-    take no Stage 2 input, mark the U shape themselves and judge plain noise on its plain
+    by EDA's rule, never from EDA's mark, which has seen test labels (§4.4): the statistics
+    take no EDA input, mark the U shape themselves and judge plain noise on its plain
     concordance. The same holds for an amount, read by its concordance."""
     stats = stats_by_task[task]
     marked = apply_floor(stats.reset_index(), ["u_shape"], [], 2.0).iloc[0]
@@ -194,7 +194,7 @@ def test_a_cluster_drop_is_not_judged_by_the_floor(
     """The cluster rule runs first and the floor judges only what it left; pruning switched off
     writes no rows."""
     cfg = make_cfg(cluster=True, floor_z=2.0, prune=False)
-    final, table, _ = screen_features(*data, STAGE2, cfg)
+    final, table, _ = screen_features(*data, ANALYSIS, cfg)
     assert prune_features(*data, final, cfg, 1)[0] == final
     copy = table.loc[table["feature"] == "strong_copy"]
     assert copy[["rule", "outcome", "represented_by"]].values.tolist() == [
@@ -211,7 +211,9 @@ def test_a_kept_feature_is_measured_and_never_dropped(
     """Each rule shows a kept feature's value and marks it `protected` where it would drop it;
     the cluster's representative is still chosen with it in the comparison."""
     statistics = stats.reset_index()
-    cluster = apply_cluster_rule(statistics, STAGE2, FEATURES, ["strong_copy"]).set_index("feature")
+    cluster = apply_cluster_rule(statistics, ANALYSIS, FEATURES, ["strong_copy"]).set_index(
+        "feature"
+    )
     assert cluster.loc["strong_copy", "outcome"] == "protected"
     assert pd.isna(cluster.loc["strong_copy", "represented_by"])
     assert cluster.loc["strong", "outcome"] == "passed"
@@ -266,54 +268,16 @@ def _rare_frame(task: str, effect: float) -> tuple[pd.DataFrame, pd.DataFrame, d
     return X.assign(target=target, cv_fold=unit % 5), X, encoder
 
 
-def _recorded_pruning(
-    task: str, effect: float, make_cfg: Callable[..., UseCaseConfig], patch: pytest.MonkeyPatch
-) -> tuple[list[str], pd.DataFrame, list[float]]:
-    """`prune_features` on `_rare_frame(task, effect)` with every rule but pruning off, and the
-    fold losses it computed, in order, recorded around the real `out_of_fold_loss`."""
-    losses: list[float] = []
-
-    def recording_loss(*arguments: object) -> float:
-        """The real fold loss, recorded."""
-        losses.append(out_of_fold_loss(*arguments))
-        return losses[-1]
-
-    patch.setattr(selection, "out_of_fold_loss", recording_loss)
+@pytest.mark.parametrize("task", list(TASKS))
+def test_a_pure_noise_rare_flag_is_dropped(
+    task: str, make_cfg: Callable[..., UseCaseConfig]
+) -> None:
+    """A flag on 0.5% of the rows without any effect does no better than the best noise column
+    and is dropped: pruning is one fit and one rule, and the seven real features stay."""
     cfg = make_cfg(task=task, cluster=False, floor_z=None, prune=True)
-    final, table = prune_features(*_rare_frame(task, effect), RARE_NAMES, cfg, 1)
-    return final, table, losses
-
-
-@pytest.mark.parametrize("task", list(TASKS))
-def test_pruning_is_undone_when_the_loss_rises(
-    task: str, make_cfg: Callable[..., UseCaseConfig], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A flag on 0.5% of the rows that triples the odds has a contribution share no higher than
-    the best noise column's, so it is a candidate; the fit without it scores a higher fold loss
-    than the fit with it, both without the noise columns, so nothing is pruned: the candidate is
-    `undone` and stays in the final list."""
-    final, table, losses = _recorded_pruning(task, 3.0, make_cfg, monkeypatch)
+    final, table = prune_features(*_rare_frame(task, 0.0), RARE_NAMES, cfg, 1)
     rare = table.set_index("feature").loc["rare"]
-    assert rare["value"] <= rare["threshold"]
-    assert table.loc[table["outcome"] == "undone", "feature"].tolist() == ["rare"]
-    assert set(table["outcome"]) == {"passed", "undone"}
-    assert final == RARE_NAMES
-    assert len(losses) == 3 and losses[2] > losses[1]  # with noise, with and without the flag
-
-
-@pytest.mark.parametrize("task", list(TASKS))
-def test_a_pure_noise_candidate_is_dropped_not_undone(
-    task: str, make_cfg: Callable[..., UseCaseConfig], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The same flag without any effect is a candidate too, and leaving it out must not raise
-    the fold loss: the drop stands. The undo check compares the fits with and without the
-    candidates, so it must compare like with like; a rise that a noise column's removal causes
-    would undo every drop."""
-    final, table, losses = _recorded_pruning(task, 0.0, make_cfg, monkeypatch)
-    rare = table.set_index("feature").loc["rare"]
-    assert rare["value"] <= rare["threshold"]
-    assert len(losses) == 3
-    assert rare["outcome"] == "dropped", f"fold losses with noise, with and without: {losses}"
+    assert rare["value"] <= rare["threshold"] and rare["outcome"] == "dropped"
     assert final == RARE_NAMES[:7]
 
 
@@ -328,7 +292,7 @@ def test_bad_inputs_and_an_emptied_list_fail_loud(
     with pytest.raises(ValueError, match="cv_fold"):
         train_statistics(unfolded, X, encoder, make_cfg())
     with pytest.raises(ValueError, match="the floor rule left no feature"):
-        screen_features(*data, STAGE2, make_cfg(floor_z=50.0))
+        screen_features(*data, ANALYSIS, make_cfg(floor_z=50.0))
 
 
 def test_select_features_returns_the_encoders_order_without_noise(
@@ -337,7 +301,7 @@ def test_select_features_returns_the_encoders_order_without_noise(
     """Every rule on: the final features keep the encoder's order, a kept feature stays, and no
     noise column appears in any returned table."""
     cfg = make_cfg(kept=["noise"], cluster=True, floor_z=2.0, prune=True)
-    screened, _, _ = encode_and_screen(data[0], data[2], STAGE2, cfg)
+    screened, _, _ = encode_and_screen(data[0], data[2], ANALYSIS, cfg)
     selected, _, _ = finish_selection(data[0], data[2], screened, cfg, 1)
     final, table, statistics = list(selected.X.columns), selected.selection, selected.statistics
     assert final == [name for name in FEATURES if name in final]
@@ -359,16 +323,6 @@ def test_a_nan_statistic_never_clears_the_floor() -> None:
     rows = apply_floor(statistics, ["nan_value", "nan_se"], [], 2.0)
     assert rows["outcome"].tolist() == ["dropped", "dropped"]
     assert rows["cleared_by"].isna().all()
-
-
-def test_the_undo_check_caps_the_yardsticks_tree_count() -> None:
-    """The undo check's fits offer every column to every tree at the yardstick's tree count up
-    to `COMPARISON_TREES`: unchanged on a narrow frame, capped on a wide one."""
-    narrow, wide = selection._pruning_configuration(20), selection._pruning_configuration(400)
-    assert narrow["n_estimators"] < selection.COMPARISON_TREES < wide["n_estimators"]
-    for yardstick, trees in ((narrow, narrow["n_estimators"]), (wide, selection.COMPARISON_TREES)):
-        comparison = selection._comparison_configuration(yardstick)
-        assert comparison == {**yardstick, "colsample_bytree": 1.0, "n_estimators": trees}
 
 
 def _wide_frame(rows: int = 30000, weak: int = 47) -> tuple[pd.DataFrame, np.ndarray, pd.DataFrame]:
@@ -417,12 +371,36 @@ def test_a_best_noise_share_of_zero_prunes_nothing_and_warns(
 
     monkeypatch.setattr(selection, "fit_fold_models", without_noise_splits)
     cfg = make_cfg(cluster=False, floor_z=None, prune=True)
-    screened, _, _ = encode_and_screen(data[0], data[2], STAGE2, cfg)
+    screened, _, _ = encode_and_screen(data[0], data[2], ANALYSIS, cfg)
     selected, _, notes = finish_selection(data[0], data[2], screened, cfg, 1)
     pruned = selected.selection
     assert list(selected.X.columns) == FEATURES
     assert pruned["outcome"].eq("passed").all() and pruned["threshold"].eq(0).all()
-    assert any("no noise column got a split" in note for note in notes)
+    assert [warning["code"] for warning in notes] == ["pruning_without_yardstick"]
+
+
+def test_pruning_that_would_drop_every_feature_fails_loud(
+    data: tuple, make_cfg: Callable[..., UseCaseConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When no feature does better than the best noise column pruning refuses, unless a kept
+    feature stays: it is `protected` and the others are dropped."""
+
+    def only_noise_splits(*arguments: object) -> tuple[np.ndarray, np.ndarray]:
+        """The fold models, with no contribution from any column but the noise columns."""
+        margins, parts = fit_fold_models(*arguments)
+        columns = list(arguments[0].columns)
+        parts[:, [columns.index(n) for n in columns if n not in NOISE_COLUMNS]] = 0.0
+        return margins, parts
+
+    monkeypatch.setattr(selection, "fit_fold_models", only_noise_splits)
+    train, X, encoder = data
+    names = ["strong", "u_shape"]
+    arguments = (X[names], train["target"].to_numpy(), train[["cv_fold"]],
+                 select_encoder(encoder, names))  # fmt: skip
+    with pytest.raises(ValueError, match="every feature would be dropped"):
+        prune_by_importance(*arguments, [], make_cfg(), 1)
+    rows = prune_by_importance(*arguments, ["strong"], make_cfg(), 1)
+    assert rows["outcome"].tolist() == ["protected", "dropped"]
 
 
 def _null_panel() -> pd.DataFrame:
@@ -588,8 +566,8 @@ def test_catboosts_null_note_names_final_features_only(
             "selection": {"cluster": False, "floor_z": 2.0, "prune": False},
         }
     )
-    screened, _, screen_notes = encode_and_screen(train, encoder, STAGE2, cfg)
+    screened, _, screen_notes = encode_and_screen(train, encoder, ANALYSIS, cfg)
     _, _, notes = finish_selection(train, encoder, screened, cfg, 1)
     assert screened.features == ["strong"]
-    catboost = [note for note in [*screen_notes, *notes] if "catboost is searched" in note]
-    assert len(catboost) == 1 and "['strong']" in catboost[0]
+    catboost = [w for w in [*screen_notes, *notes] if w["code"] == "constrained_nulls_in_catboost"]
+    assert len(catboost) == 1 and catboost[0]["values"]["features"] == ["strong"]

@@ -8,10 +8,10 @@ Fields the automation level fills (`levels.py`) have no default here: a dict tha
 so the resolved config validates with this same schema (D-125, D-134). A period (the unit of
 analysis, `time.period`) is held as its last day, the framework's one convention; a config may
 write it as any day the period spec accepts (a month: its first or its last day, D-129). The
-Stage 2 and Stage 3 fields changed in place, with no schema bump and no migration (D-136). The
-modelling choices a task decides (`TASK_CHOICES`) are checked against the task and, left null,
-filled at every validation, so the config states the value in force. Two rules derive values
-from a section on read: `snapshot_period` and `split_budget`, each family's trial budget.
+EDA, Feature Checks and modelling fields changed in place, with no schema bump and no migration
+(D-136). The modelling choices a task decides (`TASK_CHOICES`) are checked against the task and,
+left null, filled at every validation, so the config states the value in force. Two rules derive
+values from a section on read: `snapshot_period` and `split_budget`, each family's trial budget.
 """
 
 import re

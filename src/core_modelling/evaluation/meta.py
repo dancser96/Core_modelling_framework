@@ -19,10 +19,13 @@ from core_modelling.environment import EnvironmentConfig
 from core_modelling.evaluation.baselines import single_feature_warnings
 from core_modelling.evaluation.cells import scorer_loss
 from core_modelling.evaluation.drift_reference import DRIFT_REFERENCE_SCHEMA_VERSION
+from core_modelling.evaluation.effects import EFFECTS
 from core_modelling.evaluation.report import report_views
+from core_modelling.evaluation.slices import decision_slice, slice_wording
 from core_modelling.evaluation.tables import headline_names, metric_key, pooled_metrics
 from core_modelling.periods import period_spec
 from core_modelling.run_artifacts import RunFolder
+from core_modelling.stage_warnings import build_warning, print_warnings
 from core_modelling.statistics.score_cells import PARTS
 
 
@@ -88,7 +91,7 @@ def build_result(
         "training_seconds": training["timings"]["seconds"],
         "earlier_validations": _earlier_validations(opened.entries),
         "drift_reference_schema_version": DRIFT_REFERENCE_SCHEMA_VERSION,
-        "warnings": _warnings(opened, tables["features"], decided["choices"]["explanation_cut"]),
+        "warnings": _warnings(opened, tables, decided["choices"]["explanation_cut"]),
         "timings": {"seconds": seconds},
     }
     views = report_views(tables, meta, resolved)
@@ -119,29 +122,100 @@ def _earlier_validations(entries: list[Entry]) -> list[dict]:
     ]
 
 
-def _warnings(opened: Opened, features: pd.DataFrame, cut: dict) -> list[dict]:
-    """The run's warnings, the only place they are written: newer runs `find_run` passed over,
-    the single-feature baseline's (`single_feature_warnings`), final features with nulls at
-    scoring and none in train, and an explanation cut that fell back from the decision's slice
-    (`explanation_cut`). Each is a `code`, its values and the `text` printed here, which the
-    report shows; the card copies the code and the values. A warning never changes what the
-    run does."""
-    notes = []
-    if opened.passed_over:
-        text = (f"{opened.run} is not the newest run of this data definition: newer runs were "
-                f"passed over ({'; '.join(opened.passed_over)})")  # fmt: skip
-        notes.append({"code": "newer_runs_passed_over", "runs": opened.passed_over, "text": text})
+def _warnings(opened: Opened, tables: dict[str, pd.DataFrame], cut: dict) -> list[dict]:
+    """The run's warnings, the only place they are written, each a `build_warning` record
+    printed here (`print_warnings`): newer runs `find_run` passed over, the single-feature
+    baseline's (`single_feature_warnings`), final features with nulls at scoring and none in
+    train, an explanation cut that fell back from its slice (`explanation_cut`) and effects
+    against EDA's lift. The report shows them; the card copies each code and its values. A
+    warning never changes what the run does."""
+    notes = _passed_over_warnings(opened)
     notes += single_feature_warnings(opened.resolved, opened.choice["single_feature"],
                                      opened.read.run_ledger)  # fmt: skip
-    unseen = features.loc[features["null_not_in_train"], "feature"].tolist()
-    if unseen:
-        text = (f"{unseen} hold nulls at scoring and none in train: the model never learnt "
-                "where their nulls go; read their contributions with care")  # fmt: skip
-        notes.append({"code": "nulls_not_in_train", "features": unseen, "text": text})
-    if not cut["available"]:
-        text = f"{cut['reason']} on test: the explanation's cut is the {cut['slice']}"
-        notes.append({"code": "explanation_cut_not_at_decision_slice", "slice": cut["slice"],
-                      "reason": cut["reason"], "text": text})  # fmt: skip
-    for note in notes:
-        print(f"warning: {note['text']}")
+    notes += _unseen_null_warnings(tables["features"])
+    notes += _cut_warnings(cut, opened.resolved)
+    notes += _against_eda_warnings(tables[EFFECTS])
+    print_warnings(notes)
     return notes
+
+
+def _passed_over_warnings(opened: Opened) -> list[dict]:
+    """The warning that `find_run` passed over newer runs to reach this one, naming them."""
+    if not opened.passed_over:
+        return []
+    return [build_warning(
+        "newer_runs_passed_over",
+        f"{opened.run} is not the newest run of this data definition: newer runs were passed "
+        f"over ({'; '.join(opened.passed_over)})",
+        "the newer runs differ from the current config, so the newest model is not the one "
+        "evaluated here",
+        "if a newer run is the one meant, name it in `run_evaluation`'s `run`; `list_runs` shows "
+        "every run",
+        runs=opened.passed_over,
+    )]  # fmt: skip
+
+
+def _unseen_null_warnings(features: pd.DataFrame) -> list[dict]:
+    """The warning for final features null at scoring and never in train (the feature table's
+    `null_not_in_train`), naming them."""
+    unseen = features.loc[features["null_not_in_train"], "feature"].tolist()
+    if not unseen:
+        return []
+    return [build_warning(
+        "nulls_not_in_train",
+        f"{unseen} hold nulls at scoring and none in train",
+        "the model never learnt where their nulls go, so their scores on those rows follow the "
+        "library's default branch",
+        "read their contributions in the report's feature table with care, and point the nulls "
+        "upstream if they should not occur",
+        features=unseen,
+    )]  # fmt: skip
+
+
+def _cut_warnings(cut: dict, cfg: UseCaseConfig) -> list[dict]:
+    """The warning for an explanation cut that fell back (`explanation_cut`'s `available`
+    False), with its `slice` and `reason` as they arrive and its `case`: `none_configured`, or
+    `unavailable_on_test` when the slice is configured (`decision.n` for a `top_n` decision,
+    else the first of `evaluation.slices`) but the test part cannot fill it. The cut picks only
+    the waterfall's cut row; the explanation and permutation samples are hashed over all of
+    test (`collect_explanation_sample`)."""
+    if cut["available"]:
+        return []
+    taken = f"the waterfall's cut row is taken at the {cut['slice']}"
+    if decision_slice(cfg) is None:
+        case, why = "none_configured", f"{taken}, since no slice is configured"
+        what_to_do = "set a slice in `evaluation.slices` to take it there; the first one is used"
+    else:
+        case, why = "unavailable_on_test", f"{taken}, not at {slice_wording(cfg)}"
+        field = ("the decision's slice, `decision.n`" if cfg.decision.type == "top_n"
+                 else "the first slice in `evaluation.slices`")  # fmt: skip
+        what_to_do = f"nothing to change in the config: the test part is too small for {field}"
+    return [build_warning(
+        "explanation_cut_not_at_decision_slice",
+        f"{cut['reason']} on test",
+        why,
+        what_to_do,
+        slice=cut["slice"], reason=cut["reason"], case=case,
+    )]  # fmt: skip
+
+
+def _against_eda_warnings(effects: pd.DataFrame) -> list[dict]:
+    """One warning naming the effect features that run against EDA's lift (`against_eda`), each
+    with its `opposing_share` (the sample's rows in EDA groups where the model's mean
+    contribution and EDA's lift oppose). `effects` is the effects table, one row per feature
+    and EDA group, both columns the same on each of a feature's rows."""
+    against = effects.loc[effects["against_eda"].eq(True)].drop_duplicates("feature")
+    if against.empty:
+        return []
+    opposing = dict(zip(against["feature"], against["opposing_share"].astype(float), strict=True))
+    named = ", ".join(f"{name} ({share:.0%})" for name, share in opposing.items())
+    return [build_warning(
+        "effects_against_eda",
+        f"in the model, {named} run against EDA's lift (the share of sample rows in opposing "
+        "groups in brackets)",
+        "the model uses these features against the relation EDA measured in the groups named in "
+        "the view",
+        "read their effects in \"Effects against EDA\"; give a reason for each at the sign-off, "
+        "or exclude it",
+        features=list(opposing), opposing_share=opposing,
+    )]  # fmt: skip

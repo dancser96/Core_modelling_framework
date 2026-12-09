@@ -593,9 +593,9 @@ def test_target_source_keyed_unlike_its_feature_entry_refused(
         _load(tmp_path, raw)
 
 
-def test_stage_2_fields_round_trip(tmp_path: Path, raw: dict) -> None:
-    """Every Stage 2 field set off its default loads as written and survives the JSON dump that
-    the replay validates again."""
+def test_eda_and_feature_checks_fields_round_trip(tmp_path: Path, raw: dict) -> None:
+    """Every EDA and Feature Checks field set off its default loads as written and survives the
+    JSON dump that the replay validates again."""
     raw["features"]["kinds"] = {"branch_code": "categorical", "segment_code": "numeric"}
     raw["eda"] = {
         "snapshot": date(2025, 6, 30),
@@ -707,7 +707,9 @@ def test_unknown_step_or_parameter_refused_naming_it(tmp_path: Path, raw: dict) 
     assert "feature_checks.eligibility_constant" in message
 
 
-def test_retired_stage_1_fields_refused_naming_them(tmp_path: Path, raw: dict) -> None:
+def test_retired_eda_and_feature_checks_fields_refused_naming_them(
+    tmp_path: Path, raw: dict
+) -> None:
     """`feature_checks.steps` and `eda.chart_sample_share` went in place, with no migration
     (D-136): an old config fails naming them."""
     raw["feature_checks"] = {"steps": [{"name": "quality", "params": {}}]}
@@ -782,8 +784,8 @@ def _regression(raw: dict) -> dict:
     return raw
 
 
-def test_stage_3_fields_load_with_their_defaults(tmp_path: Path, raw: dict) -> None:
-    """The sections left out take every Stage 3 default; the task-decided nulls are filled from
+def test_modelling_fields_load_with_their_defaults(tmp_path: Path, raw: dict) -> None:
+    """The sections left out take every modelling default; the task-decided nulls are filled from
     the binary probability decision."""
     del raw["training"], raw["evaluation"], raw["decision"]["baselines"]
     cfg = _load(tmp_path, raw)
@@ -836,8 +838,8 @@ def test_regression_nulls_follow_the_objective(
     assert training.calibration.method == calibration
 
 
-def test_stage_3_fields_round_trip(tmp_path: Path, raw: dict) -> None:
-    """Every Stage 3 field set off its default loads as written and survives the JSON dump that
+def test_modelling_fields_round_trip(tmp_path: Path, raw: dict) -> None:
+    """Every modelling field set off its default loads as written and survives the JSON dump that
     the replay validates again."""
     raw["decision"]["baselines"] = [
         "population_base_rate", {"previous_model": "old_score"},
@@ -866,7 +868,7 @@ def test_stage_3_fields_round_trip(tmp_path: Path, raw: dict) -> None:
 
 def test_a_historic_predicted_rate_given_as_a_number_round_trips(tmp_path: Path, raw: dict) -> None:
     """The number form of `historic_predicted_rate` (one rate in use) loads as a number and
-    survives the JSON dump; the column form is the Stage 3 round trip's."""
+    survives the JSON dump; the column form is the modelling round trip's."""
     raw["decision"]["baselines"] = ["population_base_rate", {"historic_predicted_rate": 0.02}]
     cfg = _load(tmp_path, raw)
     dumped = cfg.model_dump(mode="json")
@@ -1106,10 +1108,10 @@ def test_the_absolute_error_takes_no_monotone_constraint(tmp_path: Path, raw: di
      ("training.selection", "importance_floor", None),
      ("training.categoricals", "min_level_count", 50), ("evaluation", "views", [])],
 )  # fmt: skip
-def test_removed_stage_3_keys_fail_as_unknown(
+def test_removed_modelling_keys_fail_as_unknown(
     tmp_path: Path, raw: dict, section: str, key: str, value: object
 ) -> None:
-    """The fields Stage 3 removed changed in place, with no migration (D-136): an old config
+    """The modelling fields removed changed in place, with no migration (D-136): an old config
     fails naming the key."""
     node = raw
     for name in section.split("."):

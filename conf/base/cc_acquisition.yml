@@ -1,4 +1,4 @@
-# cc_acquisition: the walking skeleton's use case on the synthetic dev dataset (Stage 1).
+# cc_acquisition: the walking skeleton's use case on the synthetic dev dataset.
 # Every option is explained in TEMPLATE.yml. `null` = the automation level's default (D-023).
 schema_version: 1
 task: binary

@@ -274,11 +274,23 @@ def headline(numbers: dict[str, object], formats: dict[str, str | Callable[[floa
     return f'<div class="headline">{cells}</div>'
 
 
-def warnings_block(items: list[str]) -> str:
-    """The warnings as a numbered list; 'No warnings.' when there are none."""
+def warnings_block(items: list[str | dict]) -> str:
+    """The warnings as a numbered list; 'No warnings.' when there are none. A sentence is shown
+    as it is (EDA's and Feature Checks'); a record (`stage_warnings.build_warning`, Training's
+    and Evaluation's) as its text in bold with why it matters and what to do under it."""
     if not items:
         return paragraph("No warnings.")
-    return "<ol>" + "".join(f"<li>{escape(item)}</li>" for item in items) + "</ol>"
+    return "<ol>" + "".join(f"<li>{_warning_item(item)}</li>" for item in items) + "</ol>"
+
+
+def _warning_item(item: str | dict) -> str:
+    """One warning's HTML: the sentence, or the record's three parts on a line each."""
+    if isinstance(item, str):
+        return escape(item)
+    return (
+        f"<b>{escape(item['text'])}.</b><br>Why it matters: {escape(item['why'])}."
+        f"<br>What to do: {escape(item['what_to_do'])}."
+    )
 
 
 def not_available(reason: str) -> str:

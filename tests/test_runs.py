@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "tests/conf/cc_acquisition.yml"
 ENTITY = "entity_a"
 FEATURES = ["age", "income"]
-STAGE2 = {"eda": "a1b2c3", "feature_checks": "d4e5f6"}
+ANALYSIS = {"eda": "a1b2c3", "feature_checks": "d4e5f6"}
 SOURCES = ["retail_mart", "retail_fs_extract", "retail_holdings", "retail_acquisition_input"]
 
 
@@ -74,7 +74,7 @@ def resolved(cfg: UseCaseConfig, env: EnvironmentConfig) -> UseCaseConfig:
 
 def _new_run(env: EnvironmentConfig, resolved: UseCaseConfig) -> str:
     """A new run reserved through `create_run`."""
-    return create_run(env, resolved, ENTITY, STAGE2)
+    return create_run(env, resolved, ENTITY, ANALYSIS)
 
 
 def _train(
@@ -180,16 +180,16 @@ def test_run_json_is_written_once_from_the_resolved_config(
     env: EnvironmentConfig, resolved: UseCaseConfig
 ) -> None:
     """`run.json` holds the spec's keys, filled from the resolved config, and cannot be written
-    twice; a `stage2` without exactly EDA's and Feature Checks' tokens is refused before a
+    twice; an `analysis` without exactly EDA's and Feature Checks' tokens is refused before a
     number is taken."""
     run = _new_run(env, resolved)
     record = read_run(env, resolved, "1")
     assert list(record) == list(runs.RUN_KEYS) and record["run_id"] == run == "r001"
-    assert record["stage2"] == STAGE2 and record["entity"] == ENTITY
+    assert record["analysis"] == ANALYSIS and record["entity"] == ENTITY
     assert record["resolved_input_hash"] == resolved.housekeeping["resolved_input_hash"]
     with pytest.raises(FileExistsError):
         write_json(record, Path(models_dir(env, resolved, run, "run.json")), exclusive=True)
-    with pytest.raises(ValueError, match=r"stage2 holds \['eda'\]"):
+    with pytest.raises(ValueError, match=r"analysis holds \['eda'\]"):
         create_run(env, resolved, ENTITY, {"eda": "a1"})
     with pytest.raises(FileNotFoundError, match="no run r009"):
         read_run(env, resolved, "r9")

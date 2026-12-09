@@ -4,6 +4,7 @@ a changed and a closed set, an exclude, a skipped step, a revert, notes), the ro
 entries are built in code, no Spark, no files."""
 
 import ast
+import re
 from inspect import signature
 
 import pandas as pd
@@ -21,6 +22,7 @@ from core_modelling.feature_checks.decisions import (
     proposed_decisions,
 )
 from core_modelling.feature_checks.findings import FINDING_COLUMNS, FINDINGS, STEP_ORDER
+from core_modelling.feature_checks.report import _review_views, _values_text
 
 ENTITY = "entity_a"
 THRESHOLD = 0.8
@@ -235,6 +237,20 @@ def test_values_are_none_where_the_run_did_not_raise_the_open_flag() -> None:
     assert review.loc[UNSTABLE, "values"] == [None, None]
     assert pd.isna(review.loc[UNSTABLE, "threshold"])
     assert review.loc[LEAK, "values"] == [0.85]
+
+
+def test_a_tiny_p_value_prints_as_less_than_not_as_a_hundred_digits() -> None:
+    """A finding's value and threshold of 4.75e-112 read "< 0.0001" in the proposed decisions and
+    in the held table's `flag_values`, never as a run of zeros."""
+    tiny = 4.75e-112
+    findings = _findings([("income", LEAK, tiny)], threshold=tiny)
+    entries = _logged([], flag_entries(findings, [], STEP_ORDER))
+    review = proposed_decisions(findings, open_flags(entries), ENTITY)
+    texts = [_values_text({"concordance_window": tiny})]
+    texts.append(_review_views(review)[0].to_html())
+    for text in texts:
+        assert "< 0.0001" in text
+        assert not re.search(r"\d{13,}", text)
 
 
 def test_call_texts_are_python_calls_whose_keep_the_writer_accepts() -> None:
