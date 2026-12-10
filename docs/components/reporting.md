@@ -62,7 +62,7 @@ explain, not the report's (D-032).
   capture, reliability, score distribution, strata, importance three ways, the beeswarm, effects
   against EDA, waterfalls, Training's sign-off and search views) → extended (thresholds, every
   effect feature, PDP and ICE, validation on test clients only) → appendix (how to read first).
-  Each view is one row of Evaluation's `VIEWS` table (`evaluation/report.py`: its title, its
+  Each view is one row of Evaluation's `VIEWS` table (`evaluation/views/report.py`: its title, its
   section and the view function, or per task the function or the reason the task cannot produce
   it); the names are the ones `evaluation.skip_views` takes. A view a task cannot produce reads
   "Not available: reason." (D-035); every view but the summary can be skipped. Training's warnings
@@ -71,7 +71,7 @@ explain, not the report's (D-032).
 - A run builds the views once (`report_views`, kept in `StageResult.views`) and renders them
   with `render_views`; a page renders again from the stored tables, so from `evaluation/`
   without Spark.
-- **The model card** is built by `evaluation/card.py` from the run folder, Evaluation's tables
+- **The model card** is built by `evaluation/records/card.py` from the run folder, Evaluation's tables
   and meta and the resolved config, and rendered by `reporting/card.py`: generated facts, no
   free text.
 - The charts behind them: `model_charts.py` (curves and distributions from Evaluation's
@@ -104,7 +104,7 @@ explain, not the report's (D-032).
   effects table also uses);
 - `card.py`: `render_card(card) -> str`, which refuses a card of another version, and the two
   constants it owns, `CARD_SCHEMA_VERSION` and `CARD_SECTIONS`; the card's content is
-  `evaluation/card.py::build_card`;
+  `evaluation/records/card.py::build_card`;
 - `theme.py`: `THEME`, the neutral palette, fonts, the colour sequence and the heatmap scales as a
   dict.
 
@@ -227,7 +227,7 @@ alone: Training's tables the report draws are stored among them (`training_signo
 of them out by its `VIEWS` name, except the summary, and a name that is no view is refused
 before anything is scored (`check_skip_views`). The table's order is the page's: the summary,
 the core views, the extended views, then the appendix. Every metric shows test and validation, each cell as
-"value (low to high)" with its client-bootstrap interval (`views.py::interval_text`): a value
+"value (low to high)" with its client-bootstrap interval (`views/core.py::interval_text`): a value
 the data leave undefined reads `undefined`, and a value whose metric was undefined in at least
 one bootstrap replicate reads "value (no interval)" (D-083: validation is shown everywhere,
 never chosen on). A displayed metric header spells an abbreviation out (`METRIC_NAMES`: `ap` is
@@ -236,8 +236,8 @@ absolute error, `r2` R squared), and a regression's `deviance` is named by the r
 (`meta["row_loss"]`, e.g. `tweedie_deviance`) and left out when the run has none, both through
 `labelled_metrics`, in views 1 (the baselines table), 2 and 17. The stored tables keep the keys;
 the strata and reliability views show the raw names. A view the task cannot produce reads "Not available: reason." (D-035); the table stores the
-reason bare and `not_available` adds the prefix and the full stop. The views are in `evaluation/views_summary.py` (1), `evaluation/views.py` (2–7, 12–14,
-17), `evaluation/views_importance.py` (8) and `evaluation/views_explain.py` (9–11, 15, 16).
+reason bare and `not_available` adds the prefix and the full stop. The views are in `evaluation/views/summary.py` (1), `evaluation/views/core.py` (2–7, 12–14,
+17), `evaluation/views/importance.py` (8) and `evaluation/views/explain.py` (9–11, 15, 16).
 
 | # | Name | What it shows | Regression |
 |---|---|---|---|
@@ -293,7 +293,7 @@ row per `collect` step of the stage's log: the frame, its rows and columns, the 
 measured bytes, the budget) and the seconds per phase.
 
 ### The model card
-Built by `evaluation/card.py::build_card(run_folder, tables, meta, resolved)` and rendered by
+Built by `evaluation/records/card.py::build_card(run_folder, tables, meta, resolved)` and rendered by
 `reporting/card.py::render_card(card)`. Evaluation writes both files in the same `write_stage`
 call as the rest of `evaluation/` (texts `model_card.json` and `model_card.html`), so they are
 rewritten with it; a written run folder rebuilds the card from `read_stage`'s tables and meta
@@ -309,7 +309,7 @@ under the config Evaluation ran with.
   `rows_validation_test_clients` beside it; `framework_versions.card` is the framework version
   that wrote the card ([evaluation](evaluation.md)); `training.calibration_methods` holds the
   calibration table's `oof_loss`. What the card copies is
-  declared in `evaluation/card.py`, never derived from another module's list: the metric rows'
+  declared in `evaluation/records/card.py`, never derived from another module's list: the metric rows'
   columns (`CARD_METRIC_COLUMNS`), the keys of each `folds` and `search` record and the
   calibration table's columns (`CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`,
   `CARD_CALIBRATION_COLUMNS`), and the score's column (`SCORE_COLUMN`, the literal `"score"`).
@@ -547,7 +547,7 @@ trailing zeros; 123,456 reads 123,500 there), and a waterfall step keeps its siz
   10 points: `EFFECT_AXIS_TITLE_SIZE`, below the panel titles' 14) says what its number is: left, the group's rows
   in the explanation sample; right, EDA's events in the group on its snapshot period, worded by
   `events_noun` (the task's). It takes one feature's rows of Evaluation's effects table
-  (`evaluation/effects.py`), which assigns each sample row its EDA group
+  (`evaluation/explanation/effects.py`), which assigns each sample row its EDA group
   (`statistics/distributions.py::bin_orders`, the counts table's bucket) and computes the means
   with `group_means`, the function `dependence` uses too.
 - `pdp_ice_chart(table, y_format=None)`: one feature's partial dependence (the mean score over
@@ -595,17 +595,17 @@ cannot follow the page's text colour, and the report page is white. The path
   the Training and the model results reports.
 - Each stage builds its own sections from its tables ([EDA](eda.md),
   [feature checks](feature_checks.md), [evaluation](evaluation.md)). The model results report:
-  - `evaluation/report.py`: `VIEWS` (one row per view: its title, its section and its function,
+  - `evaluation/views/report.py`: `VIEWS` (one row per view: its title, its section and its function,
     or per task the function or the reason it is not available), `check_skip_views`,
     `report_views`, `render_views` (the four parts and the appendix);
-  - `evaluation/views_summary.py`: `summary_view`, `baseline_table`, `how_to_read`;
-  - `evaluation/views.py`: the core and extended views of the metrics, `CALIBRATION_CHARTS` (per
+  - `evaluation/views/summary.py`: `summary_view`, `baseline_table`, `how_to_read`;
+  - `evaluation/views/core.py`: the core and extended views of the metrics, `CALIBRATION_CHARTS` (per
     task the calibration chart; the calibration metrics, the events note's floor, the strata
     metrics and the summary's task statement are `TASK_SPECS` entries), `interval_text`,
     `wide_metrics`;
-  - `evaluation/views_importance.py`: the importance view; `evaluation/views_explain.py`: the
+  - `evaluation/views/importance.py`: the importance view; `evaluation/views/explain.py`: the
     five other explanation views;
-  - `evaluation/card.py`: `check_card_inputs`, `build_card`; the `RunFolder` they pass is
+  - `evaluation/records/card.py`: `check_card_inputs`, `build_card`; the `RunFolder` they pass is
     `run_artifacts.py`'s.
 - Reading order for review: `render_report`, then one chart primitive against the chart rules, then
   `choices_block`; for M2.3, `report_views` and `render_views`, then `summary_view`, then
@@ -659,7 +659,7 @@ def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -
 def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure: ...
 def render_card(card: dict) -> str: ...                            # reporting/card.py
 
-# evaluation/report.py and evaluation/card.py
+# evaluation/views/report.py and evaluation/records/card.py
 def check_skip_views(cfg: UseCaseConfig) -> None: ...
 def report_views(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict: ...
 def render_views(views: dict[str, list], meta: dict, resolved: UseCaseConfig, log: list[dict],

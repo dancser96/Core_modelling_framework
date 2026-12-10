@@ -1,7 +1,7 @@
 """The model results report's own core and extended views: the metrics, the curves and the
 calibration, the strata, Training's sign-off and search, the thresholds and validation on test
 clients only (docs/components/reporting.md "The model results report"); the summary is
-`views_summary.py`'s.
+`views/summary.py`'s.
 
 Each view is `(tables, meta, resolved) -> list` of blocks, read from Evaluation's stored tables,
 its meta (`evaluation.json`) and the resolved config only; views 12 and 13 read Training's
@@ -9,7 +9,7 @@ its meta (`evaluation.json`) and the resolved config only; views 12 and 13 read 
 `run_artifacts.TRAINING_SIGNOFF` and `TRAINING_TRIALS`. A value prints with its
 client-bootstrap interval in one cell (`interval_text`), a reason where a cell is not available,
 and a row below `strata.min_events` greyed, never hidden. The explanation views are
-`views_importance.py`'s and `views_explain.py`'s; the compatibility table and the page are
+`views/importance.py`'s and `views/explain.py`'s; the compatibility table and the page are
 `report.py`'s.
 """
 
@@ -19,8 +19,12 @@ from functools import partial
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.slices import CAPTURE_DEPTHS, slice_wording
-from core_modelling.evaluation.tables import VALIDATION_TEST_CLIENTS, metric_key, pooled_metrics
+from core_modelling.evaluation.metrics.slices import CAPTURE_DEPTHS, slice_wording
+from core_modelling.evaluation.metrics.tables import (
+    VALIDATION_TEST_CLIENTS,
+    metric_key,
+    pooled_metrics,
+)
 from core_modelling.reporting.formats import COUNT, SHARE, plain_number
 from core_modelling.reporting.html import paragraph, style_table
 from core_modelling.reporting.model_charts import (

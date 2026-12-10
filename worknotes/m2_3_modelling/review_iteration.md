@@ -1114,3 +1114,42 @@ you'd build and test before we close this review?"
   A179 are confirmed. No default of iteration 2 is open. The closing list was answered in
   chat and waits for the EDS's go.
 
+
+**The EDS (2026-12-10):** "Okay, do everything except for Build 4. (worknotes handled after
+this). Make sure you update local cc_acquisition as well with the changes, add the protected
+feature there as well (feel free to pick one which makes sense). Try to finish it in maximum
+of three hours and be reasonable at model picks and token usage."
+- **Built:**
+  - Q720 as an unconditional refusal: a `training.search_space` parameter that names columns
+    by position (`COLUMN_INDEXED_PARAMETERS`) fails at config load. **A183 (default, stricter
+    than the answer):** not only while a selection rule is on, because drop and refit narrows
+    the frame with every rule off too; the conditional form would have needed Q706's skip as
+    well. The EDS may ask for the conditional form.
+  - Q716: `training/` into `features/`, `fitting/`, `records/`; `evaluation/` into `metrics/`,
+    `explanation/`, `views/` (`core.py`, `summary.py`, `explain.py`, `importance.py`,
+    `report.py`), `records/`; `run.py` and `compare.py` stay on top. A move, no logic change;
+    `check_card_inputs`' public path is now `core_modelling.evaluation.records.card`.
+  - 0.6.0; `docs/UPDATES.md` and `docs/roadmap.md` synced; the doc-writer's Evaluation,
+    reporting and ledger text read in full, nothing to fix.
+  - `conf/local/cc_acquisition.yml` protects `casa_bal` (loses its redundancy cluster) and
+    `product_cnt` (no split in `r004`).
+- **Tested:**
+  - Determinism: `r005` (command line) and `r006` (notebook 04) on the same config have the
+    same model hash, feature signature, recipe hash and per-run ledger.
+  - Protected features: `casa_bal` shows `cluster_outcome: protected` and stays in the model
+    (5 splits). `product_cnt` got one split in this model, so the `unused` rule passed it; the
+    rule's `protected` outcome has still run in unit tests only. 33 final features (37
+    searched, 4 dropped by `unused` in 2 fits); test AUC 0.7907, log loss 0.09643 (`r004`:
+    0.7904, 0.09637); no Evaluation warning.
+  - Regression end to end (card spend of holders, the tests' variant on the canonical data, 50
+    trials, EDA to Evaluation through the CLI, in the scratchpad): no warning in Training or
+    Evaluation; 128 candidates, floor −24, cluster −48, prune −3, `unused` −12, 41 final; the
+    fold RMSE is 16,569 on the searched list and 16,610 on the final one (+0.25%, inside one
+    fold standard deviation of a drop-and-refit row); test R² 0.767, validation 0.740.
+  - The importance view in headless Chrome (`r004`): both loss charts and the family table
+    render; the family table's "shuffled" column wraps because the members column takes the
+    width (cosmetic, not changed).
+  - The full suite, once, on the final code: 1,376 passed in 29 minutes, 16 deselected (15
+    by the repo's own marker, plus `test_notebooks_are_committed_without_outputs`, which fails
+    until the outputs of notebooks 04 and 05 are cleared before a commit); `ruff check .`
+    clean.

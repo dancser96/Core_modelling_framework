@@ -1,4 +1,4 @@
-"""Evaluation's metric tables, slices, baselines and drift reference (evaluation/tables.py,
+"""Evaluation's metric tables, slices, baselines and drift reference (evaluation/metrics/tables.py,
 slices.py, baselines.py, drift_reference.py) on score cells built from constructed rows with
 `cells_oracle.cells_from_rows`, replicates stacked with Poisson client weights; two Spark tests
 for the baselines' columns."""
@@ -18,7 +18,7 @@ from sklearn.metrics import log_loss
 
 from core_modelling.artifacts import STAGE_SCHEMA_VERSIONS
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.baselines import (
+from core_modelling.evaluation.metrics.baselines import (
     NULL_SCORE,
     RAW_FEATURE,
     add_baselines,
@@ -28,14 +28,14 @@ from core_modelling.evaluation.baselines import (
     compare_baselines,
     describe_baseline_columns,
 )
-from core_modelling.evaluation.drift_reference import _feature_shares, build_drift_reference
-from core_modelling.evaluation.tables import MEAN, metric_rows, metric_tables
+from core_modelling.evaluation.metrics.tables import MEAN, metric_rows, metric_tables
+from core_modelling.evaluation.records.drift_reference import _feature_shares, build_drift_reference
 from core_modelling.run_artifacts import ANALYSIS_COLUMNS, read_analysis_copy
 from core_modelling.statistics.distributions import psi
 from core_modelling.statistics.metrics import binary_metrics, binned_concordance
 from core_modelling.statistics.score_cells import POOLED, bin_quantiles
 from core_modelling.tasks import TASK_SPECS
-from core_modelling.training.gate import Analysis, save_analysis
+from core_modelling.training.features.gate import Analysis, save_analysis
 
 BINARY_GRID = TASK_SPECS["binary"]["score_grid"]
 REGRESSION_GRID = TASK_SPECS["regression"]["score_grid"]

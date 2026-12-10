@@ -19,7 +19,7 @@ from core_modelling.model.calibration import apply_calibration
 from core_modelling.run_artifacts import BASE_COLUMN, CONTRIBUTION_SUFFIX, EXPLANATION_ROWS
 from core_modelling.sources import KEYS
 from core_modelling.statistics.losses import mean_fold_loss, metric_value, row_concordance
-from core_modelling.training.fold_models import FOLD_COLUMN, out_of_fold_loss
+from core_modelling.training.fitting.fold_models import FOLD_COLUMN, out_of_fold_loss
 
 # Stored with the train-side numbers, so nobody reads them as a test result
 OPTIMISM_NOTE = (

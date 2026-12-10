@@ -2,19 +2,19 @@
 
 A scorer's cells hold one row per part, period, the columns of `by`, score bin and target bin,
 with the sums the metrics need, each row weighted by its client's weight (1 at replicate 0, a
-Poisson draw in a bootstrap replicate). The Spark aggregate (`evaluation/cells.py`) builds them
-over the scored rows with a known target, with a `replicate` column; `pool_cells` sums a `by`
+Poisson draw in a bootstrap replicate). The Spark aggregate (`evaluation/metrics/cells.py`) builds
+them over the scored rows with a known target, with a `replicate` column; `pool_cells` sums a `by`
 column's levels away (the `all` cells from the `split` ones). Score bins are quantile bins of
 the scorer's column, cut once per scorer over those rows at `bin_quantiles` (the task's
 `score_grid` in `tasks.TASK_SPECS`, with its `strata_step` and `tail_start`, which the callers
 pass in: this module imports no task), narrowing towards the top rows, where the average
 precision and the top slices are read; `narrowest_bin` is the finest bin's share, of which a
-slice spans a few at least (`evaluation/slices.py::MIN_SLICE_BINS`). A regression target's bins
-are EDA's (`tasks.TARGET_BINS`, zero its own bin).
+slice spans a few at least (`evaluation/metrics/slices.py::MIN_SLICE_BINS`). A regression
+target's bins are EDA's (`tasks.TARGET_BINS`, zero its own bin).
 
 The sums are taken per row, so the log loss, the Brier score, the errors and the deviance are
 exact, and only the rank metrics, the slices, the curves and the calibration slope carry the
-binning's tolerance. `loss_sum` is the sum of one of `evaluation/cells.py`'s `ROW_LOSSES`,
+binning's tolerance. `loss_sum` is the sum of one of `evaluation/metrics/cells.py`'s `ROW_LOSSES`,
 named by the caller, and `link_sum` the clipped score's logit, filled for the log loss only (a
 probability): both are null for a scorer without such a loss. Pure pandas and numpy.
 """

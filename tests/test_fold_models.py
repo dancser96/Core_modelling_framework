@@ -18,7 +18,7 @@ from scipy.special import expit
 from core_modelling.config import UseCaseConfig
 from core_modelling.model.calibration import uncalibrated
 from core_modelling.model.families import FAMILIES
-from core_modelling.training.fold_models import (
+from core_modelling.training.fitting.fold_models import (
     FOLD_COLUMN,
     every_dealing_loss,
     fit_final_model,

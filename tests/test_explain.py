@@ -29,8 +29,8 @@ from test_bundle import (
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, Roots
-from core_modelling.evaluation import explain
-from core_modelling.evaluation.explain import (
+from core_modelling.evaluation.explanation import explain
+from core_modelling.evaluation.explanation.explain import (
     PDP_COLUMNS,
     all_null_features,
     collect_explanation_sample,

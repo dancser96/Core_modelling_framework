@@ -229,8 +229,10 @@ training:
   # begins (left out: the default start below). Refused, in any case: a class weight
   # (scale_pos_weight, is_unbalance, class_weight, class_weights, auto_class_weights): use
   # sampling; a parameter the framework sets for every fit (objective, the seeds, the threads,
-  # monotone_constraints, the categorical declarations, missing): use its training field. The
-  # default spaces, as an override writes them:
+  # monotone_constraints, the categorical declarations, missing): use its training field; a
+  # parameter that names columns by position (interaction_constraints, ignored_features, …):
+  # selection drops columns, so a position would name another one. The default spaces, as an
+  # override writes them:
   search_space: {}
   # search_space:
   #   lgbm:

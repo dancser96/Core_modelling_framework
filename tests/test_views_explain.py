@@ -3,7 +3,7 @@ each view builds for both tasks, the partial dependence chart draws a numeric an
 the beeswarm's rows are seeded and capped, the waterfall labels read `feature = value`, the
 statistics read the sampled rows only, a table not computed, or not whole, shows its reason,
 the importance view's loss rises say which are not available and which features and families
-are measurable (`views_importance.py`), and the effects view draws only the features against
+are measurable (`views/importance.py`), and the effects view draws only the features against
 EDA."""
 
 from collections.abc import Callable
@@ -16,10 +16,13 @@ import pytest
 from pandas.io.formats.style import Styler
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation import views_explain as views
-from core_modelling.evaluation import views_importance as importance
-from core_modelling.evaluation.effects import EFFECTS, effect_table
-from core_modelling.evaluation.permutation import PERMUTATION_COLUMNS, permutation_unavailable
+from core_modelling.evaluation.explanation.effects import EFFECTS, effect_table
+from core_modelling.evaluation.explanation.permutation import (
+    PERMUTATION_COLUMNS,
+    permutation_unavailable,
+)
+from core_modelling.evaluation.views import explain as views
+from core_modelling.evaluation.views import importance
 from core_modelling.reporting.blocks import not_available
 from core_modelling.reporting.explain_charts import ROW_CAP, pdp_ice_chart
 from core_modelling.reporting.html import paragraph

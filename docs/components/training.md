@@ -122,19 +122,20 @@ Every later stage reads the run folder through one contract check, without Train
 `autonomous` it runs a missing EDA or Feature Checks first ([the gate](#the-gate), item 5).
 
 ### Function structure
-`src/core_modelling/training/`:
-- `search_space.py`: the ranges, starts, constants and FLAML's fixed switches as data, and the
-  one parameter rule; `search.py`: the search's contract (one search per family on its budget,
-  its checks, the best family, the judged-model check); `automl.py`: FLAML's side (the
-  splitter, the space and settings, the metric, the frame each family gets, the log read back);
-- `gate.py`: the gate, the feature set in force, the reserved-name, panel and target checks,
-  the `analysis/` copy's write;
-- `train_data.py`: the encoder fitted on train, the frame encoded and screened before the run
-  number, selection finished after it, the `unused` rule's refits; `train_statistics.py`: the
-  train-split statistics; `selection.py`: the four rules and the protected features;
-- `fold_models.py` (the fold models of every dealing, the final model), `calibrate.py` and
-  `drop_refit.py`; `run_bundle.py`: the bundle written, reloaded and checked;
-- `ledger_run.py`: the per-run ledger and its warnings; `signoff.py`: the sign-off table;
+`src/core_modelling/training/`, in three role subfolders and the stage:
+- `fitting/`: `search_space.py`: the ranges, starts, constants and FLAML's fixed switches as
+  data, and the one parameter rule; `search.py`: the search's contract (one search per family on
+  its budget, its checks, the best family, the judged-model check); `automl.py`: FLAML's side
+  (the splitter, the space and settings, the metric, the frame each family gets, the log read
+  back); `fold_models.py` (the fold models of every dealing, the final model), `calibrate.py`
+  and `drop_refit.py`;
+- `features/` (what a fit may see): `gate.py`: the gate, the feature set in force, the
+  reserved-name, panel and target checks, the `analysis/` copy's write; `train_data.py`: the
+  encoder fitted on train, the frame encoded and screened before the run number, selection
+  finished after it, the `unused` rule's refits; `train_statistics.py`: the train-split
+  statistics; `selection.py`: the four rules and the protected features;
+- `records/` (what Training writes): `run_bundle.py`: the bundle written, reloaded and checked;
+  `ledger_run.py`: the per-run ledger and its warnings; `signoff.py`: the sign-off table;
   `tables.py`: the `oof` table, the explanation sample, the train-side metrics;
 - `run.py`: `run_training`, which orchestrates only.
 
@@ -516,6 +517,10 @@ The encoder's codes, the four families' functions, their formats and the loader'
     of the class balance, the declared sampling with its one keep fraction (§4.12); a weight
     would be a second change it does not know about. The message points to `sampling:
     negative_downsampling`.
+    A parameter that names columns by position (`interaction_constraints`,
+    `ignored_features` and their like, `COLUMN_INDEXED_PARAMETERS`) is refused at load too:
+    selection and drop and refit fit the model on fewer columns, where a position would name
+    another column.
 
 ### Selection
 Automated selection runs at every level, on the train split only (D-140 (e)), in three parts:
@@ -946,7 +951,7 @@ can defend.
    stored for the train–test gap Evaluation shows (D-106), and so is each train row's in-sample
    score (the `oof` table's `score_in_sample`), from which Evaluation takes a regression's
    train concordance on test's cells ([evaluation](evaluation.md)).
-4. **The bundle** is written by `write_run_bundle` (`training/run_bundle.py`): `write_bundle`
+4. **The bundle** is written by `write_run_bundle` (`training/records/run_bundle.py`): `write_bundle`
    writes it, and it is loaded once and self-checked by `check_bundle` on 1,000 train rows
    (`SELF_CHECK_ROWS`;
    [model bundle](model_bundle.md#how-one-bundle-is-written-loaded-and-scored)); then the grid
@@ -1129,10 +1134,10 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
   are none: regression is a continuous target fitted by the same four tree families.
 
 ### Code map
-- `training/search_space.py`: rules as data (`RANGES`, the bounded ranges and starts per
+- `training/fitting/search_space.py`: rules as data (`RANGES`, the bounded ranges and starts per
   family; `CONSTANTS`, every other parameter FLAML would search, at the library's default;
   `FLAML_SWITCHES`), `family_space`, `start_configuration`, `fit_parameters`.
-- `training/search.py`: the search's contract: `checked_space`, `check_spaces` (the names
+- `training/fitting/search.py`: the search's contract: `checked_space`, `check_spaces` (the names
   only), `raised_trials_warning`, `check_search` (its refusals and warnings),
   `search_families` (`Search`, whose `recorded_parameters` drop the thread count for the
   recipe and `training.json`, and whose `warnings` carry `check_search`'s) with `_search_one`
@@ -1140,37 +1145,37 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
   configuration's parameters for a narrower frame). `asked_budget` (the trial budget per
   family as the config asks it) and `split_budget` (as it runs, raised to two) are in
   `config/schema.py`, beside the config fields they read.
-- `training/automl.py`: FLAML's side: `fold_splitter` (`ClientFolds`), `search_metric`,
+- `training/fitting/automl.py`: FLAML's side: `fold_splitter` (`ClientFolds`), `search_metric`,
   `build_search_space`, `flaml_settings` (`FIT_ARGUMENTS`, `NOT_CONSTANTS`), `SEARCH_FRAMES`
   (the frame each family's search gets), `search_family`, `read_trials`.
-- `training/gate.py`: `read_analysis` (`Analysis`), `check_analysis_columns`, `feature_set`
+- `training/features/gate.py`: `read_analysis` (`Analysis`), `check_analysis_columns`, `feature_set`
   (`_protected_out_warnings`), `check_reserved_names`, `check_target_range`, `check_panel`,
   `save_analysis`.
-- `training/train_data.py`: `fit_train_encoder`, `encode_and_screen` (`Screened`),
+- `training/features/train_data.py`: `fit_train_encoder`, `encode_and_screen` (`Screened`),
   `finish_selection` (`TrainData`; `_pruning_warnings`), `drop_unused_features` (the `unused`
-  rule's refits; `_narrowed`); `training/train_statistics.py`:
+  rule's refits; `_narrowed`); `training/features/train_statistics.py`:
   `train_statistics` (its columns `null_se` and `null_pattern` among them);
-  `training/selection.py`: `screen_features`, `protected_features`, `prune_features`,
+  `training/features/selection.py`: `screen_features`, `protected_features`, `prune_features`,
   `apply_floor` (`_null_carriers`, one null pattern's carrier; `_cleared_patterns`, the null
   patterns that clear the floor), `apply_cluster_rule` (`_promised_patterns`, the cleared
   patterns the floor acted on),
   `prune_by_importance` (`NOISE_COLUMNS`, `PRUNING_MODEL`, `COLUMNS_PER_TREE`,
   `OFFERS_PER_COLUMN`; `_noise_shares` per draw, per row or per client, and `_hits`),
   `apply_unused_rule`.
-- `training/fold_models.py`: `fit_fold_models` (its `explain` switch), `every_dealing_loss`,
+- `training/fitting/fold_models.py`: `fit_fold_models` (its `explain` switch), `every_dealing_loss`,
   `fit_final_model`, `features_in_model` (the one definition of a feature without a split),
-  `out_of_fold_loss`; `training/drop_refit.py`: `drop_and_refit` (`DROP_REFIT_TOP`),
-  `feature_families`; `training/calibrate.py`: `calibrate`; `statistics/calibration.py`:
+  `out_of_fold_loss`; `training/fitting/drop_refit.py`: `drop_and_refit` (`DROP_REFIT_TOP`),
+  `feature_families`; `training/fitting/calibrate.py`: `calibrate`; `statistics/calibration.py`:
   `fit_platt`, `fit_beta`, `prior_shift_offset`, `level_factor`; the calibration entries of
   `TASK_SPECS` in `tasks.py` (`calibration_fits`, `calibration_loss`, and the view's
   `calibration_table_columns` and `calibration_table_caption`); `model/calibration.py`:
   `check_order_kept`, which `calibrate` applies to every fitted method;
   `statistics/losses.py`: `LOSSES`, `metric_loss`, `mean_fold_loss`, `metric_value`,
   `row_concordance`.
-- `training/ledger_run.py`: `build_run_ledger`, `ledger_warnings`, `client_noise_warnings`
+- `training/records/ledger_run.py`: `build_run_ledger`, `ledger_warnings`, `client_noise_warnings`
   (`CLIENT_NOISE_SHARE`), `save_run_ledger`;
-  `training/signoff.py`: `signoff_table`; `training/tables.py`: `oof_table`,
-  `explanation_sample`, `train_metrics`; `training/run_bundle.py`: `write_run_bundle`
+  `training/records/signoff.py`: `signoff_table`; `training/records/tables.py`: `oof_table`,
+  `explanation_sample`, `train_metrics`; `training/records/run_bundle.py`: `write_run_bundle`
   (`SELF_CHECK_ROWS`), the bundle written, reloaded, self-checked and grid-checked.
 - `run_artifacts.py`: the run folder as every later stage reads it: `open_run_folder`
   (`RunFolder`) and the contract it checks ([model bundle](model_bundle.md#the-contract-in-detail)),

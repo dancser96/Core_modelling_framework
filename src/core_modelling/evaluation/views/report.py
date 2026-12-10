@@ -11,13 +11,13 @@ is one row.
 page (summary, core, extended, appendix). A view reads the stored tables and the meta only, so a
 page can be rendered again from `evaluation/` without Spark; the appendix opens with how to read
 the report and adds the stage's log (`log.json`) and the audit log's entries. The views are
-`views_summary.py`'s, `views.py`'s, `views_importance.py`'s and `views_explain.py`'s.
+`views/summary.py`'s, `views/core.py`'s, `views/importance.py`'s and `views/explain.py`'s.
 """
 
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.views import (
+from core_modelling.evaluation.views.core import (
     capture_view,
     curves_view,
     distribution_view,
@@ -29,15 +29,15 @@ from core_modelling.evaluation.views import (
     thresholds_view,
     validation_clients_view,
 )
-from core_modelling.evaluation.views_explain import (
+from core_modelling.evaluation.views.explain import (
     beeswarm_view,
     effects_all_view,
     effects_view,
     pdp_ice_view,
     waterfalls_view,
 )
-from core_modelling.evaluation.views_importance import importance_view
-from core_modelling.evaluation.views_summary import how_to_read, summary_view
+from core_modelling.evaluation.views.importance import importance_view
+from core_modelling.evaluation.views.summary import how_to_read, summary_view
 from core_modelling.reporting.blocks import appendix, not_available
 from core_modelling.reporting.formats import COUNT
 from core_modelling.reporting.html import render_report, style_table

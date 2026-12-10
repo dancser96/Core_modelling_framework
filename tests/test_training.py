@@ -52,7 +52,7 @@ from core_modelling.runs import list_runs, show_run
 from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.statistics.losses import mean_fold_loss
 from core_modelling.training import run_training
-from core_modelling.training.gate import Analysis, save_analysis
+from core_modelling.training.features.gate import Analysis, save_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = {

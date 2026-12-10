@@ -24,7 +24,7 @@ from sklearn.metrics import (
 )
 
 from core_modelling.config.schema import Slices
-from core_modelling.evaluation.slices import MIN_SLICE_BINS, narrowest_slice
+from core_modelling.evaluation.metrics.slices import MIN_SLICE_BINS, narrowest_slice
 from core_modelling.statistics.calibration import UNPENALISED
 from core_modelling.statistics.losses import row_concordance
 from core_modelling.statistics.metrics import (

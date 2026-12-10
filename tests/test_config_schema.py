@@ -1020,6 +1020,20 @@ def test_parameters_the_framework_sets_refused(
     assert message in error
 
 
+@pytest.mark.parametrize(
+    ("family", "parameter"),
+    [("xgboost", "interaction_constraints"), ("catboost", "Ignored_Features")],
+)  # fmt: skip
+def test_column_positions_refused(tmp_path: Path, raw: dict, family: str, parameter: str) -> None:
+    """A parameter naming columns by position is refused, in any case and with every selection
+    rule off: drop and refit narrows the frame too."""
+    raw["training"]["search_space"] = {family: {parameter: {"value": "[[0, 1]]"}}}
+    raw["training"]["selection"] = {"cluster": False, "floor_z": None, "prune": False}
+    message = _error(tmp_path, raw)
+    assert f"training.search_space.{family} sets ['{parameter}']" in message
+    assert "names columns by position" in message
+
+
 def test_lgbm_monotone_methods_that_break_the_constraint_refused(tmp_path: Path, raw: dict) -> None:
     """`advanced` broke the constraint; `intermediate` with `colsample_bynode` falls back to
     `basic`; `intermediate` alone loads."""

@@ -22,7 +22,7 @@ from core_modelling import __version__
 from core_modelling.artifacts import utc_now
 from core_modelling.config.replay import check_resolved
 from core_modelling.config.schema import UseCaseConfig
-from core_modelling.evaluation.tables import VALIDATION_TEST_CLIENTS
+from core_modelling.evaluation.metrics.tables import VALIDATION_TEST_CLIENTS
 from core_modelling.model.bundle import Bundle
 from core_modelling.periods import period_spec
 from core_modelling.reporting.card import CARD_SCHEMA_VERSION, CARD_SECTIONS

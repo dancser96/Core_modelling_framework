@@ -25,7 +25,7 @@ from core_modelling.model.bundle import THREAD_PARAMS
 from core_modelling.model.families import FAMILIES, check_params, check_searched
 from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.losses import metric_value
-from core_modelling.training.automl import (
+from core_modelling.training.fitting.automl import (
     NOT_CONSTANTS,
     SEARCH_FRAMES,
     ClientFolds,
@@ -34,7 +34,11 @@ from core_modelling.training.automl import (
     read_trials,
     search_family,
 )
-from core_modelling.training.search_space import family_space, fit_parameters, start_configuration
+from core_modelling.training.fitting.search_space import (
+    family_space,
+    fit_parameters,
+    start_configuration,
+)
 
 # XGBoost's float32 margins move a fold loss by about 1e-10; a trial FLAML cut short by far more
 LOSS_TOLERANCE = 1e-6
@@ -72,8 +76,7 @@ def rebuild_parameters(
     the family's fixed parameters recomputed for that frame's `encoder` and `monotone`
     constraints, so no constraint or categorical list of the searched frame survives, with the
     space and the best trial's searched values over them (`fit_parameters`, as the search built
-    the kept ones). A column-indexed parameter a config sets in `training.search_space`
-    (XGBoost's `interaction_constraints`, CatBoost's `ignored_features`) is passed as written."""
+    the kept ones). No parameter names a column by position here: the config refuses those."""
     training = cfg.training
     fixed = FAMILIES[search.family].fixed_params(
         cfg.task, training.objective, encoder, monotone, training.seed, threads,

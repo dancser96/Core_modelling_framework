@@ -1,7 +1,7 @@
 """The score cells from rows in pandas: the tests' oracle for the Spark aggregate.
 
 `cells_from_rows` sums one replicate's rows, already binned, into the cells
-`evaluation/cells.py::score_cells` collects from Spark, with the same row losses written in
+`evaluation/metrics/cells.py::score_cells` collects from Spark, with the same row losses written in
 numpy. The Spark mirror test holds the two together, and the metric tests build their cells
 here; `test_metrics.py` ties each row loss's mean to scikit-learn's metric of that name.
 """
@@ -56,7 +56,7 @@ def _poisson_deviance(target: np.ndarray, score: np.ndarray) -> np.ndarray:
     return 2 * (xlogy(target, target / score) - target + score)
 
 
-# The oracle's row losses, by the names `evaluation/cells.py::ROW_LOSSES` gives them
+# The oracle's row losses, by the names `evaluation/metrics/cells.py::ROW_LOSSES` gives them
 ORACLE_LOSSES = {
     "log_loss": _log_loss,
     "tweedie_deviance": _tweedie_deviance,

@@ -36,21 +36,21 @@ from core_modelling.statistics.calibration import (
     prior_shift_offset,
 )
 from core_modelling.statistics.losses import metric_loss
-from core_modelling.training.calibrate import _level_warning, calibrate
-from core_modelling.training.fold_models import (
+from core_modelling.training.features.train_data import TrainData
+from core_modelling.training.fitting.calibrate import _level_warning, calibrate
+from core_modelling.training.fitting.fold_models import (
     FOLD_COLUMN,
     every_dealing_loss,
     fit_final_model,
     fit_fold_models,
 )
+from core_modelling.training.fitting.search import Search
 from core_modelling.training.run import (
     Opened,
     OutOfFold,
     _fit_out_of_fold,
     _judged_fold_models,
 )
-from core_modelling.training.search import Search
-from core_modelling.training.train_data import TrainData
 
 ROWS = 20_000
 ROWS_PER_CLIENT = 4

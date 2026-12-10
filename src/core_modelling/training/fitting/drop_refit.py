@@ -26,9 +26,9 @@ from core_modelling.model.encoder import select_encoder
 from core_modelling.run_artifacts import DROP_REFIT_COLUMNS, FAMILY_ASSOCIATION
 from core_modelling.statistics.association import association_table, cluster_features
 from core_modelling.statistics.losses import fold_losses
-from core_modelling.training.fold_models import FOLD_COLUMN, fit_fold_models
-from core_modelling.training.search import Search, rebuild_parameters
-from core_modelling.training.train_data import TrainData, narrow_features
+from core_modelling.training.features.train_data import TrainData, narrow_features
+from core_modelling.training.fitting.fold_models import FOLD_COLUMN, fit_fold_models
+from core_modelling.training.fitting.search import Search, rebuild_parameters
 
 # One refit costs K fits of the kept model, so only the units with the largest contribution
 # share are refitted, per level: past the first twenty the share, and what dropping one could

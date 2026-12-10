@@ -282,7 +282,7 @@ built.
     in M2.2, pointing at `statistics/` for the statistics; Training's calibration entries and
     Evaluation's metrics, score grid and report wording in M2.3). Two dicts of functions stay
     beside their functions, since `tasks.py` must not import the reporting side:
-    `evaluation/views.py`'s `CALIBRATION_CHARTS` and `reporting/training_views.py`'s
+    `evaluation/views/core.py`'s `CALIBRATION_CHARTS` and `reporting/training_views.py`'s
     `CALIBRATION_LINES`
   - `sources.py`: `KEYS` and `HELPER_COLUMNS` (`target`, `split`, `eligible`, `part`, `cv_fold`);
     `source_name`, `source_keys` and `feature_source_names` for a source entry (a name or
@@ -350,31 +350,32 @@ built.
   - `run_artifacts.py`: what Training wrote into a run folder, as every later stage reads it:
     the run folder's contract (`open_run_folder`), its readers, and the names the writing and
     the reading side share ([model bundle](components/model_bundle.md#the-run-folders-contract))
-  - `training/`: `search_space.py` (the ranges, starts, constants and FLAML's switches as
-    data), `search.py` (one search per family and its checks), `automl.py` (FLAML's side:
-    the splitter, the settings, the log read back), `gate.py` (the gate, the count and kind
-    checks, the `analysis/` copy), `train_data.py` (the encoder on train, the frame encoded and
-    selected), `train_statistics.py` and `selection.py` (the four rules), `fold_models.py`,
-    `drop_refit.py` (drop and refit: the loss the kept model's fold models lose without one
-    redundancy cluster or one family of associated features),
-    `calibrate.py`, `ledger_run.py` (the per-run ledger), `signoff.py` (the sign-off table),
-    `tables.py`, `run.py` (`run_training`); the predefined path (Optuna) later
+  - `training/`, in role subfolders: `fitting/` (`search_space.py`: the ranges, starts,
+    constants and FLAML's switches as data; `search.py`: one search per family and its checks;
+    `automl.py`: FLAML's side, the splitter, the settings, the log read back; `fold_models.py`;
+    `drop_refit.py`: drop and refit, the loss the kept model's fold models lose without one
+    redundancy cluster or one family of associated features; `calibrate.py`), `features/`
+    (`gate.py`: the gate, the count and kind checks, the `analysis/` copy; `train_data.py`: the
+    encoder on train, the frame encoded and selected; `train_statistics.py` and `selection.py`:
+    the four rules), `records/` (`ledger_run.py`: the per-run ledger; `run_bundle.py`;
+    `signoff.py`: the sign-off table; `tables.py`) and `run.py` (`run_training`); the
+    predefined path (Optuna) later
     ([training](components/training.md#function-structure)). Nothing outside `training/`
     imports from it but `run.py`, for `run_training`, so a run folder is read without
     Training's code or FLAML (two tests in `tests/test_code_rules.py`)
   - `evaluation/` (built, M2.3 step 3; [evaluation](components/evaluation.md)):
-    - `run.py` (`run_evaluation`: orchestrates only), `scores.py` (the one scoring pass and the
-      scores table), `cells.py` (the score cells in Spark, with the bootstrap weights),
-      `tables.py` (one scorer's cells as the metric tables with intervals), `slices.py` (the
-      slices and the strata's list composition), `baselines.py` (the baselines chosen, scored
-      and compared with the model);
-    - `drift_reference.py` (Monitoring's yardstick and its sidecar), `explain.py` (the
-      explanation tables), `permutation.py` (permutation importance per cluster and per family), `effects.py`
-      (the effect features, the model's mean contribution per EDA group beside EDA's lift),
-      `card.py` (`check_card_inputs`, `build_card`: the model card's facts);
-    - `views.py`, `views_summary.py`, `views_importance.py` and `views_explain.py` (the report's
-      views), `report.py`
-      (the compatibility table and the page), `compare.py` (`compare_runs`)
+    - `run.py` (`run_evaluation`: orchestrates only) and `compare.py` (`compare_runs`);
+    - `metrics/`: `scores.py` (the one scoring pass and the scores table), `cells.py` (the
+      score cells in Spark, with the bootstrap weights), `tables.py` (one scorer's cells as the
+      metric tables with intervals), `slices.py` (the slices and the strata's list
+      composition), `baselines.py` (the baselines chosen, scored and compared with the model);
+    - `explanation/`: `explain.py` (the explanation tables), `permutation.py` (permutation
+      importance per cluster and per family), `effects.py` (the effect features, the model's
+      mean contribution per EDA group beside EDA's lift);
+    - `views/`: `core.py`, `summary.py`, `importance.py` and `explain.py` (the report's views)
+      and `report.py` (the compatibility table and the page);
+    - `records/`: `card.py` (`check_card_inputs`, `build_card`: the model card's facts),
+      `drift_reference.py` (Monitoring's yardstick and its sidecar) and `meta.py`
   - `lifecycle/`: register, promote, deploy, registry records
   - `inference/`: scoring, batch outputs, manifests
   - `monitoring/`: health, drift, outcome joins, impact vs baselines
@@ -435,7 +436,7 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 | `list_runs(cfg, entity, env)`, `show_run(cfg, entity, env, run)` (the arguments in the stages' order since 0.5.0, `env` moved from first to last, renamed in place, no alias: D-007 (c)), `sign_off`; CLI `decide --sign-off --run r007 --reason …`, `runs`, `show-run` | `core_modelling.runs`, `python -m core_modelling` | 0.4.0 (built in M2.3 major step 1, for review; [model bundle](components/model_bundle.md#interface)); argument order 0.5.0 |
 | `run_training` (each call trains a new numbered run); CLI `run <config>… --stages training`: at `autonomous` it first runs a missing EDA or Feature Checks (D-132); `--stages training evaluation` trains a new run and evaluates it | `core_modelling.training`, `python -m core_modelling run` | 0.4.0 (built 2026-11-16, M2.3 major step 2; [training](components/training.md)) |
 | `run_evaluation(cfg, entity, env, spark, run=None) -> StageResult` (`run` names the trained run, else the latest of the data definition; writes `evaluation/` whole), `compare_runs(cfg, entity, env, spark, run_a, run_b) -> dict[str, pd.DataFrame]` (small tables; writes nothing) | `core_modelling.evaluation` | 0.4.0 (built 2026-11-17, M2.3 major step 3; [evaluation](components/evaluation.md)) |
-| `check_card_inputs(run_folder, resolved) -> RunFolder` (refuses a run folder the model card cannot be built from, through the run folder's contract; returns what it read as a `RunFolder`, the type defined in `core_modelling.run_artifacts`) | `core_modelling.evaluation.card` | 0.4.0 ([evaluation](components/evaluation.md#interface)); returns `RunFolder` 0.5.0 |
+| `check_card_inputs(run_folder, resolved) -> RunFolder` (refuses a run folder the model card cannot be built from, through the run folder's contract; returns what it read as a `RunFolder`, the type defined in `core_modelling.run_artifacts`) | `core_modelling.evaluation.records.card` | 0.4.0 ([evaluation](components/evaluation.md#interface)); returns `RunFolder` 0.5.0; the module moved from `core_modelling.evaluation.card` in 0.6.0, in place, no alias (D-007 (c)) |
 | `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 
 ## Artifact inventory

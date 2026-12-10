@@ -37,9 +37,9 @@ from core_modelling.config.audit_log import read_resolved_config
 from core_modelling.config.identities import data_definition_hash, short
 from core_modelling.config.schema import split_budget
 from core_modelling.environment import EnvironmentConfig, models_dir
-from core_modelling.evaluation.cells import score_cells, score_edges, scorer_loss
-from core_modelling.evaluation.scores import SCORES_FOLDER
-from core_modelling.evaluation.tables import (
+from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
+from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
+from core_modelling.evaluation.metrics.tables import (
     SUPPORT,
     VALIDATION_TEST_CLIENTS,
     Metric,

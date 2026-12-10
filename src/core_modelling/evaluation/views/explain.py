@@ -1,27 +1,27 @@
 """The model results report's explanation views beside importance: beeswarm, effects against
 EDA, waterfalls, every effect feature and partial dependence (docs/components/reporting.md "The
-model results report", views 9 to 11, 15 and 16); importance, view 8, is `views_importance.py`'s.
+model results report", views 9 to 11, 15 and 16); importance, view 8, is `views/importance.py`'s.
 
-Each view is a `View` of `evaluation/report.py`: it reads only Evaluation's stored tables, its
+Each view is a `View` of `evaluation/views/report.py`: it reads only Evaluation's stored tables, its
 meta and the resolved config, and draws `reporting/explain_charts.py`'s charts, so the page
 renders again from `evaluation/` without Spark. Beside Evaluation's own explanation tables
-(`evaluation/explain.py`), the effects views read the effects table (`evaluation/effects.py`:
-the mean contribution per EDA group beside EDA's lift, and the shares of rows agreeing and
-opposing). A view states this run's numbers; the definitions (the contributions' scale, partial
-dependence, the agreement with EDA) are `views_summary.how_to_read`'s. Every view but the
-waterfalls reads the explanation sample's sampled rows only (`sampled_rows`), never the
-hand-picked waterfall rows. The views only draw; nothing is chosen on these numbers (`CLAUDE.md`
-§4.4).
+(`evaluation/explanation/explain.py`), the effects views read the effects table
+(`evaluation/explanation/effects.py`: the mean contribution per EDA group beside EDA's lift,
+and the shares of rows agreeing and opposing). A view states this run's numbers; the
+definitions (the contributions' scale, partial dependence, the agreement with EDA) are
+`summary.how_to_read`'s. Every view but the waterfalls reads the explanation sample's sampled
+rows only (`sampled_rows`), never the hand-picked waterfall rows. The views only draw; nothing
+is chosen on these numbers (`CLAUDE.md` §4.4).
 """
 
 import pandas as pd
 from pandas.io.formats.style import Styler
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.effects import EFFECTS, MAX_EFFECTS, TOP_EFFECTS
-from core_modelling.evaluation.explain import ICE_ROWS, WATERFALL_COLUMN, sampled_rows
-from core_modelling.evaluation.slices import slice_wording
-from core_modelling.evaluation.views_summary import contribution_scale
+from core_modelling.evaluation.explanation.effects import EFFECTS, MAX_EFFECTS, TOP_EFFECTS
+from core_modelling.evaluation.explanation.explain import ICE_ROWS, WATERFALL_COLUMN, sampled_rows
+from core_modelling.evaluation.metrics.slices import slice_wording
+from core_modelling.evaluation.views.summary import contribution_scale
 from core_modelling.model.calibration import LINK_BY_OBJECTIVE
 from core_modelling.reporting.blocks import not_available
 from core_modelling.reporting.explain_charts import (

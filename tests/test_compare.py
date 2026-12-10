@@ -36,9 +36,9 @@ from core_modelling.evaluation.compare import (
     _with_differences,
     compare_runs,
 )
+from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
+from core_modelling.evaluation.metrics.tables import part_cells
 from core_modelling.evaluation.run import run_evaluation
-from core_modelling.evaluation.scores import SCORES_FOLDER
-from core_modelling.evaluation.tables import part_cells
 from core_modelling.statistics.score_cells import pool_cells
 from core_modelling.tasks import TASK_SPECS
 from core_modelling.training import run_training

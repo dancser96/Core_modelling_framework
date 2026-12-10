@@ -16,13 +16,13 @@ import pandas as pd
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import short
 from core_modelling.config.schema import LOG_LINK_OBJECTIVES, Baseline
-from core_modelling.evaluation.tables import (
+from core_modelling.evaluation.metrics.tables import (
     VALIDATION_TEST_CLIENTS,
     headline_names,
     metric_key,
     pooled_metrics,
 )
-from core_modelling.evaluation.views import (
+from core_modelling.evaluation.views.core import (
     few_events,
     interval_text,
     interval_texts,

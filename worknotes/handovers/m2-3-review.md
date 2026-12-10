@@ -392,3 +392,39 @@ plan (Fable keeps the pruning rule's design, the integration and the ML-correctn
   --kernel_name=python3 <notebook>`.
 - The shell's working directory can drift: use absolute paths.
 - Re-read the highest numbers right before numbering: Q716, A171, R113, and the last D-row.
+
+## Checkpoint 2026-12-10, closing batch (the EDS: "do everything except Build 4", three hours)
+- HEAD is `c64e018` (the EDS committed the review changes); everything below is uncommitted.
+- Done: Q720 built as an unconditional refusal of a column-position parameter in
+  `training.search_space` (`COLUMN_INDEXED_PARAMETERS`, `_check_no_column_positions` in
+  `config/schema.py`; stricter than the default "while a rule is on", because drop and refit
+  narrows the frame with every rule off too: tell the EDS first); `__version__` 0.6.0 and
+  `CLAUDE.md`'s state line; `docs/UPDATES.md` (log entry 2026-12-10, status rows) and
+  `docs/roadmap.md`; `conf/local/cc_acquisition.yml` protects `casa_bal` (a cluster loser) and
+  `product_cnt` (no split in `r004`). The doc-writer's Evaluation, reporting and ledger text
+  was read: nothing to fix.
+- Running: a Sonnet builder moves `training/` and `evaluation/` into role subfolders
+  (`features/`, `fitting/`, `records/`; `metrics/`, `explanation/`, `views/` with `core.py`,
+  `summary.py`, `explain.py`, `importance.py`, `records/`) and fixes imports and paths, docs
+  included (not UPDATES, roadmap, decisions, worknotes). `check_card_inputs`' public path moves
+  to `core_modelling.evaluation.records.card`.
+- Next, on the main thread, one Spark job at a time: verify the move; CLI Training on the
+  local config (r005), notebook 04 (r006), compare model hashes and feature signatures; check
+  the protected rows; notebook 05; the regression run (config and environment in the
+  scratchpad `regression/`, use case `cc_spend`, stages eda to evaluation); the family chart in
+  headless Chrome; the full suite once in the background; the docs still owed: config.md and
+  TEMPLATE.yml (the refusal), architecture.md (0.6.0, the layout), decisions (D-140 note), log.
+
+## Checkpoint 2026-12-10, closing batch built and tested (the full suite still running)
+- Everything of the previous checkpoint's "Next" is done and written to
+  `worknotes/m2_3_modelling/review_iteration.md` (the last block: built, tested, A183) and
+  `worknotes/log.md`. Nothing is committed; notebooks 04 and 05 hold outputs (`r006`).
+- Running: the full suite once, in the background, log in the scratchpad `suite.log`
+  (`test_notebooks_are_committed_without_outputs` deselected: it fails until the outputs are
+  cleared before a commit).
+- Then: report to the EDS. First in the report: A183 (the refusal is unconditional), the moved
+  public path of `check_card_inputs`, `product_cnt` not exercising the `unused` rule's
+  protected path, the cosmetic wrap in the family table. Left for the EDS: Build 4 (FAQ, the
+  research note, the worknotes), clearing notebook outputs and the commit.
+- 2026-12-10, later: the full suite passed (1,376 passed, 16 deselected, 29 minutes). The
+  batch is reported to the EDS; next is the EDS's word on A183, Build 4 and the commit.

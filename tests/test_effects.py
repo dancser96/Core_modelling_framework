@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core_modelling.evaluation.effects import (
+from core_modelling.evaluation.explanation.effects import (
     EFFECT_COLUMNS,
     NO_BASE,
     NOT_KEY,

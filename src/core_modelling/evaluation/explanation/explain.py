@@ -29,8 +29,8 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Slices
 from core_modelling.dataset.frames import collect_frame
 from core_modelling.environment import EnvironmentConfig
-from core_modelling.evaluation.permutation import PERMUTATION_ROWS
-from core_modelling.evaluation.slices import decision_slice, slice_wording
+from core_modelling.evaluation.explanation.permutation import PERMUTATION_ROWS
+from core_modelling.evaluation.metrics.slices import decision_slice, slice_wording
 from core_modelling.model.bundle import OUTPUT_COLUMNS, Bundle
 from core_modelling.model.encoder import encode_frame
 from core_modelling.model.families import FAMILIES

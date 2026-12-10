@@ -22,17 +22,8 @@ from core_modelling.model.encoder import encode_frame, fit_encoder, select_encod
 from core_modelling.model.families import FAMILIES
 from core_modelling.run_artifacts import PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.statistics.concordance import concordance_se
-from core_modelling.training import selection
-from core_modelling.training.fold_models import (
-    FinalModel,
-    features_in_model,
-    fit_final_model,
-    fit_fold_models,
-    out_of_fold_loss,
-)
-from core_modelling.training.search import Search, rebuild_parameters
-from core_modelling.training.search_space import family_space
-from core_modelling.training.selection import (
+from core_modelling.training.features import selection
+from core_modelling.training.features.selection import (
     NOISE_COLUMNS,
     apply_cluster_rule,
     apply_floor,
@@ -43,13 +34,22 @@ from core_modelling.training.selection import (
     screen_features,
     stack_rows,
 )
-from core_modelling.training.train_data import (
+from core_modelling.training.features.train_data import (
     TrainData,
     drop_unused_features,
     encode_and_screen,
     finish_selection,
 )
-from core_modelling.training.train_statistics import train_statistics
+from core_modelling.training.features.train_statistics import train_statistics
+from core_modelling.training.fitting.fold_models import (
+    FinalModel,
+    features_in_model,
+    fit_final_model,
+    fit_fold_models,
+    out_of_fold_loss,
+)
+from core_modelling.training.fitting.search import Search, rebuild_parameters
+from core_modelling.training.fitting.search_space import family_space
 
 CLIENTS, PERIODS, SEED = 1200, 4, 3
 NUMERICS = ["strong", "strong_copy", "u_shape", "noise", "sparse_noise"]

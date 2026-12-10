@@ -80,7 +80,7 @@ last and M2.4's four):
 |---|---|---|---|---|
 | M2.1 Foundation | 10-26 – 11-02 | 6 | One config gives the train, test and validation frames, with eligibility and split logs | Built (0.2.0), reviewed and closed by the EDS |
 | M2.2 Understanding | 11-03 – 11-13 | 9 | The traps are flagged, the EDA + Feature Checks report opens offline and reads well, the ledger shows each feature's trail | Built (0.3.0; D-134–D-138), reviewed with a codebase review and closed by the EDS on 2026-11-11; the LDS tries it with `worknotes/lds_run_guide.md`; the questions it raised: `docs/guides/eda_fc_faq.md` |
-| M2.3 Modelling | 11-16 – 11-24 | 6 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | In progress: step 1 (the spec and Foundations) built and reviewed by the EDS 2026-11-16; step 2 (Training) built 2026-11-16 and step 3 (Evaluation) built 2026-11-17 (0.4.0); an independent audit of both (2026-11-22) applied 2026-11-23 (0.5.0); both in the EDS's joint review |
+| M2.3 Modelling | 11-16 – 11-24 | 6 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | In progress: step 1 (the spec and Foundations) built and reviewed by the EDS 2026-11-16; step 2 (Training) built 2026-11-16 and step 3 (Evaluation) built 2026-11-17 (0.4.0); an independent audit of both (2026-11-22) applied 2026-11-23 (0.5.0); both in the EDS's joint review, its last batch built 2026-12-10 (0.6.0) |
 | M2.4 Operations | 11-25 – 12-04 | 4 | Register, promote, deploy, score and monitor from the CLI and the notebooks | — |
 
 M3 and M4 deepen across stages rather than stage by stage.
@@ -233,7 +233,7 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
 - Training: AutoML path with all four families and their non-pickle round trips, the framework's
   categorical encoder (M2; the drift reference is Evaluation's, D-054), the calibration chain right
   with Platt, beta and the level factor (M2.3) and fitting at the true rate decided (M3), the
-  three selection rules (M2.3) and richer categorical handling (M4); production retraining on the same data
+  four selection rules (M2.3) and richer categorical handling (M4); production retraining on the same data
   definition is the default deploy path (D-052) — `training.md`
 - Evaluation: metrics from the per-task spec with client-bootstrap intervals, pooled and per
   period, the baselines comparison, the stratified table, the report's views, the model card
@@ -289,7 +289,7 @@ Long-term targets, not planned into Phase 2 (D-072). Each item names where it ca
 - An own client-grouped CV loop around the tuner (D-106, option D of the question on validation
   inside training).
 - Pruning's constants as config fields: the noise columns per draw, the draws and the hits a
-  feature needs (5, 10 and 5 in code today), with when-to-use guidance from the measured
+  feature needs (5, 10 and 7 in code today), with when-to-use guidance from the measured
   trade-off between kept noise and kept weak real features (`training.md` → Selection, "The
   constants are a trade-off"; D-140 (e); the EDS, 2026-12-09, M2.3 review).
 - Advanced sampling (D-117): outcome-stratified client sampling with weights and the

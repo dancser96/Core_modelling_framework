@@ -28,14 +28,14 @@ from core_modelling.reporting.training_views import (
 )
 from core_modelling.run_artifacts import SIDECAR_FILE, read_run_ledger
 from core_modelling.stage_warnings import WARNING_KEYS
-from core_modelling.training.gate import Analysis, feature_set
-from core_modelling.training.ledger_run import (
+from core_modelling.training.features.gate import Analysis, feature_set
+from core_modelling.training.records.ledger_run import (
     build_run_ledger,
     client_noise_warnings,
     ledger_warnings,
     save_run_ledger,
 )
-from core_modelling.training.signoff import signoff_table
+from core_modelling.training.records.signoff import signoff_table
 
 # The features that entered selection; `grade` is an ordered categorical.
 ENTERED = ["bal", "bal_6m", "tenure", "prod", "grade", "noise"]

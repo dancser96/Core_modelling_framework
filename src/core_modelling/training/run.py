@@ -64,17 +64,7 @@ from core_modelling.run_artifacts import BASE_COLUMN, PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.runs import create_run
 from core_modelling.stage_warnings import build_warning, print_warnings
 from core_modelling.tasks import FEW_CONVERTING_CLIENTS, FEW_POSITIVE_ROWS, few_events
-from core_modelling.training.calibrate import calibrate
-from core_modelling.training.drop_refit import drop_and_refit
-from core_modelling.training.fold_models import (
-    FOLD_COLUMN,
-    FinalModel,
-    every_dealing_loss,
-    fit_final_model,
-    fit_fold_models,
-    out_of_fold_loss,
-)
-from core_modelling.training.gate import (
+from core_modelling.training.features.gate import (
     Analysis,
     check_panel,
     check_target_range,
@@ -82,24 +72,8 @@ from core_modelling.training.gate import (
     read_analysis,
     save_analysis,
 )
-from core_modelling.training.ledger_run import (
-    build_run_ledger,
-    client_noise_warnings,
-    ledger_warnings,
-    save_run_ledger,
-)
-from core_modelling.training.run_bundle import write_run_bundle
-from core_modelling.training.search import (
-    Search,
-    check_judged_model,
-    check_spaces,
-    raised_trials_warning,
-    search_families,
-)
-from core_modelling.training.selection import protected_features
-from core_modelling.training.signoff import signoff_table
-from core_modelling.training.tables import explanation_sample, oof_table, train_metrics
-from core_modelling.training.train_data import (
+from core_modelling.training.features.selection import protected_features
+from core_modelling.training.features.train_data import (
     Screened,
     TrainData,
     drop_unused_features,
@@ -107,6 +81,32 @@ from core_modelling.training.train_data import (
     finish_selection,
     fit_train_encoder,
 )
+from core_modelling.training.fitting.calibrate import calibrate
+from core_modelling.training.fitting.drop_refit import drop_and_refit
+from core_modelling.training.fitting.fold_models import (
+    FOLD_COLUMN,
+    FinalModel,
+    every_dealing_loss,
+    fit_final_model,
+    fit_fold_models,
+    out_of_fold_loss,
+)
+from core_modelling.training.fitting.search import (
+    Search,
+    check_judged_model,
+    check_spaces,
+    raised_trials_warning,
+    search_families,
+)
+from core_modelling.training.records.ledger_run import (
+    build_run_ledger,
+    client_noise_warnings,
+    ledger_warnings,
+    save_run_ledger,
+)
+from core_modelling.training.records.run_bundle import write_run_bundle
+from core_modelling.training.records.signoff import signoff_table
+from core_modelling.training.records.tables import explanation_sample, oof_table, train_metrics
 
 RUN_REASON = "Training fitted this run's model and wrote its bundle."
 # The libraries whose versions `training.json` records: FLAML, every family's, numpy, sklearn

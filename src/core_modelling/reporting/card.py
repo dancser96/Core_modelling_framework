@@ -1,10 +1,10 @@
 """The model card's page (reporting.md "The model card"): the card's facts as tables only.
 
-`render_card` takes the card dict alone (`evaluation/card.py` builds it), so it renders a card
-read back from `model_card.json`. Per section a table of its single facts and one table per list
-of records, through the shared renderer without plotly.js: a small page with no script. This
-module owns the card's `schema_version` and section order, which the builder imports (the lower
-module), and the renderer refuses a card of another version.
+`render_card` takes the card dict alone (`evaluation/records/card.py` builds it), so it renders
+a card read back from `model_card.json`. Per section a table of its single facts and one table
+per list of records, through the shared renderer without plotly.js: a small page with no
+script. This module owns the card's `schema_version` and section order, which the builder
+imports (the lower module), and the renderer refuses a card of another version.
 """
 
 import json
@@ -22,7 +22,7 @@ from core_modelling.reporting.html import render_report, style_table
 # consideration is `stage, code, values`, Training's warnings among them;
 # `details.analysis_runs` (was `stage2_runs`)
 CARD_SCHEMA_VERSION = 3
-# The card's sections in order, after its `schema_version`; `evaluation/card.py` writes them.
+# The card's sections in order, after its `schema_version`; `records/card.py` writes them.
 CARD_SECTIONS = ("details", "intended_use", "data", "features", "training", "performance",
                  "considerations", "sign_off", "lifecycle")  # fmt: skip
 

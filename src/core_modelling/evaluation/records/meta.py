@@ -16,13 +16,13 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.replay import Entry
 from core_modelling.dataset import Frames
 from core_modelling.environment import EnvironmentConfig
-from core_modelling.evaluation.baselines import single_feature_warnings
-from core_modelling.evaluation.cells import scorer_loss
-from core_modelling.evaluation.drift_reference import DRIFT_REFERENCE_SCHEMA_VERSION
-from core_modelling.evaluation.effects import EFFECTS
-from core_modelling.evaluation.report import report_views
-from core_modelling.evaluation.slices import decision_slice, slice_wording
-from core_modelling.evaluation.tables import headline_names, metric_key, pooled_metrics
+from core_modelling.evaluation.explanation.effects import EFFECTS
+from core_modelling.evaluation.metrics.baselines import single_feature_warnings
+from core_modelling.evaluation.metrics.cells import scorer_loss
+from core_modelling.evaluation.metrics.slices import decision_slice, slice_wording
+from core_modelling.evaluation.metrics.tables import headline_names, metric_key, pooled_metrics
+from core_modelling.evaluation.records.drift_reference import DRIFT_REFERENCE_SCHEMA_VERSION
+from core_modelling.evaluation.views.report import report_views
 from core_modelling.periods import period_spec
 from core_modelling.run_artifacts import RunFolder
 from core_modelling.stage_warnings import build_warning, print_warnings

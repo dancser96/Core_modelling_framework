@@ -22,9 +22,9 @@ docs/components/evaluation.md "How one run flows".
    permutation importance per redundancy cluster, partial dependence and ICE, and the effects
    beside EDA's lift; beside them Training's tables the report draws, so `evaluation/` renders
    alone.
-6. Write `evaluation/` whole (its json, assembled by `meta.py`, tables, the report from
-   `views.py` and `views_explain.py`, the model card from `evaluation/card.py`, and the scores
-   table), then the audit log's `run` entry with the validation period it scored, unless an
+6. Write `evaluation/` whole (its json, assembled by `records/meta.py`, tables, the report from
+   `views/core.py` and `views/explain.py`, the model card from `records/card.py`, and the
+   scores table), then the audit log's `run` entry with the validation period it scored, unless an
    entry already records the same run, period and resolved input.
 
 It orchestrates only: every statistic is in the modules it calls. Nothing here is fitted or
@@ -54,29 +54,13 @@ from core_modelling.config.audit_log import (
 from core_modelling.config.identities import short
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
-from core_modelling.evaluation.baselines import (
-    add_baselines,
-    baseline_columns,
-    baseline_loss,
-    carried_columns,
-    choose_single_feature,
-    compare_baselines,
-    describe_baseline_columns,
+from core_modelling.evaluation.explanation.effects import (
+    EFFECTS,
+    effect_features,
+    effect_table,
+    key_features,
 )
-from core_modelling.evaluation.card import build_card, check_card_inputs
-from core_modelling.evaluation.cells import (
-    reference_score_counts,
-    score_cells,
-    score_edges,
-    scorer_loss,
-)
-from core_modelling.evaluation.drift_reference import (
-    DRIFT_REFERENCE_FILE,
-    build_drift_reference,
-    drift_reference_sidecar,
-)
-from core_modelling.evaluation.effects import EFFECTS, effect_features, effect_table, key_features
-from core_modelling.evaluation.explain import (
+from core_modelling.evaluation.explanation.explain import (
     ALL_NULL,
     all_null_features,
     collect_explanation_sample,
@@ -88,15 +72,36 @@ from core_modelling.evaluation.explain import (
     partial_dependence,
     sampled_rows,
 )
-from core_modelling.evaluation.meta import Opened, build_result
-from core_modelling.evaluation.permutation import (
+from core_modelling.evaluation.explanation.permutation import (
     PERMUTATION_COLUMNS,
     permutation_importance,
     permutation_unavailable,
 )
-from core_modelling.evaluation.report import check_skip_views, render_views
-from core_modelling.evaluation.scores import SCORES_FOLDER, score_parts, write_scores
-from core_modelling.evaluation.tables import metric_rows, metric_tables
+from core_modelling.evaluation.metrics.baselines import (
+    add_baselines,
+    baseline_columns,
+    baseline_loss,
+    carried_columns,
+    choose_single_feature,
+    compare_baselines,
+    describe_baseline_columns,
+)
+from core_modelling.evaluation.metrics.cells import (
+    reference_score_counts,
+    score_cells,
+    score_edges,
+    scorer_loss,
+)
+from core_modelling.evaluation.metrics.scores import SCORES_FOLDER, score_parts, write_scores
+from core_modelling.evaluation.metrics.tables import metric_rows, metric_tables
+from core_modelling.evaluation.records.card import build_card, check_card_inputs
+from core_modelling.evaluation.records.drift_reference import (
+    DRIFT_REFERENCE_FILE,
+    build_drift_reference,
+    drift_reference_sidecar,
+)
+from core_modelling.evaluation.records.meta import Opened, build_result
+from core_modelling.evaluation.views.report import check_skip_views, render_views
 from core_modelling.reporting.card import render_card
 from core_modelling.run_artifacts import (
     CARRIED_TABLES,

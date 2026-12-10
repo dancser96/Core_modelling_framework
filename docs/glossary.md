@@ -481,7 +481,7 @@ Whether this glossary is also published to the wider unit is part of the open do
 - **Core / extended views:** views every model family must render / views rendered where compatible.
 - **View slot:** a place in a report filled by the first compatible method (e.g. feature effects).
 - **Compatibility table:** maps view × task → the view function or "Not available: reason", decided
-  before anything runs (`VIEWS` in `evaluation/report.py`, `docs/components/evaluation.md`).
+  before anything runs (`VIEWS` in `evaluation/views/report.py`, `docs/components/evaluation.md`).
 - **Stratified metrics:** every metric overall and per level of the configured variables.
 - **Slice:** a top share or a list size of a ranking at which metrics are read
   (`evaluation.slices`: `top 1%`, `n = 10,000`; a `top_n` decision's `decision n = …` too). EDA

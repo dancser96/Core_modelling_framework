@@ -18,7 +18,7 @@ import pytest
 from core_modelling import __version__
 from core_modelling.artifacts import StageResult, read_stage
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.card import (
+from core_modelling.evaluation.records.card import (
     _check_evaluation,
     _moved_validation,
     _plain,
@@ -27,7 +27,7 @@ from core_modelling.evaluation.card import (
     _warning_codes,
     build_card,
 )
-from core_modelling.evaluation.meta import _against_eda_warnings, _cut_warnings
+from core_modelling.evaluation.records.meta import _against_eda_warnings, _cut_warnings
 from core_modelling.model.bundle import Bundle, load_bundle
 from core_modelling.reporting.card import CARD_SCHEMA_VERSION, CARD_SECTIONS, render_card
 from core_modelling.run_artifacts import _check_run_pieces, _read_run_json

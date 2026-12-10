@@ -1,6 +1,6 @@
 """The model results report's importance view, three ways (docs/components/reporting.md "The
 model results report", view 8): the contribution share, the loss rise when a unit of features is
-shuffled (Evaluation's permutation importance, `evaluation/permutation.py`) and when it is
+shuffled (Evaluation's permutation importance, `explanation/permutation.py`) and when it is
 dropped and the fold models refitted (Training's drop and refit, stored among Evaluation's
 tables as `TRAINING_DROP_REFIT`).
 
@@ -9,7 +9,7 @@ cluster of the ledger, which after Training's cluster rule is mostly one feature
 family of associated final features, so a feature that reads as replaceable alone shows
 whether its family is. Like every view it reads Evaluation's stored tables, its meta and the
 resolved config only, and states this run's numbers; what each kind means is
-`views_summary.how_to_read`'s. Whether a kind or a level is available is decided from the
+`summary.how_to_read`'s. Whether a kind or a level is available is decided from the
 tables and the meta before anything is drawn (D-035). The two tables are joined by their
 units' members, so a unit is one row. Nothing is chosen on these numbers (`CLAUDE.md` §4.4).
 """
@@ -19,9 +19,9 @@ import pandas as pd
 from pandas.io.formats.style import Styler
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.explain import sampled_rows
-from core_modelling.evaluation.permutation import PERMUTATIONS
-from core_modelling.evaluation.views_explain import final_features
+from core_modelling.evaluation.explanation.explain import sampled_rows
+from core_modelling.evaluation.explanation.permutation import PERMUTATIONS
+from core_modelling.evaluation.views.explain import final_features
 from core_modelling.reporting.explain_charts import LOSS_KINDS, importance_bar, importance_losses
 from core_modelling.reporting.formats import SHARE
 from core_modelling.reporting.html import paragraph, style_table

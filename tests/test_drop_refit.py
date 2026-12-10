@@ -19,12 +19,12 @@ from core_modelling.model.encoder import encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
 from core_modelling.run_artifacts import BASE_COLUMN, DROP_REFIT_COLUMNS
 from core_modelling.statistics.losses import fold_losses
-from core_modelling.training import drop_refit
-from core_modelling.training.drop_refit import drop_and_refit, feature_families
-from core_modelling.training.fold_models import FOLD_COLUMN, fit_fold_models
-from core_modelling.training.search import Search, rebuild_parameters
-from core_modelling.training.search_space import family_space, fit_parameters
-from core_modelling.training.train_data import TrainData
+from core_modelling.training.features.train_data import TrainData
+from core_modelling.training.fitting import drop_refit
+from core_modelling.training.fitting.drop_refit import drop_and_refit, feature_families
+from core_modelling.training.fitting.fold_models import FOLD_COLUMN, fit_fold_models
+from core_modelling.training.fitting.search import Search, rebuild_parameters
+from core_modelling.training.fitting.search_space import family_space, fit_parameters
 
 ROWS, FOLDS, SEED = 4000, 5, 11
 SIGNAL = ["alone", "shared", "shared_copy", "noise"]

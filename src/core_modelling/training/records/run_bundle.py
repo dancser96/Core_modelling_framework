@@ -17,9 +17,9 @@ from core_modelling.model.bundle import MANIFEST_FILE, OUTPUT_COLUMNS, load_bund
 from core_modelling.model.calibration import apply_calibration
 from core_modelling.model.families import check_monotone
 from core_modelling.model.scoring import check_bundle
-from core_modelling.training.fold_models import FinalModel
-from core_modelling.training.search import Search
-from core_modelling.training.train_data import TrainData
+from core_modelling.training.features.train_data import TrainData
+from core_modelling.training.fitting.fold_models import FinalModel
+from core_modelling.training.fitting.search import Search
 
 SELF_CHECK_ROWS = 1000  # the train rows the reloaded bundle must score as the model in memory
 

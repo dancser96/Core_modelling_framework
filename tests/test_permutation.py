@@ -14,9 +14,9 @@ import pytest
 from test_explain import FEATURES, _bundle, _sample
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation import permutation
-from core_modelling.evaluation.explain import compute_contributions, contribution_shares
-from core_modelling.evaluation.permutation import (
+from core_modelling.evaluation.explanation import permutation
+from core_modelling.evaluation.explanation.explain import compute_contributions, contribution_shares
+from core_modelling.evaluation.explanation.permutation import (
     ONE_TARGET_VALUE,
     PERMUTATION_COLUMNS,
     PERMUTATIONS,

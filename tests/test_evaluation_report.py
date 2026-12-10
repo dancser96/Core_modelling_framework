@@ -15,17 +15,9 @@ from pandas.io.formats.style import Styler
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import COLUMNS
-from core_modelling.evaluation.report import (
-    ALWAYS,
-    NO_CLASSES,
-    VIEWS,
-    check_skip_views,
-    render_views,
-    report_views,
-)
-from core_modelling.evaluation.slices import SLICE_COLUMNS, slice_wording
-from core_modelling.evaluation.tables import headline_names, metric_key, pooled_metrics
-from core_modelling.evaluation.views import (
+from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS, slice_wording
+from core_modelling.evaluation.metrics.tables import headline_names, metric_key, pooled_metrics
+from core_modelling.evaluation.views.core import (
     _period_rows,
     _strata_columns_note,
     capture_view,
@@ -36,7 +28,15 @@ from core_modelling.evaluation.views import (
     validation_clients_view,
     wide_metrics,
 )
-from core_modelling.evaluation.views_summary import (
+from core_modelling.evaluation.views.report import (
+    ALWAYS,
+    NO_CLASSES,
+    VIEWS,
+    check_skip_views,
+    render_views,
+    report_views,
+)
+from core_modelling.evaluation.views.summary import (
     _pooled_validation,
     _warnings_blocks,
     baseline_table,

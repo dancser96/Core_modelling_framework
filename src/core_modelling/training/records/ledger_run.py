@@ -32,7 +32,7 @@ from core_modelling.run_artifacts import (
     SIDECAR_FILE,
 )
 from core_modelling.stage_warnings import build_warning
-from core_modelling.training.fold_models import features_in_model
+from core_modelling.training.fitting.fold_models import features_in_model
 
 # Training warns when the final features that fail pruning's per-client measurement hold at
 # least this share of the final model's contribution

@@ -34,9 +34,9 @@ from pyspark.sql.types import NumericType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import DEVIANCE_METRICS
-from core_modelling.evaluation.cells import scorer_loss
-from core_modelling.evaluation.scores import BASELINE_PREFIX
-from core_modelling.evaluation.tables import pooled_metrics
+from core_modelling.evaluation.metrics.cells import scorer_loss
+from core_modelling.evaluation.metrics.scores import BASELINE_PREFIX
+from core_modelling.evaluation.metrics.tables import pooled_metrics
 from core_modelling.model.encoder import CLIP, ENCODER_SCHEMA_VERSION, encode_frame
 from core_modelling.stage_warnings import build_warning
 from core_modelling.statistics.metrics import NAN

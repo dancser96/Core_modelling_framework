@@ -1,5 +1,5 @@
 """Training's row tables, train-side metrics and the gate's panel checks and reserved names,
-on constructed frames (training/tables.py, training/gate.py)."""
+on constructed frames (training/records/tables.py, training/features/gate.py)."""
 
 import numpy as np
 import pandas as pd
@@ -8,13 +8,13 @@ import pytest
 from core_modelling.model.calibration import apply_calibration
 from core_modelling.run_artifacts import EXPLANATION_ROWS, sample_contributions
 from core_modelling.statistics.losses import metric_loss
-from core_modelling.training.gate import (
+from core_modelling.training.features.gate import (
     check_panel,
     check_reserved_names,
     check_target_range,
 )
-from core_modelling.training.selection import NOISE_COLUMNS
-from core_modelling.training.tables import explanation_sample, oof_table, train_metrics
+from core_modelling.training.features.selection import NOISE_COLUMNS
+from core_modelling.training.records.tables import explanation_sample, oof_table, train_metrics
 
 PLATT = {"link": "logit", "method": "platt", "parameters": {"a": 1.2, "b": -0.1}, "offset": -2.0}
 

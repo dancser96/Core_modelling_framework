@@ -54,8 +54,8 @@ RULES = ("floor", "cluster", "prune", "unused")  # the selection rules, in the o
 # share the feature and the target, so its hits are not independent: measured on simulated
 # panels, a column unrelated to the target passes about one time in eighteen at 7 hits (48 of
 # 839; 95 of 839, one in nine, at 5; `docs/components/training.md` → Selection), not the
-# binomial rate. Here, not in `training/selection.py`, because the selection view reads them
-# and importing them from there is a circular import.
+# binomial rate. Here, not in `training/features/selection.py`, because the selection view
+# reads them and importing them from there is a circular import.
 PRUNE_DRAWS = 10
 PRUNE_HITS = 7
 OUTCOMES = ("passed", "dropped", "protected")
@@ -76,9 +76,10 @@ TRAINING_DROP_REFIT = "training_drop_refit"  # Training's `drop_refit` table, am
 CARRIED_TABLES = {TRAINING_SIGNOFF: "signoff", TRAINING_TRIALS: "trials",
                   TRAIN_SAMPLE: "explanation_sample",
                   TRAINING_DROP_REFIT: "drop_refit"}  # fmt: skip
-# Training's `drop_refit` table (`training/drop_refit.py`): one row per refitted unit of a
-# `level` (`cluster`: a redundancy cluster of the ledger among the final features; `family`: a
-# family of associated final features, `training/drop_refit.py`); `members` is a list column,
+# Training's `drop_refit` table (`training/fitting/drop_refit.py`): one row per refitted unit
+# of a `level` (`cluster`: a redundancy cluster of the ledger among the final features;
+# `family`: a family of associated final features, `fitting/drop_refit.py`); `members` is a
+# list column,
 # `cluster` the ledger's cluster number, null for a feature alone and on a family row
 LOSS_LEVELS = ("cluster", "family")
 # Final features whose association on the train rows reaches this are one family (average

@@ -1,7 +1,7 @@
 """The effect features and the effects table: the model's mean contribution per EDA group beside
 EDA's lift by the same groups (docs/components/evaluation.md "The explanation tables"; drawn by
 the model results report's view 10 and the effect features' partial dependence by view 16,
-both in `views_explain.py`).
+both in `views/explain.py`).
 
 `effect_features` names the features the effect views draw, from the per-run ledger and EDA's
 key features alone (`key_features`, from the `analysis/` ledger). `effect_table` receives

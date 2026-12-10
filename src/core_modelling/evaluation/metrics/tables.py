@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.evaluation.slices import SLICE_COLUMNS, composition, slices_table
+from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS, composition, slices_table
 from core_modelling.statistics.bootstrap import replicate_values
 from core_modelling.statistics.metrics import (
     NAN,

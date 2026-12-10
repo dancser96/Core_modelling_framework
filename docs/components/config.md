@@ -295,6 +295,10 @@ Evaluation starts: `importance` draws it now.
   `random_state`, `n_jobs`, `monotone_constraints`, `categorical_feature`, `missing` and their
   like). They are set by `training.objective`, `training.seed`, `training.monotone` and the
   encoder; a searched constant would train one thing while the bundle scores another;
+- a parameter in `training.search_space` that names columns by position
+  (`interaction_constraints`, `ignored_features`, `feature_weights` and their like;
+  `COLUMN_INDEXED_PARAMETERS`, in any case): the selection rules and drop and refit fit the
+  model on fewer columns, where a position would name another column without a word;
 - LightGBM's `monotone_constraints_method: advanced` (it broke the constraint when measured),
   and `intermediate` together with `colsample_bynode` (LightGBM would fall back to `basic` with
   only a warning);

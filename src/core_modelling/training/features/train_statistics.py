@@ -31,7 +31,7 @@ from core_modelling.statistics.concordance import (
 from core_modelling.statistics.distributions import bin_labels, bin_orders, quantile_edges
 from core_modelling.statistics.scope import encoding_prior_rows, feature_se, scope_statistics
 from core_modelling.tasks import TASK_SPECS
-from core_modelling.training.fold_models import FOLD_COLUMN
+from core_modelling.training.fitting.fold_models import FOLD_COLUMN
 
 STATISTIC_COLUMNS = ["feature", "concordance", "sign", "se", "concordance_best_order",
                      "non_monotone", "value", "unavailable", "null_concordance",

@@ -115,12 +115,13 @@ with today's evaluation settings, without training again (D-036, D-139).
   numpy).
 - `run_artifacts.py`: the run folder's contract and readers, shared with `compare_runs` and,
   from M2.4, every later stage. `stage_warnings.py`: the warning record, shared with Training.
-- `evaluation/`: `scores.py` (scoring), `cells.py` (the Spark aggregate and the row losses),
-  `tables.py` (the metric tables), `slices.py` (the slices and the narrow-slice guard),
-  `baselines.py`, `drift_reference.py`, `explain.py`, `permutation.py` and `effects.py` (the
-  explanation tables), `views.py`, `views_summary.py`, `views_importance.py`, `views_explain.py`, `report.py` (the view
-  table and the page), `card.py` (the card's facts), `compare.py` (`compare_runs`), `meta.py`
-  (`evaluation.json`'s content and the warnings), `run.py` (`run_evaluation`, which only
+- `evaluation/`, in role subfolders: `metrics/` (`scores.py`: scoring; `cells.py`: the Spark
+  aggregate and the row losses; `tables.py`: the metric tables; `slices.py`: the slices and the
+  narrow-slice guard; `baselines.py`), `explanation/` (`explain.py`: the explanation tables;
+  `permutation.py`; `effects.py`), `views/` (`core.py`, `summary.py`, `importance.py` and
+  `explain.py`: the views; `report.py`: the view table and the page), `records/` (`card.py`:
+  the card's facts; `drift_reference.py`; `meta.py`: `evaluation.json`'s content and the
+  warnings), `compare.py` (`compare_runs`) and `run.py` (`run_evaluation`, which only
   orchestrates).
 - `reporting/model_charts.py`, `reporting/explain_charts.py`, `reporting/card.py`
   ([reporting](reporting.md)).
@@ -596,7 +597,7 @@ parts:
   the resolved config, the audit log's entries, the collected frames and the seconds per phase.
 
 **Limits of these numbers**: one line each, and only the lines with this run's own numbers or a
-required disclosure (`_limits` in `views_summary.py`):
+required disclosure (`_limits` in `views/summary.py`):
 1. Training's out-of-fold metric, with its number, is optimistic: the features and the
    configuration were chosen on the same folds.
 2. Train against test: train's in-sample order metric on the rows the model was fitted on,
@@ -671,7 +672,7 @@ The comparison report over many runs and the sweeps are M4's.
 Under `<use_case>/06_models/r007/evaluation/`, written whole by one `write_stage` call; a rerun
 replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
 - `evaluation.json` (the commit marker; its content is assembled by `build_result` in
-  `evaluation/meta.py`): the stamp (`schema_version` 4, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
+  `evaluation/records/meta.py`): the stamp (`schema_version` 4, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
   `stage`, `framework_version`, `written_at`, `tables`), the config's identity
   (`stage_identity`), and the keys below. Version 4 holds the warnings as records, the
   permutation table's columns with its `level`, the effects table's `agreeing_share`,
@@ -747,7 +748,7 @@ later move of the validation period, which reads Feature Checks' entries only
 ([config](config.md)).
 
 ### The compatibility table
-`VIEWS` in `evaluation/report.py` (D-035, D-100 (b)) holds one row per view, keyed by its name
+`VIEWS` in `evaluation/views/report.py` (D-035, D-100 (b)) holds one row per view, keyed by its name
 in the report's order (the seventeen names and what each view shows:
 [reporting](reporting.md#the-model-results-report)): its `title`, its `section` (summary, core or extended) and its `view`, the
 function, or per task the function or the reason the task cannot produce it. A new view is one
@@ -822,40 +823,40 @@ needs an alias or a migration; in 0.x a removed name is refused and listed under
   `open_run_folder` (`RunFolder`), `read_training_tables`, `CARRIED_TABLES`,
   `read_analysis_copy`, `read_run_ledger`, `train_level`, `read_in_sample`. `artifacts.py`:
   `check_siblings`.
-- `evaluation/scores.py`: `score_parts`, `write_scores`.
-- `evaluation/cells.py`: `client_weights`, `scorer_loss`, `score_edges`, `score_cells`,
+- `evaluation/metrics/scores.py`: `score_parts`, `write_scores`.
+- `evaluation/metrics/cells.py`: `client_weights`, `scorer_loss`, `score_edges`, `score_cells`,
   `reference_score_counts`, `stratum_labels`, `ROW_LOSSES`.
-- `evaluation/tables.py`: `metric_tables`, `metric_rows`, `part_cells`, `pooled_metrics`,
+- `evaluation/metrics/tables.py`: `metric_tables`, `metric_rows`, `part_cells`, `pooled_metrics`,
   `headline_names`, `metric_key`.
-- `evaluation/slices.py`: `decision_slice`, `slice_wording`, `slices_table`, `composition`,
+- `evaluation/metrics/slices.py`: `decision_slice`, `slice_wording`, `slices_table`, `composition`,
   `narrowest_slice` (`MIN_SLICE_BINS`), `CAPTURE_DEPTHS`.
-- `evaluation/baselines.py`: `choose_single_feature`, `single_feature_warnings`,
+- `evaluation/metrics/baselines.py`: `choose_single_feature`, `single_feature_warnings`,
   `carried_columns`, `baseline_columns`, `describe_baseline_columns`, `add_baselines`,
   `baseline_loss`, `compare_baselines`, `UNDEFINED`.
-- `evaluation/drift_reference.py`: `build_drift_reference`, `drift_reference_sidecar`
+- `evaluation/records/drift_reference.py`: `build_drift_reference`, `drift_reference_sidecar`
   (`DRIFT_REFERENCE_SCHEMA_VERSION`, `DRIFT_REFERENCE_FILE`).
-- `evaluation/explain.py`: `explanation_cut`, `collect_explanation_sample`, `sampled_rows`,
+- `evaluation/explanation/explain.py`: `explanation_cut`, `collect_explanation_sample`, `sampled_rows`,
   `compute_contributions`, `encoding_shares`, `contribution_shares`, `feature_table`,
   `all_null_features`, `partial_dependence`, `FALLBACK_SLICE`.
-- `evaluation/permutation.py`: `permutation_unavailable`, `permutation_importance`,
+- `evaluation/explanation/permutation.py`: `permutation_unavailable`, `permutation_importance`,
   `PERMUTATION_ROWS`, `PERMUTATIONS`, `PERMUTATION_COLUMNS`.
-- `evaluation/effects.py`: `key_features`, `effect_features`, `eda_opposition`, `effect_table`
+- `evaluation/explanation/effects.py`: `key_features`, `effect_features`, `eda_opposition`, `effect_table`
   (`EFFECT_COLUMNS`).
-- `evaluation/views.py`: views 2–7, 12–14 and 17 (12 and 13 call
+- `evaluation/views/core.py`: views 2–7, 12–14 and 17 (12 and 13 call
   `reporting/training_views.py`), the shared cell formats (`interval_text`, `wide_metrics`), and
   `CALIBRATION_CHARTS`, the calibration chart per task, which stays beside the views because
   `tasks.py` must not import the reporting side.
-- `evaluation/views_summary.py`: view 1, `baseline_table`, `how_to_read` (the appendix's first
+- `evaluation/views/summary.py`: view 1, `baseline_table`, `how_to_read` (the appendix's first
   subsection).
-- `evaluation/views_importance.py`: view 8 (`MEASURABLE_SDS`, `IMPORTANCE_TOP`,
+- `evaluation/views/importance.py`: view 8 (`MEASURABLE_SDS`, `IMPORTANCE_TOP`,
   `LEVEL_CHARTS`);
-  `evaluation/views_explain.py`: views 9–11, 15 and 16.
-- `evaluation/report.py`: `VIEWS`, `check_skip_views`, `report_views`, `render_views`.
-- `evaluation/card.py`: `check_card_inputs`, `build_card`, `CONDITIONAL_ON`, `SCORE_COLUMN`,
+  `evaluation/views/explain.py`: views 9–11, 15 and 16.
+- `evaluation/views/report.py`: `VIEWS`, `check_skip_views`, `report_views`, `render_views`.
+- `evaluation/records/card.py`: `check_card_inputs`, `build_card`, `CONDITIONAL_ON`, `SCORE_COLUMN`,
   `CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`, `CARD_CALIBRATION_COLUMNS`.
   `reporting/card.py`: `CARD_SCHEMA_VERSION`, `CARD_SECTIONS`, `render_card`.
 - `evaluation/compare.py`: `compare_runs`, `NO_DIFFERENCE`.
-- `evaluation/meta.py`: `build_result` (`Opened`, the run as found and read, with the newer
+- `evaluation/records/meta.py`: `build_result` (`Opened`, the run as found and read, with the newer
   runs passed over), `evaluation.json`'s content and the warnings. `stage_warnings.py`:
   `build_warning`, `print_warnings`, `WARNING_KEYS`.
 - `evaluation/run.py`: `run_evaluation`, the flow of Level 2; it orchestrates only, the

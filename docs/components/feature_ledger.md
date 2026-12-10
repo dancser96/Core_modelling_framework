@@ -83,8 +83,8 @@ This spec settles OD-11 (the ledger's shape).
 - `render_decisions`: the derived columns, for a view;
 - `resolve_features`: Training's feature set.
 
-The per-run part: `training/ledger_run.py` holds `build_run_ledger`, `save_run_ledger` and
-`ledger_warnings`; `training/signoff.py` holds `signoff_table`, which reads it;
+The per-run part: `training/records/ledger_run.py` holds `build_run_ledger`, `save_run_ledger` and
+`ledger_warnings`; `training/records/signoff.py` holds `signoff_table`, which reads it;
 `run_artifacts.py` holds `read_run_ledger` and the constants Training and the readers share
 (`LEDGER_RUN_SCHEMA_VERSION`, `LEDGER_RUN_FILE`, `SIDECAR_FILE`, `RULES`, `OUTCOMES`).
 
@@ -293,7 +293,7 @@ bundle](model_bundle.md#the-run-folder)).
 | Encoder | `null_share`, `infinite_share`, `other_share` | float | on the train frame: nulls, values clipped to ±1e30, values coded `__other__` |
 | Constraint | `monotone` | str | the declared constraint, `increasing` or `decreasing`; null when none |
 | Constraint | `monotone_agrees` | bool | the declared sign against EDA's direction, for a numeric only: false when it is the opposite or EDA marked the feature `non_monotone` (the wrong-sign warning) |
-| Train | `train_concordance` | float | the concordance with the target on the train split, direction taken out (`training/train_statistics.py`) |
+| Train | `train_concordance` | float | the concordance with the target on the train split, direction taken out (`training/features/train_statistics.py`) |
 | Train | `train_sign` | int | the raw sign of its direction there: 1, −1, or 0 when unavailable |
 
 - The selection columns come from Training's long `selection` table (`training/tables/`; `feature,
@@ -329,7 +329,7 @@ bundle](model_bundle.md#the-run-folder)).
     `add_columns(..., "feature_checks")`, `save_ledger`, and `render_decisions` for its report and
     review view; its steps' `read_candidates`;
   - Training: `read_ledger(..., expect={"eda": …, "feature_checks": …})`, `resolve_features`;
-    `training/ledger_run.py` for the per-run part (`read_run_ledger` and the constants it shares
+    `training/records/ledger_run.py` for the per-run part (`read_run_ledger` and the constants it shares
     with the readers are `run_artifacts.py`'s).
 - Reading order for review: `resolve_features` and `render_decisions` first (the hold-out lives
   there), then `add_columns`.
@@ -363,7 +363,7 @@ def render_decisions(
 ) -> pd.DataFrame: ...
 def resolve_features(ledger: pd.DataFrame, resolved: UseCaseConfig) -> list[str]: ...
 
-# training/ledger_run.py, the per-run part (private)
+# training/records/ledger_run.py, the per-run part (private)
 def build_run_ledger(
     selection: pd.DataFrame,
     statistics: pd.DataFrame,

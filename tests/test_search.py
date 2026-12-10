@@ -20,15 +20,15 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import asked_budget, split_budget
 from core_modelling.model.encoder import encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
-from core_modelling.training.automl import (
+from core_modelling.training.fitting.automl import (
     NOT_CONSTANTS,
     TRIAL_COLUMNS,
     build_search_space,
     fold_splitter,
     read_trials,
 )
-from core_modelling.training.fold_models import every_dealing_loss, fit_fold_models
-from core_modelling.training.search import (
+from core_modelling.training.fitting.fold_models import every_dealing_loss, fit_fold_models
+from core_modelling.training.fitting.search import (
     Search,
     check_judged_model,
     check_search,
@@ -36,7 +36,7 @@ from core_modelling.training.search import (
     raised_trials_warning,
     search_families,
 )
-from core_modelling.training.search_space import RANGES, family_space, fit_parameters
+from core_modelling.training.fitting.search_space import RANGES, family_space, fit_parameters
 
 CLIENTS, FOLDS, TRIALS, SEED = 900, 3, 6, 7
 FEATURES = ["x1", "x2", "x3", "grade", "region"]

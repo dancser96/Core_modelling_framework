@@ -28,8 +28,12 @@ from core_modelling.model.encoder import select_encoder
 from core_modelling.model.families import FAMILIES
 from core_modelling.model.family_inputs import check_order
 from core_modelling.run_artifacts import PRUNE_DRAWS, PRUNE_HITS
-from core_modelling.training.fold_models import FOLD_COLUMN, features_in_model, fit_fold_models
-from core_modelling.training.train_statistics import train_statistics
+from core_modelling.training.features.train_statistics import train_statistics
+from core_modelling.training.fitting.fold_models import (
+    FOLD_COLUMN,
+    features_in_model,
+    fit_fold_models,
+)
 
 # `cleared_by`: on a floor row that passed, the statistic that cleared the threshold; `hits` and
 # `client_hits`: on a prune row, the draws the feature beat the best noise column in, with the

@@ -260,7 +260,7 @@ def _slice_shares(
     """Each slice's label, the share of the part's rows it cuts (a `top_pct` as given, a `top_n`
     as `n / population`) and its reason, '' when available, decided from the declared slice and
     the population alone: a `top_n` above the population, or a share below `narrowest` (the
-    narrowest a slice is read at, `evaluation/slices.py::narrowest_slice`), is not available;
+    narrowest a slice is read at, `metrics/slices.py::narrowest_slice`), is not available;
     its share is then NaN."""
     if not population > 0:
         raise ValueError(f"slice_metrics: the population must be positive, got {population}")

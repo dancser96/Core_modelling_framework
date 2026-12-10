@@ -618,7 +618,7 @@ TASK_SPECS = {
         # the client folds deal the converting clients in turn, so every fold holds its share
         "balanced_folds": True,
         # (margin, score_raw, y, clients) -> (parameters by method, evidence, warnings as
-        # `(code, facts)`, which `training/calibrate.py` makes records of)
+        # `(code, facts)`, which `training/fitting/calibrate.py` makes records of)
         "calibration_fits": _binary_calibration_fits,
         "calibration_loss": "log_loss",  # each method's out-of-fold loss in the table
         "flaml_task": "classification",  # FLAML's name for the search's task
@@ -652,8 +652,8 @@ TASK_SPECS = {
         "score_grid": BINARY_SCORE_GRID,
         "strata_step": BINARY_STRATA_STEP,
         # Where the tail starts: the rows above it are cut by a quantile pass of their own
-        # (`evaluation/cells.py::score_edges`), since its narrowest bins are below one pass's
-        # rank error
+        # (`evaluation/metrics/cells.py::score_edges`), since its narrowest bins are below one
+        # pass's rank error
         "tail_start": 0.99,
         # the row loss of a run's objective, when the decision's metric names none: always log
         "objective_losses": {"log_loss": "log_loss"},

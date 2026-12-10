@@ -29,19 +29,23 @@ from core_modelling.config.audit_log import read_entries
 from core_modelling.config.identities import short
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir
 from core_modelling.evaluation import run_evaluation
-from core_modelling.evaluation.cells import score_cells, score_edges, scorer_loss
-from core_modelling.evaluation.drift_reference import (
+from core_modelling.evaluation.explanation.effects import EFFECT_COLUMNS, EFFECTS
+from core_modelling.evaluation.explanation.explain import PDP_COLUMNS, explanation_cut
+from core_modelling.evaluation.explanation.permutation import PERMUTATION_COLUMNS
+from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
+from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS
+from core_modelling.evaluation.metrics.tables import (
+    METRIC_COLUMNS,
+    STRATA_COLUMNS,
+    VALIDATION_TEST_CLIENTS,
+)
+from core_modelling.evaluation.records.drift_reference import (
     DRIFT_REFERENCE_FILE,
     DRIFT_REFERENCE_SCHEMA_VERSION,
     FEATURE_COLUMNS,
     SCORE_COLUMNS,
 )
-from core_modelling.evaluation.effects import EFFECT_COLUMNS, EFFECTS
-from core_modelling.evaluation.explain import PDP_COLUMNS, explanation_cut
-from core_modelling.evaluation.permutation import PERMUTATION_COLUMNS
 from core_modelling.evaluation.run import _in_sample_concordance, _merge_tables
-from core_modelling.evaluation.slices import SLICE_COLUMNS
-from core_modelling.evaluation.tables import METRIC_COLUMNS, STRATA_COLUMNS, VALIDATION_TEST_CLIENTS
 from core_modelling.model.bundle import load_bundle
 from core_modelling.periods import period_labels, period_spec
 from core_modelling.run_artifacts import (

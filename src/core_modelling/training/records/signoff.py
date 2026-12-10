@@ -15,7 +15,7 @@ from core_modelling.config.replay import Entry, open_flags
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.ledger import render_decisions
 from core_modelling.run_artifacts import LIST_COLUMNS, SIGNOFF_COLUMNS
-from core_modelling.training.ledger_run import eda_direction, monotone_agrees, text_or_none
+from core_modelling.training.records.ledger_run import eda_direction, monotone_agrees, text_or_none
 
 
 def _listed(value: object) -> list:

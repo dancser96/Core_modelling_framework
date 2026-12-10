@@ -44,6 +44,15 @@ FRAMEWORK_PARAMETERS: dict[str, str | None] = {
     "n_jobs": None, "thread_count": None, "nthread": None, "num_threads": None, "missing": None,
     "allow_writing_files": None, "use_best_model": None,
 }  # fmt: skip
+# Names that address columns by position, refused in the search space (compared lowercased):
+# the selection rules and drop and refit fit frames of fewer columns, where a position would
+# name another column without a word.
+COLUMN_INDEXED_PARAMETERS = (
+    "interaction_constraints", "feature_contri", "feature_contrib", "feature_penalty",
+    "cegb_penalty_feature_lazy", "cegb_penalty_feature_coupled", "forcedsplits_filename",
+    "forcedbins_filename", "ignored_features", "feature_weights", "first_feature_use_penalties",
+    "per_object_feature_penalties", "per_float_feature_quantization",
+)  # fmt: skip
 # The per-task modelling choices, plain data (D-050): the allowed values and the default of each.
 # `tasks.TASK_SPECS` carries them too; they live here because `tasks.py` imports pyspark and the
 # config package, so the schema cannot import it. Metric names are FLAML's where it has one (T9:
@@ -716,6 +725,20 @@ class Training(StrictModel):
                 raise ValueError(
                     f"training.search_space.{family} sets what the framework sets for every fit "
                     f"({'; '.join(uses)}); drop the entry"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _check_no_column_positions(self) -> "Training":
+        """A parameter that names columns by position is refused: the selection rules and drop
+        and refit fit frames of fewer columns, where a position names another column."""
+        for family, space in self.search_space.items():
+            indexed = sorted(name for name in space if name.lower() in COLUMN_INDEXED_PARAMETERS)
+            if indexed:
+                raise ValueError(
+                    f"training.search_space.{family} sets {indexed}, which names columns by "
+                    "position: the selection rules and drop and refit fit the model on fewer "
+                    "columns, where a position would name another column; drop the entry"
                 )
         return self
 

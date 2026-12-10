@@ -28,7 +28,7 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.model.family_inputs import declared_categoricals
 from core_modelling.statistics.losses import LOSSES
 from core_modelling.tasks import TASK_SPECS
-from core_modelling.training.search_space import FLAML_SWITCHES, fit_parameters
+from core_modelling.training.fitting.search_space import FLAML_SWITCHES, fit_parameters
 
 FLAML_METRICS = ("log_loss", "roc_auc", "ap", "rmse", "mae", "r2")  # FLAML's own, by name (T9)
 # Fixed parameters FLAML takes as arguments of the library's `fit`, never as constants

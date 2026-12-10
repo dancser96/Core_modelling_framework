@@ -22,15 +22,15 @@ from core_modelling.model.encoder import encode_frame, fit_encoder, select_encod
 from core_modelling.model.family_inputs import check_order, monotone_directions
 from core_modelling.run_artifacts import PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.stage_warnings import build_warning
-from core_modelling.training.fold_models import FinalModel, fit_final_model
-from core_modelling.training.search import Search, rebuild_parameters
-from core_modelling.training.selection import (
+from core_modelling.training.features.selection import (
     apply_unused_rule,
     protected_features,
     prune_features,
     screen_features,
     stack_rows,
 )
+from core_modelling.training.fitting.fold_models import FinalModel, fit_final_model
+from core_modelling.training.fitting.search import Search, rebuild_parameters
 
 
 @dataclass

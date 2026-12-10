@@ -40,7 +40,7 @@ from core_modelling.run_artifacts import (
     CONTRIBUTION_SUFFIX,
 )
 from core_modelling.stage_warnings import build_warning
-from core_modelling.training.selection import NOISE_COLUMNS, protected_features
+from core_modelling.training.features.selection import NOISE_COLUMNS, protected_features
 
 COUNT_COLUMNS = ["eligible_rows", "known_target", "positive_rows"]  # D-088's, per window period
 SHOWN_DIFFERENCES = 6  # the panel differences an error names; the rest are counted

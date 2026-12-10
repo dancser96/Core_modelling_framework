@@ -1,4 +1,5 @@
-"""Evaluation's scores table and score cells (`evaluation/scores.py`, `evaluation/cells.py`):
+"""Evaluation's scores table and score cells (`evaluation/metrics/scores.py`,
+`evaluation/metrics/cells.py`):
 the bootstrap weights' inverse CDF, the edges' rules, the strata's levels, the pooled cells,
 the scorer's loss and the families' thread counts without Spark; then, in real local Spark (run
 by the main thread), `score_parts` and `write_scores` on a bundle from `test_bundle.py`'s
@@ -25,7 +26,7 @@ from test_bundle import IDENTITY, raw_frame, trained
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.dataset.counts import OTHER, cap_levels
-from core_modelling.evaluation.cells import (
+from core_modelling.evaluation.metrics.cells import (
     POISSON_CDF,
     POISSON_MAX,
     UNIFORM_BITS,
@@ -42,7 +43,7 @@ from core_modelling.evaluation.cells import (
     scorer_loss,
     stratum_labels,
 )
-from core_modelling.evaluation.scores import score_parts, write_scores
+from core_modelling.evaluation.metrics.scores import score_parts, write_scores
 from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import OUTPUT_COLUMNS, write_bundle
 from core_modelling.model.encoder import encode_frame
