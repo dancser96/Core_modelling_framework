@@ -7,6 +7,7 @@ from collections.abc import Callable
 from html import escape
 
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
 from conftest import with_evaluation
 from pandas.io.formats.style import Styler
@@ -22,10 +23,13 @@ from core_modelling.evaluation.report import (
     render_views,
     report_views,
 )
-from core_modelling.evaluation.slices import slice_wording
+from core_modelling.evaluation.slices import SLICE_COLUMNS, slice_wording
 from core_modelling.evaluation.tables import headline_names, metric_key, pooled_metrics
 from core_modelling.evaluation.views import (
     _period_rows,
+    _strata_columns_note,
+    capture_view,
+    curves_view,
     interval_text,
     labelled_metrics,
     threshold_rows,
@@ -67,8 +71,75 @@ def test_the_deviance_is_named_by_the_loss_the_cells_carry() -> None:
     rows = _metric_rows([("test", "pooled", metric, 0.5, 0.4, 0.6, 80.0, False)
                          for metric in ("rmse", "deviance")])  # fmt: skip
     named = labelled_metrics(rows, "tweedie_deviance")
-    assert named["metric"].tolist() == ["rmse", "tweedie_deviance"]
-    assert labelled_metrics(rows, None)["metric"].tolist() == ["rmse"]
+    assert named["metric"].tolist() == ["root mean squared error", "tweedie_deviance"]
+    assert labelled_metrics(rows, None)["metric"].tolist() == ["root mean squared error"]
+
+
+def test_a_displayed_header_spells_out_an_abbreviated_metric() -> None:
+    """The baselines table and the metrics table read `average precision` for `ap`; the stored
+    rows keep their key."""
+    rows = pd.DataFrame({"scorer": ["model"] * 2, "part": ["test", "validation"],
+                         "metric": ["ap", "ap"], "value": [0.5, 0.4], "low": [0.4, 0.3],
+                         "high": [0.6, 0.5], "unavailable": ["", ""]})  # fmt: skip
+    assert list(baseline_table(labelled_metrics(rows, None)).columns) == [
+        "scorer", "test average precision", "validation average precision",
+    ]  # fmt: skip
+    assert rows["metric"].tolist() == ["ap", "ap"]
+    table, _ = wide_metrics(_metric_rows([("test", "pooled", "ap", 0.5, 0.4, 0.6, 80.0, False)])
+                            .pipe(labelled_metrics, None), ["part", "period"])  # fmt: skip
+    assert "average precision" in table.columns
+
+
+def _slices(declared: list[bool]) -> pd.DataFrame:
+    """Pooled slice rows of `SLICE_COLUMNS` for the test part, one per entry of `declared`."""
+    columns = {"part": "test", "period": "pooled", "rows": 100.0, "target": 5.0,
+               "part_rows": 1000.0, "part_target": 50.0, "capture": 0.1, "capture_low": 0.05,
+               "capture_high": 0.2, "rate": 0.05, "rate_low": 0.04, "rate_high": 0.06,
+               "lift": 1.0, "lift_low": 0.9, "lift_high": 1.1, "unavailable": "",
+               "no_interval": ""}  # fmt: skip
+    names = [f"top {i}%" for i in range(len(declared))]
+    return pd.DataFrame({"slice": names, "configured": declared}).assign(**columns)[SLICE_COLUMNS]
+
+
+def test_the_capture_view_shows_the_declared_slices_and_the_other_depths_in_two_tables(
+    cc_config: UseCaseConfig,
+) -> None:
+    """The chart first, then one titled table per kind, without the `declared` column; a kind
+    with no row has no table."""
+    curves = pd.DataFrame({"part": "test", "depth": [0.5, 1.0], "capture": [0.7, 1.0]})
+    tables = {"curves": curves, "slices": _slices([True, False, False])}
+    chart, declared, other = capture_view(tables, {}, cc_config)
+    assert isinstance(chart, go.Figure)
+    assert [declared[0], other[0]] == ["Declared slices", "Other depths"]
+    (declared_table,), (other_table,) = declared[1], other[1]
+    assert declared_table.data["slice"].tolist() == ["top 0%"]
+    assert other_table.data["slice"].tolist() == ["top 1%", "top 2%"]
+    assert "declared" not in declared_table.data and "declared" not in other_table.data
+    only = capture_view({"curves": curves, "slices": _slices([False])}, {}, cc_config)
+    assert [block[0] for block in only[1:]] == ["Other depths"]
+
+
+def test_the_curves_view_says_how_the_roc_and_the_capture_curve_relate(
+    cc_config: UseCaseConfig,
+) -> None:
+    """One line before the charts: same height, different x axes, and nearly coincident at a low
+    base rate."""
+    curves = pd.DataFrame({"part": "test", "depth": [0.5, 1.0], "capture": [0.7, 1.0],
+                           "false_positive_rate": [0.4, 1.0], "rate": [0.1, 0.05]})  # fmt: skip
+    text, roc, pr = curves_view({"curves": curves}, {}, cc_config)
+    assert "same height" in text and "share of negatives passed" in text
+    assert "nearly coincide" in text and isinstance(roc, go.Figure) and isinstance(pr, go.Figure)
+
+
+def test_the_strata_note_defines_the_columns_the_task_shows(
+    cc_config: UseCaseConfig, regression_cfg: UseCaseConfig
+) -> None:
+    """`list_share` is named by the view's own wording of the list; `observed_to_expected` is
+    defined only where the task shows it."""
+    binary = _strata_columns_note(cc_config, slice_wording(cc_config))
+    assert "observed_to_expected: the level's positives over the sum of its scores" in binary
+    assert f"list_share: the level's share of {slice_wording(cc_config)}" in binary
+    assert "observed_to_expected" not in _strata_columns_note(regression_cfg, "the top 1%")
 
 
 def test_wide_metrics_keeps_the_rows_order_and_the_flags() -> None:

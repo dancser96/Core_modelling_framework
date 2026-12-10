@@ -18,7 +18,7 @@ from core_modelling.config.replay import Entry, replay, validate_raw
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.training_views import (
-    PRUNING_CAVEAT,
+    PRUNING_RULE,
     calibration_view,
     search_progress_chart,
     search_summary,
@@ -28,7 +28,13 @@ from core_modelling.reporting.training_views import (
 )
 from core_modelling.run_artifacts import SIDECAR_FILE, read_run_ledger
 from core_modelling.stage_warnings import WARNING_KEYS
-from core_modelling.training.ledger_run import build_run_ledger, ledger_warnings, save_run_ledger
+from core_modelling.training.gate import Analysis, feature_set
+from core_modelling.training.ledger_run import (
+    build_run_ledger,
+    client_noise_warnings,
+    ledger_warnings,
+    save_run_ledger,
+)
 from core_modelling.training.signoff import signoff_table
 
 # The features that entered selection; `grade` is an ordered categorical.
@@ -50,23 +56,25 @@ ENTRIES = [
 
 def _selection() -> pd.DataFrame:
     """The cluster rule keeps `bal` over `bal_6m` and the kept `tenure` beside it, the floor
-    drops `noise` and `prod` passes it on its nulls, pruning protects `tenure`."""
+    drops `noise` and `prod` passes it on its nulls, pruning protects `tenure`; `tenure` and
+    `prod` fail the per-client measurement."""
     rows = [
-        ("bal", "cluster", 0.70, 0.70, "passed", None, None),
-        ("bal_6m", "cluster", 0.68, 0.70, "dropped", "bal", None),
-        ("tenure", "cluster", 0.60, 0.70, "protected", None, None),
-        ("bal", "floor", 0.70, 0.52, "passed", None, "concordance"),
-        ("tenure", "floor", 0.60, 0.52, "passed", None, "concordance"),
-        ("prod", "floor", 0.55, 0.52, "passed", None, "null_concordance"),
-        ("grade", "floor", 0.58, 0.52, "passed", None, "concordance_best_order"),
-        ("noise", "floor", 0.501, 0.52, "dropped", None, None),
-        ("bal", "prune", 0.6, 0.01, "passed", None, None),
-        ("tenure", "prune", 0.005, 0.01, "protected", None, None),
-        ("prod", "prune", 0.02, 0.01, "passed", None, None),
-        ("grade", "prune", 0.05, 0.01, "passed", None, None),
+        ("bal", "cluster", 0.70, 0.70, "passed", None, None, None, None),
+        ("bal_6m", "cluster", 0.68, 0.70, "dropped", "bal", None, None, None),
+        ("tenure", "cluster", 0.60, 0.70, "protected", None, None, None, None),
+        ("bal", "floor", 0.70, 0.52, "passed", None, "concordance", None, None),
+        ("tenure", "floor", 0.60, 0.52, "passed", None, "concordance", None, None),
+        ("prod", "floor", 0.55, 0.52, "passed", None, "null_concordance", None, None),
+        ("grade", "floor", 0.58, 0.52, "passed", None, "concordance_best_order", None, None),
+        ("noise", "floor", 0.501, 0.52, "dropped", None, None, None, None),
+        ("bal", "prune", 0.6, 0.01, "passed", None, None, 10, 10),
+        ("tenure", "prune", 0.005, 0.01, "protected", None, None, 2, 1),
+        ("prod", "prune", 0.02, 0.01, "passed", None, None, 8, 3),
+        ("grade", "prune", 0.05, 0.01, "passed", None, None, 10, 9),
     ]
-    columns = ["feature", "rule", "value", "threshold", "outcome", "represented_by", "cleared_by"]
-    return pd.DataFrame(rows, columns=columns)
+    columns = ["feature", "rule", "value", "threshold", "outcome", "represented_by", "cleared_by",
+               "hits", "client_hits"]  # fmt: skip
+    return pd.DataFrame(rows, columns=columns).astype({"hits": "Int64", "client_hits": "Int64"})
 
 
 def _model_inputs(splits: dict | None = None) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
@@ -142,9 +150,11 @@ def _run_ledger(splits: dict | None = LGBM_SPLITS) -> pd.DataFrame:
                             encoder, shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
 
 
-def _resolved(variant: Callable[..., UseCaseConfig]) -> UseCaseConfig:
-    """The config with the constraints, replayed through `ENTRIES` and marked resolved."""
-    resolved = validate_raw(replay(variant(training={"monotone": MONOTONE}), ENTRIES), "test")
+def _resolved(variant: Callable[..., UseCaseConfig], **training: object) -> UseCaseConfig:
+    """The config with the constraints (and the `training` fields given), replayed through
+    `ENTRIES` and marked resolved."""
+    cfg = variant(training={"monotone": MONOTONE, **training})
+    resolved = validate_raw(replay(cfg, ENTRIES), "test")
     resolved.housekeeping = {**resolved.housekeeping, "replayed_to": len(ENTRIES),
                              "resolved_input_hash": resolved_input_hash(resolved)}  # fmt: skip
     return resolved
@@ -168,7 +178,8 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
         "feature", "selected", "dropped_by", "cluster_value", "cluster_threshold",
         "cluster_outcome", "floor_value", "floor_threshold", "floor_outcome",
         "floor_cleared_by", "prune_value",
-        "prune_threshold", "prune_outcome", "represents", "protected", "in_model", "splits",
+        "prune_threshold", "prune_outcome", "unused_value", "unused_threshold",
+        "unused_outcome", "represents", "protected", "in_model", "splits",
         "gain_share", "contribution_share", "contribution_rank", "direction_model",
         "direction_agrees", "levels_kept", "null_share", "infinite_share", "other_share",
         "monotone", "monotone_agrees", "train_concordance", "train_sign",
@@ -181,7 +192,7 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
     with pytest.raises(FileExistsError, match="written once"):
         save_run_ledger(ledger, str(tmp_path), META)
     sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
-    assert sidecar["ledger_run_schema_version"] == 3 and sidecar["analysis"] == META["analysis"]
+    assert sidecar["ledger_run_schema_version"] == 5 and sidecar["analysis"] == META["analysis"]
     (tmp_path / SIDECAR_FILE).write_text(json.dumps({**sidecar, "ledger_run_schema_version": 1}))
     with pytest.raises(ValueError, match="ledger_run_schema_version 1.*train a new run"):
         read_run_ledger(str(tmp_path))
@@ -222,6 +233,82 @@ def test_the_ledger_warns_on_a_final_feature_without_a_split() -> None:
     assert set(unused) == set(WARNING_KEYS) and unused["code"] == "feature_without_split"
     assert unused["values"] == {"features": ["grade"]} and "grade" in unused["text"]
     assert ledger_warnings(_run_ledger({feature: 1 for feature in FINAL})) == []
+
+
+def test_a_drop_by_the_unused_rule_is_recorded_in_its_columns() -> None:
+    """The `unused` rule dropped `grade`, which got no split: its columns hold the rule's value,
+    threshold and outcome, `dropped_by` names the rule and the model columns are null; a final
+    feature shows its gain share against 0; a feature an earlier rule dropped has no `unused`
+    row; no final feature is left without a split, so nothing warns. The selection view counts
+    the fourth rule."""
+    rows = [("bal", 0.6, "passed"), ("tenure", 0.3, "passed"), ("prod", 0.1, "passed"),
+            ("grade", 0.0, "dropped")]  # fmt: skip
+    unused = pd.DataFrame(
+        [(name, "unused", value, 0.0, outcome) for name, value, outcome in rows],
+        columns=["feature", "rule", "value", "threshold", "outcome"],
+    )
+    selection = pd.concat([_selection(), unused], ignore_index=True)
+    selection = selection.astype({"hits": "Int64", "client_hits": "Int64"})
+    description, contributions, values = _model_inputs(LGBM_SPLITS)
+    final = ["bal", "tenure", "prod"]
+    description = {**description, "features": final,
+                   "gain": {name: description["gain"][name] for name in final},
+                   "splits": {name: LGBM_SPLITS[name] for name in final}}  # fmt: skip
+    encoder, shares = _encoder()
+    ledger = build_run_ledger(
+        selection, _statistics(), description, contributions[final], values[final], encoder,
+        shares, MONOTONE, _analysis(), KEPT,
+    )  # fmt: skip
+    by_feature = ledger.set_index("feature")
+    grade = by_feature.loc["grade"]
+    assert (grade["unused_outcome"], grade["dropped_by"], grade["selected"]) == (
+        "dropped", "unused", False
+    )  # fmt: skip
+    assert grade["unused_value"] == 0.0 and pd.isna(grade["in_model"])
+    bal = by_feature.loc["bal"]
+    assert (bal["unused_value"], bal["unused_threshold"], bal["unused_outcome"]) == (
+        0.6, 0.0, "passed"
+    )  # fmt: skip
+    assert by_feature.loc["noise", "unused_outcome"] is None
+    assert ledger_warnings(ledger) == []
+    counts = selection_view(ledger, selection)["counts"].data
+    assert counts["rule"].tolist() == ["floor", "cluster", "prune", "unused"]
+    assert counts.set_index("rule").loc["unused", "dropped"] == 1
+
+
+def test_pruning_differs_per_client_warns_from_five_percent_of_the_contribution() -> None:
+    """`tenure` (27% of the contribution) and `prod` (3%) fail the per-client measurement: one
+    record naming both, largest share first, with both hit counts; `prod` alone stays below 5%."""
+    (warning,) = client_noise_warnings(_run_ledger(), _selection())
+    assert warning["code"] == "pruning_differs_per_client"
+    values = warning["values"]
+    assert values["features"] == ["tenure", "prod"] and values["share"] == pytest.approx(
+        0.3014, abs=1e-3
+    )
+    assert values["hits"] == {"tenure": 2, "prod": 8}
+    assert values["client_hits"] == {"tenure": 1, "prod": 3}
+    passing = _selection()
+    passing.loc[passing["feature"] == "tenure", "client_hits"] = 7
+    assert client_noise_warnings(_run_ledger(), passing) == []
+
+
+def test_the_gate_refuses_a_protect_on_no_candidate_and_warns_on_one_out_of_force(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A `training.selection.protect` name that is no candidate is refused; a protected candidate
+    outside the feature set in force (held, lineage) stays out with one warning naming each with
+    its verdict; the gate's log entry lists `protect`."""
+    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {})
+    with pytest.raises(ValueError, match=r"training.selection.protect names \['ghost'\]"):
+        feature_set(analysis, _resolved(variant, selection={"protect": ["ghost"]}), ENTRIES)
+    protect = ["held_f", "fwd", "noise"]
+    resolved = _resolved(variant, selection={"protect": protect})
+    features, entry, warnings = feature_set(analysis, resolved, ENTRIES)
+    assert "noise" in features and not {"held_f", "fwd"} & set(features)
+    assert entry["protect"] == protect
+    (warning,) = warnings
+    assert warning["code"] == "protected_feature_not_in_force"
+    assert warning["values"] == {"verdicts": {"held_f": "held", "fwd": "auto_excluded"}}
 
 
 def test_a_family_without_split_counts_reads_in_model_from_the_gain() -> None:
@@ -326,11 +413,17 @@ def test_every_view_builds_for_both_tasks(task: str, variant: Callable[..., UseC
     assert set(selection) == {"summary", "counts", "dropped"}
     assert "4 of the 6 features" in selection["summary"]
     assert "1 of the 5 features the floor measured passed it on their nulls" in selection["summary"]
-    assert len(selection["dropped"]) == 1  # the floor dropped one, pruning none: no caveat
+    assert len(selection["dropped"]) == 3 and selection["dropped"][-1] == paragraph(PRUNING_RULE)
+    assert selection["dropped"][1].data["feature"].tolist() == ["prod"]  # client_hits 3: margin
+    unpruned = _selection().query("rule != 'prune'")
+    assert len(selection_view(ledger, unpruned)["dropped"]) == 1  # no pruning, no rule line
     pruned = _selection()
     pruned.loc[(pruned["feature"] == "prod") & (pruned["rule"] == "prune"), "outcome"] = "dropped"
     blocks = selection_view(ledger, pruned)["dropped"]
-    assert len(blocks) == 2 and blocks[-1] == paragraph(PRUNING_CAVEAT)
+    assert len(blocks) == 2  # no feature on the margin, no margin table
+    shown = blocks[0].data.set_index("feature")
+    assert (shown.loc["prod", "hits"], shown.loc["prod", "client_hits"]) == (8, 3)
+    assert pd.isna(shown.loc["noise", "hits"])
     calibration = calibration_view(_calibration(task), task)
     assert set(calibration) == {"methods", "summary"}
     assert ("offset" in calibration["summary"]) == (task == "binary")

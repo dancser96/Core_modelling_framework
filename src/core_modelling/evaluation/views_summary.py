@@ -75,7 +75,7 @@ def _opening(meta: dict, resolved: UseCaseConfig) -> str:
     )
 
 
-def _contribution_scale(meta: dict, resolved: UseCaseConfig) -> str:
+def contribution_scale(meta: dict, resolved: UseCaseConfig) -> str:
     """The margin's scale the contributions are on, under the run's own objective
     (`meta["choices"]["objective"]`, from its `run.json`): a named run may have been trained
     under another than the evaluating config's."""
@@ -91,16 +91,17 @@ def _explanation_notes(meta: dict, resolved: UseCaseConfig) -> list[str]:
     scale, partial dependence and ICE, and the agreement with EDA."""
     return [
         "Contributions are the model library's own, on the margin's scale "
-        f"({_contribution_scale(meta, resolved)}), before calibration: a row's contributions and "
+        f"({contribution_scale(meta, resolved)}), before calibration: a row's contributions and "
         "the base value sum to its margin. A feature's contribution share is its share of the "
         "mean absolute contribution: what moves the scores.",
-        "Shuffled is the rise of the loss when a cluster's members are permuted together on "
-        "test rows, as a share of the model's loss there: what the model as fitted relies on.",
+        "Shuffled is the rise of the loss when a feature, or a family's members together, are "
+        "permuted on test rows, as a share of the model's loss there: what the model as fitted "
+        "relies on.",
         "Dropped and refitted is the rise of Training's out-of-fold loss when the fold models "
-        "are refitted without the cluster, at the kept configuration without a new search, so "
-        "it is an upper bound on what the other features cannot replace. Its ± is the standard "
-        "deviation of the folds' differences: enough to tell a rise clearly above zero, nothing "
-        'finer (no ranking of clusters, no reading of "no rise").',
+        "are refitted without the feature or the family, at the kept configuration without a "
+        "new search, so it is an upper bound on what the other features cannot replace. Its ± "
+        "is the standard deviation of the folds' differences: enough to tell a rise clearly "
+        'above zero, nothing finer (no ranking of features, no reading of "no rise").',
         "The two loss rises are not one scale: for a feature nothing replaces, shuffled is "
         "about twice dropped and refitted. Read each against zero.",
         "Partial dependence is the mean score with one feature set in turn to each point of its "

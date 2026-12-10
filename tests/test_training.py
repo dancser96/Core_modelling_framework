@@ -66,7 +66,7 @@ TABLES = {
 }
 META_KEYS = {"run_id", "analysis", "summary", "best", "search", "search_space", "metrics",
              "final_features", "sampling", "folds", "reproducible_to", "warnings",
-             "timings", "judged_model", "threads", "library_versions"}  # fmt: skip
+             "timings", "judged_model", "threads", "library_versions", "pruning"}  # fmt: skip
 LIBRARIES = {"flaml", "lightgbm", "xgboost", "catboost", "numpy", "scikit-learn"}
 VIEWS = {"opening", "warnings", "search", "selection", "calibration", "signoff", "explanation"}
 A_FEW_CANDIDATES = ["age", "income", "segment", "onboarding_channel", "tenure_months"]
@@ -98,7 +98,8 @@ def test_the_run_folder_holds_every_artifact(
 ) -> None:
     """The run folder holds `run.json`, the bundle, the per-run ledger, the `analysis/` copies of
     the final features and `training/` with its json, tables and FLAML's log, and each reads
-    back; the listing shows the run as trained."""
+    back; every final feature passed the `unused` rule or is protected; the listing shows the run
+    as trained."""
     cfg, run_id = trained.config, trained.meta["run_id"]
     folder = Path(models_dir(trained_env, cfg, run_id))
     final = trained.meta["final_features"]
@@ -126,6 +127,10 @@ def test_the_run_folder_holds_every_artifact(
     assert all(set(warning) == set(WARNING_KEYS) for warning in meta["warnings"])
     assert list(tables["drop_refit"].columns) == DROP_REFIT_COLUMNS
     assert "drop_refit" in meta["timings"]["seconds"]
+    unused = tables["selection"].query("rule == 'unused'").set_index("feature")
+    assert unused.loc[final, "outcome"].isin(["passed", "protected"]).all()
+    step = next(entry for entry in trained.log if entry.get("step") == "selection_unused")
+    assert (step["entered"], step["final"]) == (len(unused), len(final))
     listed = list_runs(cfg, ENTITY, trained_env).set_index("run").loc[run_id]
     assert listed["trained"] and listed["family"] == "lgbm" and not listed["signed_off"]
     assert meta["summary"]["model_hash"] in show_run(cfg, ENTITY, trained_env, run_id)
@@ -216,12 +221,22 @@ def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
 
 
 def test_the_kept_model_is_the_one_the_search_judged(trained: StageResult) -> None:
-    """FLAML only searches: the fold models the framework fitted at the best configuration give,
-    on the uncalibrated score and the same folds, the loss FLAML reported for its best trial."""
-    oof, trials = trained.tables["oof"], trained.tables["trials"]
-    metric = trained.config.decision.metric
-    own = mean_fold_loss(metric, oof["target"], oof["score_raw"], oof["cv_fold"])
-    assert own == pytest.approx(trials["fold_loss"].min(), abs=1e-9)
+    """FLAML only searches: the fold models the framework fitted at the best configuration on
+    the searched list give, on the uncalibrated score and the same folds, the loss FLAML
+    reported for its best trial (`judged_model`). The `oof` table holds the final list's fold
+    models: the same loss when the `unused` rule dropped nothing."""
+    oof, trials, judged = (
+        trained.tables["oof"],
+        trained.tables["trials"],
+        trained.meta["judged_model"],
+    )
+    assert judged["agrees"]
+    assert judged["fold_models_loss"] == pytest.approx(trials["fold_loss"].min(), abs=1e-9)
+    unused = next(entry for entry in trained.log if entry["step"] == "selection_unused")
+    if not unused["dropped"]:
+        metric = trained.config.decision.metric
+        own = mean_fold_loss(metric, oof["target"], oof["score_raw"], oof["cv_fold"])
+        assert own == pytest.approx(judged["fold_models_loss"], abs=1e-9)
     assert json.loads(trials.loc[trials["fold_loss"].idxmin(), "configuration"]).items() <= (
         trained.meta["best"]["parameters"].items()
     )

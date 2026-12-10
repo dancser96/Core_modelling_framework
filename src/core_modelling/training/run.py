@@ -6,21 +6,28 @@ docs/components/training.md "How one run flows".
    feature set in force, the train frame collected with its folds, the panel's counts and kinds
    against EDA's, a target the objective can take, the encoder fitted on train (a constraint on
    an unordered categorical is refused there).
-2. Apply the encoder, once, and screen: the cluster rule and the floor, the selection rules
+2. Apply the encoder, once, and screen: the floor, then the cluster rule, the selection rules
    that fit no model (`train_data.py`, `selection.py`).
 3. `create_run` reserves the run number and writes `run.json`, once every refusal that needs
    no fit has passed, so a refused run takes no number.
 4. Prune by importance, the selection rule that fits models.
 5. Search each family on its budget (`search.py`); the best family and configuration.
-6. Fit the K fold models there: the out-of-fold margins and contributions; with the further
-   dealings' fold models, their mean loss is checked against the loss the search reported for
-   that configuration (`fold_models.py`, `search.py`); the calibration. Then drop and refit:
-   the fold models refitted without each of the largest redundancy clusters, for the loss they
-   lose (`drop_refit.py`; evidence only, nothing is chosen on it).
-7. Fit the final model on every train row; write the bundle, self-check it and sweep the
-   reloaded bundle against the declared constraints (`run_bundle.py`).
-8. Write the per-run ledger and the `analysis/` copies; build the sign-off table and the tables.
-9. Write `training/` last, the commit marker (D-136), then the `run` entry (no periods, D-088).
+6. Fit the K fold models there, on the searched list; with the further dealings' fold models,
+   their mean loss is checked against the loss the search reported for that configuration
+   (`fold_models.py`, `search.py`).
+7. Fit the final model on every train row. With pruning on, the `unused` rule drops the
+   features it never splits on and fits it again on the narrower frame until every feature
+   left has a split or is protected (`train_data.drop_unused_features`).
+8. The out-of-fold margins and contributions of the final list (the first dealing's fold models
+   fitted again when the `unused` rule dropped any) and the calibration on them. Then drop and
+   refit: the fold models refitted without each of the largest redundancy clusters and
+   feature families, for the loss they lose (`drop_refit.py`; evidence only, nothing is chosen
+   on it).
+9. Write the bundle, self-check it and sweep the reloaded bundle against the declared
+   constraints (`run_bundle.py`).
+10. Write the per-run ledger and the `analysis/` copies; build the sign-off table and the
+    tables.
+11. Write `training/` last, the commit marker (D-136), then the `run` entry (no periods, D-088).
 
 It orchestrates only: every statistic and every fit is in the modules it calls. Every warning
 is a record (`stage_warnings.build_warning`), printed where it fires and stored in
@@ -46,13 +53,14 @@ from core_modelling.config.identities import feature_signature, short
 from core_modelling.config.replay import Entry, signed_off
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
+from core_modelling.model.calibration import uncalibrated
 from core_modelling.model.family_inputs import check_order
 from core_modelling.reporting.training_views import (
     search_summary,
     training_views,
     wrong_sign_warnings,
 )
-from core_modelling.run_artifacts import BASE_COLUMN
+from core_modelling.run_artifacts import BASE_COLUMN, PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.runs import create_run
 from core_modelling.stage_warnings import build_warning, print_warnings
 from core_modelling.tasks import FEW_CONVERTING_CLIENTS, FEW_POSITIVE_ROWS, few_events
@@ -64,29 +72,37 @@ from core_modelling.training.fold_models import (
     every_dealing_loss,
     fit_final_model,
     fit_fold_models,
+    out_of_fold_loss,
 )
 from core_modelling.training.gate import (
     Analysis,
-    check_counts,
-    check_kinds,
+    check_panel,
     check_target_range,
     feature_set,
     read_analysis,
     save_analysis,
 )
-from core_modelling.training.ledger_run import build_run_ledger, ledger_warnings, save_run_ledger
+from core_modelling.training.ledger_run import (
+    build_run_ledger,
+    client_noise_warnings,
+    ledger_warnings,
+    save_run_ledger,
+)
 from core_modelling.training.run_bundle import write_run_bundle
 from core_modelling.training.search import (
     Search,
     check_judged_model,
     check_spaces,
+    raised_trials_warning,
     search_families,
 )
+from core_modelling.training.selection import protected_features
 from core_modelling.training.signoff import signoff_table
 from core_modelling.training.tables import explanation_sample, oof_table, train_metrics
 from core_modelling.training.train_data import (
     Screened,
     TrainData,
+    drop_unused_features,
     encode_and_screen,
     finish_selection,
     fit_train_encoder,
@@ -152,23 +168,24 @@ def run_training(
     )
     opened.log.append(entry)
     _warning(opened, notes)
-    check_order(data.X, data.encoder)  # once: every fit below takes this frame
+    check_order(data.X, data.encoder)  # here, and on each narrower frame of the `unused` rule
     seconds["selection"], clock = lap(clock)
     search = search_families(
         data.X, data.y, data.folds, data.encoder, data.monotone, opened.resolved, threads
     )
+    _warning(opened, search.warnings)
     seconds["search"], clock = lap(clock)
-    oof = _fit_out_of_fold(opened, data, search, threads)
+    margins, contributions, judged = _judged_fold_models(opened, data, search, threads)
     seconds["fold_models"], clock = lap(clock)
+    data, search, final = _final_model(opened, data, search, threads)
+    seconds["final_fit"], clock = lap(clock)
+    oof = _fit_out_of_fold(opened, data, search, margins, contributions, judged, threads)
+    seconds["out_of_fold"], clock = lap(clock)
     drop_refit = drop_and_refit(
         data, search, oof.margins, oof.contributions, opened.analysis.ledger, opened.resolved,
         threads,
     )  # fmt: skip
     seconds["drop_refit"], clock = lap(clock)
-    final = fit_final_model(
-        data.X, data.y, search.family, search.parameters, opened.resolved.task, threads
-    )
-    seconds["final_fit"], clock = lap(clock)
     manifest = write_run_bundle(
         models_dir(env, opened.resolved, opened.run, "bundle"), opened.resolved, opened.run, data,
         search, final, oof.calibration, opened.frames.train, threads,
@@ -192,10 +209,10 @@ def run_training(
 def _open_run(
     cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
 ) -> Opened:
-    """Steps 1 to 3: the config resolved, the search's spaces and budget checked, the gate
+    """Steps 1 to 3: the config resolved, the search's spaces checked, the gate
     passed, the train frame collected, the panel's counts and kinds checked against EDA's, the
-    encoder fitted, the frame encoded and screened (the cluster rule and the floor, which fit no
-    model and refuse when they leave no feature), and only then the run number reserved: every
+    encoder fitted, the frame encoded and screened (the floor, then the cluster rule, which fit
+    no model and refuse when they leave no feature), and only then the run number reserved: every
     refusal that needs no model comes before it."""
     resolved = resolve_config(cfg, entity, env)
     check_spaces(resolved)
@@ -203,13 +220,16 @@ def _open_run(
     analysis = read_analysis(resolved, entity, env)
     features, opening, warnings = feature_set(analysis, resolved, entries)
     frames = build_frames(resolved, entity, env, spark, "training", features=features)
-    check_counts(frames.meta["population"], analysis.eda_meta["population"])
-    check_kinds(analysis.ledger, frames.meta["kinds"])
+    check_panel(
+        frames.meta["population"], analysis.eda_meta["population"], analysis.ledger,
+        frames.meta["kinds"],
+    )  # fmt: skip
     encoder = fit_train_encoder(frames.train, features, analysis.ledger, resolved)
     check_target_range(frames.train, resolved.training.objective)
     screened, encoded, notes = encode_and_screen(frames.train, encoder, analysis.ledger, resolved)
     warnings += notes
     warnings += _time_budget_warning(resolved)
+    warnings += raised_trials_warning(resolved)
     warnings += _few_events_warning(frames.train)
     run = create_run(env, resolved, entity, analysis.tokens)
     print(
@@ -269,28 +289,90 @@ def _warning(opened: Opened, warnings: list[dict]) -> None:
     opened.warnings += warnings
 
 
-def _fit_out_of_fold(opened: Opened, data: TrainData, search: Search, threads: int) -> OutOfFold:
-    """Step 6: the K fold models of the first dealing at the best configuration; their mean loss
-    over every dealing (the further dealings' fold models fitted for it) checked against the
-    one the search reported for it; then the calibration on the first dealing's out-of-fold
-    margins (inside train, §4.7)."""
-    resolved, train, training = opened.resolved, opened.frames.train, opened.resolved.training
-    family, parameters = search.family, search.parameters
-    margins, parts = fit_fold_models(
-        data.X, data.y, data.folds, family, parameters, resolved.task, threads
-    )
+def _judged_fold_models(
+    opened: Opened, data: TrainData, search: Search, threads: int
+) -> tuple[np.ndarray, pd.DataFrame, dict]:
+    """Step 6: `(the out-of-fold margins, the contributions, the judged-model check's record)`
+    of the first dealing's K fold models at the best configuration, on the searched list. Their
+    mean loss over every dealing (the further dealings' fold models fitted for it) is checked
+    against the one the search reported for it, on the list FLAML judged (`check_judged_model`)."""
+    resolved, training = opened.resolved, opened.resolved.training
+    margins, contributions = _first_dealing(data, search, resolved.task, threads)
     own_loss = every_dealing_loss(
-        data.X, data.y, data.folds, margins, family, parameters, resolved, threads
+        data.X, data.y, data.folds, margins, search.family, search.parameters, resolved, threads
     )
     judged, notes = check_judged_model(
         search, own_loss, training.time_budget_s is not None, training.fold_repeats
     )
     _warning(opened, notes)
+    return margins, contributions, judged
+
+
+def _first_dealing(
+    data: TrainData, search: Search, task: str, threads: int
+) -> tuple[np.ndarray, pd.DataFrame]:
+    """The first dealing's fold models on `data`'s list at `search.parameters`: the
+    out-of-fold margins, and the contributions with a column per feature, then `base_value`,
+    on the train frame's index."""
+    margins, parts = fit_fold_models(
+        data.X, data.y, data.folds, search.family, search.parameters, task, threads
+    )
+    columns = [*data.X.columns, BASE_COLUMN]
+    return margins, pd.DataFrame(parts, index=data.X.index, columns=columns)
+
+
+def _final_model(
+    opened: Opened, data: TrainData, search: Search, threads: int
+) -> tuple[TrainData, Search, FinalModel]:
+    """Step 7: `(the train data, the search, the final model)` on the final list. The final
+    model is fitted on every train row at the best configuration; with importance pruning on,
+    the `unused` rule then drops the features it never splits on and fits it again until every
+    feature left has a split or is protected (`drop_unused_features`: the search's parameters
+    rebuilt for the final list), its log entry joining the run's."""
+    resolved, task = opened.resolved, opened.resolved.task
+    final = fit_final_model(data.X, data.y, search.family, search.parameters, task, threads)
+    if not resolved.training.selection.prune:
+        return data, search, final
+    data, search, final, entry = drop_unused_features(data, search, final, resolved, threads)
+    opened.log.append(entry)
+    return data, search, final
+
+
+def _fit_out_of_fold(
+    opened: Opened,
+    data: TrainData,
+    search: Search,
+    margins: np.ndarray,
+    contributions: pd.DataFrame,
+    judged: dict,
+    threads: int,
+) -> OutOfFold:
+    """Step 8: the final list's out-of-fold numbers and the calibration. `margins` and
+    `contributions` are the searched list's fold models' (`_judged_fold_models`); when the
+    `unused` rule dropped features, the first dealing's fold models are fitted again on the
+    final list (no second judged-model check, no further dealing). The calibration is fitted
+    once, on the final list's out-of-fold margins (inside train, §4.7). The judged-model record
+    gains what tells the two lists apart: `searched_features`, `final_features` and
+    `final_list_loss`, the final list's first-dealing fold loss on the uncalibrated score."""
+    resolved, train = opened.resolved, opened.frames.train
+    searched = len(contributions.columns.drop(BASE_COLUMN))
+    if list(contributions.columns.drop(BASE_COLUMN)) != list(data.X.columns):
+        margins, contributions = _first_dealing(data, search, resolved.task, threads)
+    loss = out_of_fold_loss(
+        resolved.decision.metric, data.y, margins, data.folds[FOLD_COLUMN].to_numpy(),
+        uncalibrated(resolved.training.objective), resolved.task,
+    )  # fmt: skip
+    judged = {**judged, "searched_features": searched, "final_features": data.X.shape[1],
+              "final_list_loss": loss}  # fmt: skip
+    if searched != data.X.shape[1]:
+        print(
+            f"fold loss, first dealing, uncalibrated: {loss:.6f} on the final list of "
+            f"{data.X.shape[1]} features; the judged-model check ran on the searched {searched}"
+        )
     calibration, table, notes = calibrate(
         margins, data.y, train["unit_id"].to_numpy(), resolved, opened.frames.meta["sampling"]
     )
     _warning(opened, notes)
-    contributions = pd.DataFrame(parts, index=data.X.index, columns=[*data.X.columns, BASE_COLUMN])
     return OutOfFold(margins, contributions, calibration, table, judged)
 
 
@@ -301,17 +383,18 @@ def _save_run_ledger(
     description: dict,
     env: EnvironmentConfig,
 ) -> pd.DataFrame:
-    """Step 8's first write: the per-run ledger, built from the selection table, the final
+    """Step 10's first write: the per-run ledger, built from the selection table, the final
     model's `description` and the out-of-fold `contributions` (a column per final feature, then
-    `base_value`) and saved beside the bundle. Its warning (`ledger_warnings`) joins the run's:
-    it never refuses."""
+    `base_value`) and saved beside the bundle. Its warnings (`ledger_warnings`, and pruning's
+    per-client measurement against the contribution shares) join the run's: it never refuses."""
     resolved, final = opened.resolved, list(data.X.columns)
     run_ledger = build_run_ledger(
         data.selection, data.statistics, description, contributions[final], data.X,
         data.entered_encoder, data.shares, resolved.training.monotone, opened.analysis.ledger,
-        list(resolved.features.kept),
+        protected_features(resolved),
     )  # fmt: skip
     _warning(opened, ledger_warnings(run_ledger))
+    _warning(opened, client_noise_warnings(run_ledger, data.selection))
     sidecar = {"run_id": opened.run, "analysis": opened.analysis.tokens,
                "data_definition_hash": resolved.housekeeping["data_definition_hash"]}  # fmt: skip
     save_run_ledger(run_ledger, models_dir(env, resolved, opened.run), sidecar)
@@ -330,7 +413,7 @@ def _build_result(
     env: EnvironmentConfig,
     threads: int,
 ) -> StageResult:
-    """Step 8: the stage result built for step 9, writing nothing: the tables (with
+    """Step 10: the stage result built for step 11, writing nothing: the tables (with
     `drop_refit`, `drop_and_refit`'s), `training.json`'s content and the views, after the
     sign-off table's wrong-sign warning joins the run's. `run_ledger` is the per-run ledger as
     saved."""
@@ -351,7 +434,8 @@ def _build_result(
         oof.margins, oof.calibration, final.margins,
     )  # fmt: skip
     meta = _stage_meta(opened, data, search, metrics, manifest, env)
-    meta |= {"judged_model": oof.judged, "threads": threads, "library_versions": _versions()}
+    versions = {library: version(library) for library in LIBRARIES}  # what the numbers depend on
+    meta |= {"judged_model": oof.judged, "threads": threads, "library_versions": versions}
     signed = signed_off(opened.entries, feature_signature(list(data.X.columns)))
     views = training_views(
         opened.run, opened.opening, opened.warnings, tables, run_ledger, resolved, signed,
@@ -399,14 +483,10 @@ def _stage_meta(
         "sampling": opened.frames.meta["sampling"],
         "folds": opened.frames.meta["folds"].to_dict("records"),
         "reproducible_to": "model" if resolved.training.time_budget_s is None else "recipe",
+        # The code's constants a rerun under another framework version could differ in
+        "pruning": {"draws": PRUNE_DRAWS, "hits": PRUNE_HITS},
         "warnings": opened.warnings,
     }
-
-
-def _versions() -> dict[str, str]:
-    """The installed version of each of `LIBRARIES`: what a model and its numbers depend on
-    beyond the framework's own code version."""
-    return {library: version(library) for library in LIBRARIES}
 
 
 def _write(
@@ -417,7 +497,7 @@ def _write(
     opened: Opened,
     logs: dict[str, str],
 ) -> None:
-    """Step 9: `training/` written whole with FLAML's log of each family in it
+    """Step 11: `training/` written whole with FLAML's log of each family in it
     (`training.json` is the commit marker of a trained run), then the audit log's `run` entry
     with the run number and no periods, so a Training run never blocks moving the validation
     period (D-088)."""

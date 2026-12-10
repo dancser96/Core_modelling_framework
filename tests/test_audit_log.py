@@ -1347,7 +1347,7 @@ def test_the_training_and_evaluation_settings_a_set_may_change() -> None:
     modelling = {p: s for p, s in LOGGABLE_SETTINGS.items() if s in ("training", "evaluation")}
     training = ["estimator_list", "max_iter", "trials", "time_budget_s", "folds", "fold_repeats",
                 "objective", "tweedie_variance_power", "monotone", "search_space",
-                "selection.cluster", "selection.floor_z", "selection.prune",
+                "selection.cluster", "selection.floor_z", "selection.prune", "selection.protect",
                 "categoricals.min_level_client_count", "categoricals.unordered",
                 "calibration.method", "sampling"]  # fmt: skip
     assert modelling == {

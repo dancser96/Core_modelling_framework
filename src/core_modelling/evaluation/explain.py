@@ -202,7 +202,7 @@ def compute_contributions(bundle: Bundle, sample: pd.DataFrame) -> pd.DataFrame:
     parts = pd.DataFrame(values, index=sample.index, columns=[*names, BASE_COLUMN])
     margin = sample["margin"].to_numpy(dtype=np.float64)
     gap = np.abs(values.sum(axis=1) - margin)
-    if (gap > SUM_TOLERANCE * np.maximum(1.0, np.abs(margin))).any():
+    if not (gap <= SUM_TOLERANCE * np.maximum(1.0, np.abs(margin))).all():  # a NaN fails too
         raise ValueError(
             f"the contributions differ from the stored margin by up to {gap.max():.3g}: the "
             "sample's feature values are not the ones its scores were computed from"

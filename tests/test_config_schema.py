@@ -796,7 +796,9 @@ def test_modelling_fields_load_with_their_defaults(tmp_path: Path, raw: dict) ->
     assert (training.trials, training.folds, training.fold_repeats) == (None, 5, 1)
     assert (training.objective, training.tweedie_variance_power) == ("log_loss", None)
     assert (training.monotone, training.search_space) == ({}, {})
-    assert training.selection.model_dump() == {"cluster": True, "floor_z": 2.0, "prune": True}
+    assert training.selection.model_dump() == {
+        "cluster": True, "floor_z": 2.0, "prune": True, "protect": []
+    }  # fmt: skip
     assert training.categoricals.model_dump() == {"min_level_client_count": 50,
                                                   "unordered": "native"}  # fmt: skip
     assert (cfg.decision.metric, training.calibration.method) == ("log_loss", "platt")

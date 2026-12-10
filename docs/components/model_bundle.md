@@ -184,12 +184,12 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
 7. **Versioned** (`CLAUDE.md` §2): `bundle_schema_version`, `manifest_schema_version` and the
    encoder's `schema_version`, each 1, and `run_schema_version` 2. A reader refuses another
    version and names the fix. The run folder's other pieces carry their own versions, owned by
-   the docs that describe them: `training.json` at Training's stage format 3 and the
+   the docs that describe them: `training.json` at Training's stage format 5 and the
    `analysis/` copy at `analysis_copy_schema_version` 1
    ([training](training.md#what-training-writes)), the per-run ledger at
-   `ledger_run_schema_version` 3 ([feature ledger](feature_ledger.md#the-per-run-part)).
+   `ledger_run_schema_version` 5 ([feature ledger](feature_ledger.md#the-per-run-part)).
    `open_run_folder` refuses each at another version, so a run trained before Training's
-   format 3 is trained again. Until 1.0 the tests open the run folder this version writes;
+   format 5 is trained again. Until 1.0 the tests open the run folder this version writes;
    from 1.0 a frozen run folder per format version is stored with the tests and every later
    version must read it ([test harness](test_harness.md#the-run-folders-contract)).
 8. **Task-agnostic shapes:** the output columns are `margin`, `score_raw` and `score` for both

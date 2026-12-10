@@ -159,7 +159,7 @@ feature_checks:
 training:
   path: automl                           # FLAML, the only path in Phase 2 (D-020)
   estimator_list: [lgbm, xgboost, xgb_limitdepth, catboost]   # the families searched, FLAML's names; one entry fixes the family
-  max_iter: null                         # the run's trial budget, split over the families (at least 2 each): 60 autonomous, 200 assisted (D-132)
+  max_iter: null                         # the run's trial budget, split over the families (a share below 2 runs 2): 60 autonomous, 200 assisted (D-132)
   trials: null                           # {<family>: trials}: names every listed family and replaces max_iter
   time_budget_s: null                    # a cap per family; with it a run is reproducible to the recipe, not the model (D-094)
   seed: 42                               # every seeded step of Training; never set through the audit log
@@ -169,10 +169,11 @@ training:
   tweedie_variance_power: null           # tweedie only: 1.5 by default, between 1 and 2
   monotone: {}                           # {<feature>: increasing | decreasing}: numerics and ordered categoricals
   search_space: {}                       # {} = the bounded ranges; {<family>: {<parameter>: {low, high, log, integer, start} | {value}}}
-  selection:                             # automated feature selection, by rule, on the train split only (D-140)
-    cluster: true                        # one representative per redundancy cluster
+  selection:                             # automated feature selection, by rule, on the train split only (D-140); runs floor, cluster, prune, unused
+    cluster: true                        # one representative per redundancy cluster, among what the floor left
     floor_z: 2.0                         # dropped below a train concordance of 0.5 + z · SE; null = off
-    prune: true                          # drop features that do no better than a noise column
+    prune: true                          # dropped unless it beats the best of five noise columns in 7 of 10 draws; then the unused rule drops what the final model never splits on
+    protect: []                          # features every rule measures and none drops, as a `keep` does; never against an open flag
   categoricals:
     min_level_client_count: 50           # a level seen in fewer distinct train clients → __other__
     unordered: native                    # native: declared to the library | codes: the same integers as numbers
@@ -228,8 +229,8 @@ resolved config always states the value in force and a `set` on `training.object
 |---|---|---|---|
 | `path` | `automl` | FLAML, the only path in Phase 2 (D-020) | no |
 | `estimator_list` | `[lgbm, xgboost, xgb_limitdepth, catboost]` | The families searched, by FLAML's names; one entry fixes the family | yes (Training) |
-| `max_iter` | by level: 60 at `autonomous`, 200 at `assisted` | The trial budget of the run, split equally over the listed families, the remainder to the first ones; every family needs at least 2 trials, else Training refuses before the run number ([training](training.md#the-search), item 2) | yes (Training) |
-| `trials` | `null` | `{family: trials}`: a budget per family, at least 2 each. When set it names every listed family and replaces `max_iter` | yes (Training) |
+| `max_iter` | by level: 60 at `autonomous`, 200 at `assisted` | The trial budget of the run, split equally over the listed families, the remainder to the first ones; a family's share below 2 trials is raised to 2 with the warning `trials_raised_to_two` ([training](training.md#the-search), item 2) | yes (Training) |
+| `trials` | `null` | `{family: trials}`: a budget per family, at least 1 each; a 1 runs 2 trials with the same warning. When set it names every listed family and replaces `max_iter` | yes (Training) |
 | `time_budget_s` | `null` | A cap in seconds per family. With it a run is reproducible to the recipe, not the model (D-094) | yes (Training) |
 | `seed` | `42` | Every seeded step of Training | never (a test score must not pick its seed) |
 | `folds` | `5` | The client folds of the train split (`cv_fold`) | yes (Training) |
@@ -238,9 +239,10 @@ resolved config always states the value in force and a `set` on `training.object
 | `tweedie_variance_power` | `null`: 1.5 under `tweedie` | The objective's variance power, between 1 and 2. Refused with another objective | yes (Training) |
 | `monotone` | `{}` | `{feature: increasing \| decreasing}`, on numeric features and ordered categoricals; applied to every fit of the run. A constraint on an unordered categorical is refused when Training starts | yes (Training) |
 | `search_space` | `{}`: the bounded ranges of [training](training.md) | `{family: {parameter: leaf}}`; a leaf is `{low, high, log, integer, start}` (a range, `start` optional) or `{value}` (a constant). An entry replaces one leaf of the family's default space | yes (Training) |
-| `selection.cluster` | `true` | The cluster rule: one representative per redundancy cluster | yes (Training) |
-| `selection.floor_z` | `2.0` | The floor: a feature is dropped below a train concordance of 0.5 + z · SE. `null` switches it off. Below about 300 converting train clients use 1 or `null` (`training.md` → the floor) | yes (Training) |
-| `selection.prune` | `true` | Importance pruning against noise columns: a feature whose contribution share is not above the best noise column's is dropped. A person's `keep` protects a feature | yes (Training) |
+| `selection.cluster` | `true` | The cluster rule, the second rule: one representative per redundancy cluster among the features the floor left (the strongest member; a protected member stays beside it) | yes (Training) |
+| `selection.floor_z` | `2.0` | The floor, the first rule: a feature is dropped below a train concordance of 0.5 + z · SE. `null` switches it off. Below about 300 converting train clients use 1 or `null` (`training.md` → the floor) | yes (Training) |
+| `selection.prune` | `true` | Importance pruning, the third rule: in each of ten draws LightGBM's fold models are fitted beside five noise columns, and a feature is dropped unless its contribution share beats the best noise column's in at least seven draws. It also runs the `unused` rule, which has no switch of its own: after the search, the features the final model never splits on are dropped and the model is fitted again. A protected feature is never dropped ([training](training.md#selection), items 4 and 5) | yes (Training) |
+| `selection.protect` | `[]` | Features every rule measures and none drops, as a `keep` in the audit log does: for a feature the user or the business prefers in the model, without an audit-log entry. It never overrides an open flag, an `exclude` or an automatic exclusion: a name outside the feature set in force warns (`protected_feature_not_in_force`), and a name that is no candidate is refused when Training starts | yes (Training) |
 | `categoricals.min_level_client_count` | `50` | A level seen in fewer distinct train clients joins `__other__` | yes (Training) |
 | `categoricals.unordered` | `native` | `native`: unordered categoricals are declared to the library; `codes`: the same integers passed as numbers | yes (Training) |
 | `calibration.method` | `null`: binary `platt` for a `probability` decision, else `none`; regression `mean` for `tweedie` and `poisson`, else `none` | `platt`, `beta` or `none` for binary; `mean` or `none` for regression. The prior-shift offset applies under every method whenever sampling happened (`CLAUDE.md` §4.7) | yes (Training) |
@@ -395,7 +397,8 @@ and evaluated under another would be scored on its own train clients.
    ordered categorical's levels, lowest first ([the modelling
    fields](#the-modelling-fields)). Human decisions go both ways:
    `exclude` (out of every later run), `include` (reverses an exclude) and `keep` (settles the open
-   flags it names and protects from automated pruning; D-134). They are entries in the decision
+   flags it names and protects from automated pruning, as `training.selection.protect` does
+   without an entry; D-134). They are entries in the decision
    audit log, one per group with one required reason, never edits to the config (D-043, D-125).
    Automated decisions are *not* written into the config as outcomes: the config holds the rules
    that make them (named steps and their thresholds). Feature Checks' outcomes are `flag` entries

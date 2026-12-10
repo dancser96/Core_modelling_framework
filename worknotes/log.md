@@ -3,6 +3,76 @@ Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topi
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
 ### 2026-11-24 — The review of steps 2 and 3 opens: both guides in reading order, the local config
+- 2026-12-10, Q718 and Q719 answered and built (`m2_3_modelling/review_iteration.md` §2.10):
+  - Selection has a fourth rule, `unused` (the features the final model never splits on are
+    dropped and it is fitted again; runs with `selection.prune`), and pruning's bar is 7 hits
+    of 10. Run `r004`: 29 final features (40 in `r003`), all 13 features with true signal in,
+    test AUC 0.7904 against 0.7902, the truth's R² 0.8837 against 0.8841.
+  - The loss tables have two levels: per redundancy cluster (the chart is now titled by
+    feature) and per family of features associated from 0.7 on the train rows, with a table of
+    each family's members. On `r004` the salary pair is not measurable one at a time and is
+    together (+0.25% ± 0.11% of the loss when dropped).
+  - Formats: per-run ledger 5, Training 5, Evaluation 4; `training.json` records which list
+    the judged-model check ran on and the pruning constants.
+  - Open: Q720 (a column-indexed search-space constant under a narrowed frame), A182 (the
+    word "family" for features). Narrow tests only, by the EDS's word; nothing committed.
+- 2026-12-10, the EDS's four remarks on iteration 2 (verbatim with the outcomes in
+  `m2_3_modelling/review_iteration.md` §2.10):
+  - A172 vetoed and changed: the strongest member represents its cluster again and a
+    protected member stays beside it (`apply_cluster_rule`, one line; `r003` has no protected
+    feature, so the run is unchanged).
+  - The effect chart's x titles: two lines at 10 pt against the titles' 14; seen in a browser
+    render.
+  - The final 40 against the generator's truth, on 62,677 test rows joined to the oracle: the
+    truth's four named drivers are in, no planted bad column is, the 40 carry the true signal
+    as well as all 124 in force (R² 0.886 against 0.888), and the model's AUC is 0.783
+    against the truth's 0.799. 13 of the 40 carry the truth; the 13 kept on the margin are
+    none of them.
+  - Finding: the loss chart is per feature in practice (the cluster rule leaves one member
+    per ledger cluster), so it cannot show a correlated family's loss. Q718 (open): families
+    for the two loss tables, default yes with the leftovers batch.
+- 2026-12-09, iteration 2 built on the EDS's go (answers verbatim in
+  `m2_3_modelling/review_iteration.md` §2.5; the record of the build is §2.6 to §2.9):
+  - Built: pruning on ten noise draws with a hit count and the per-client measurement beside
+    it; `training.selection.protect`; the floor before the cluster rule; three search
+    refusals as warnings; `check_reserved_names`, `check_panel` and `_check_training_files`
+    after a sweep for mergeable checks; Evaluation's view edits; "What is a cell?" in the FAQ
+    and notebook 02. Not built, as answered: the curves view stays in the core (Q712), the
+    whiskers stay at one standard deviation (Q713). Formats: Training's stage json 4, the
+    per-run ledger 4.
+  - **Finding (ML audit): the "1.5% of noise columns survive" I gave the EDS for Q707 was
+    wrong.** The draws share the column and the target, so hits are not independent. Measured
+    twice (the auditor on 20 panels, a researcher on 30): about 11% of per-row noise columns
+    are kept, 28 to 29% of those constant per client, and every one of 68 that had cleared
+    the floor on the same rows. The rule stays as approved; every text is corrected.
+  - Finding (ML audit): the floor first could lose a null pattern the floor had cleared;
+    the cluster rule now keeps a member of each such pattern (`cleared_by` `null_pattern`).
+  - Open with the EDS, Q717: 45 noise columns × 3 draws, kept at 2 hits (1.1% and 6%, half
+    the time, fewer weak real features kept: 40 of 60 at an AUC of 0.54 against 55). No
+    variant stops a column that cleared the floor by chance: only unseen rows can.
+  - Defaults A172 to A179 (`review_iteration.md` §2.7); A172 first: a `keep` now represents
+    its cluster.
+  - The EDS's answer to Q717: the constants stay as built, the measured rates are stated
+    (`training.md` → Selection, D-140 (e), the FAQ, the selection view), and the constants as
+    config fields are on the Phase 3 wishlist. Trap T56 records the wrong binomial.
+  - Checks: the full suite 1,382 passed, none failed (46 min 43 s). Notebooks 04 and 05 in
+    place on `r003`, no error: 40 final features (`r002`'s 38 and two more), XGBoost,
+    out-of-fold log loss 0.098350, test AUC 0.7902, validation 0.7955; selection 140 s where
+    it took 7; 13 of the 40 kept on the margin, holding 3.6% of the contribution share.
+- 2026-12-09, iteration 2 opened: the EDS answered Q701 to Q706 and sent 24 remarks on the
+  notebooks, the report and both guides. All answered in `m2_3_modelling/review_iteration.md`
+  §2; nothing is built, the batch waits for the EDS's go.
+  - Settled: per-row noise keeps deciding pruning and the per-client bar is measured beside it
+    (Q701); no Training warning on a direction against EDA's (Q703); EDA's and Feature Checks'
+    warnings as records go to the Phase 2 backlog (Q704, row added); one version bump when the
+    review closes (Q705).
+  - Proposed, with questions Q707 to Q716: pruning on ten noise draws with a hit count; a
+    config list of protected features; the floor before the cluster rule; three search
+    refusals as warnings; view edits; role subfolders for `evaluation/` and `training/` when
+    the review closes.
+  - Found on the way: a kept feature does not represent its cluster, and a cluster's winner
+    can fail the floor (2 of 20 in `r002`); the importance chart draws one standard deviation
+    while its rule uses two.
 - 2026-11-24, iteration 1 built after the EDS's answers (Q690 ten offers kept, Q692 the undo
   check dropped, Q694 to Q698 as proposed, Q699 all three kinds of importance in one view,
   Q700 the rename now):

@@ -45,6 +45,10 @@ from core_modelling.tasks import TASK_SPECS
 View = Callable[[dict[str, pd.DataFrame], dict, UseCaseConfig], list]
 Format = str | Callable[[float], str]
 HIDDEN_METRICS = ("mean_score", "mean_target")  # the baselines' inputs, not metrics to read
+# The abbreviations a displayed header spells out; the stored tables keep the keys
+METRIC_NAMES = {"ap": "average precision", "roc_auc": "area under the ROC curve",
+                "rmse": "root mean squared error", "mae": "mean absolute error",
+                "r2": "R squared"}  # fmt: skip
 REFERENCES = {"roc_auc": 0.5, "concordance": 0.5}  # read around chance: the data's span
 SUPPORT_FORMATS = {"rows": COUNT, "events": COUNT}
 # The calibration chart per task: a function of `reporting/`, so it stays out of
@@ -95,12 +99,12 @@ def interval_texts(
 
 
 def labelled_metrics(rows: pd.DataFrame, row_loss: str | None) -> pd.DataFrame:
-    """`rows` with the metric `deviance` named by the loss the cells carry (`meta["row_loss"]`,
-    e.g. `tweedie_deviance`); without a row loss the run has no deviance, so its rows are
-    dropped."""
+    """`rows` named as the report displays them: the metric `deviance` by the loss the cells
+    carry (`meta["row_loss"]`, e.g. `tweedie_deviance`), an abbreviation spelled out
+    (`METRIC_NAMES`); without a row loss the run has no deviance, so its rows are dropped."""
     if row_loss is None:
-        return rows.loc[rows["metric"] != "deviance"]
-    return rows.assign(metric=rows["metric"].replace({"deviance": row_loss}))
+        rows = rows.loc[rows["metric"] != "deviance"]
+    return rows.assign(metric=rows["metric"].replace({**METRIC_NAMES, "deviance": row_loss}))
 
 
 def wide_metrics(rows: pd.DataFrame, index: list[str]) -> tuple[pd.DataFrame, pd.Series]:
@@ -123,11 +127,6 @@ def _shown_parts(table: pd.DataFrame) -> pd.DataFrame:
     return table.loc[table["part"].isin(PARTS)].reset_index(drop=True)
 
 
-def _plain_metrics(metrics: pd.DataFrame) -> pd.DataFrame:
-    """The metric rows without a stratum."""
-    return metrics.loc[metrics["stratum"].isna()]
-
-
 def _period_rows(plain: pd.DataFrame) -> pd.DataFrame:
     """The plain metric rows of `PARTS` in the metrics view's order: each part's periods in time
     order (validation's one period after test's), then test pooled, then the periods' mean last.
@@ -147,7 +146,7 @@ def metrics_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
     """View 2: the headline metric by period, then every metric per part and period with its
     interval, the validation period beside the window's, test pooled, the periods' mean last. A
     period below `strata.min_events` is greyed."""
-    plain = _plain_metrics(tables["metrics"])
+    plain = tables["metrics"].loc[tables["metrics"]["stratum"].isna()]  # rows without a stratum
     rows = labelled_metrics(_period_rows(plain), meta["row_loss"])
     table, short_rows = wide_metrics(rows, ["part", "period"])
     caption = f"Every metric per period, value (interval); greyed: {few_events(resolved)}"
@@ -158,9 +157,15 @@ def metrics_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
 
 
 def curves_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 3: ROC and precision-recall, one line per part on all of the part's rows."""
+    """View 3: a line on how the ROC differs from the capture curve (the same height, another x
+    axis), then ROC and precision-recall, one line per part on all of the part's rows."""
     curves = _shown_parts(tables["curves"])
-    return [roc_chart(curves), pr_chart(curves)]
+    text = (
+        "The ROC and the capture curve have the same height, the share of positives found. The "
+        "ROC's x axis is the share of negatives passed, the capture curve's the share of all "
+        "rows, the list size; at a low base rate the two nearly coincide."
+    )
+    return [paragraph(text), roc_chart(curves), pr_chart(curves)]
 
 
 def slice_table(slices: pd.DataFrame, task: str) -> pd.DataFrame:
@@ -184,20 +189,24 @@ def slice_table(slices: pd.DataFrame, task: str) -> pd.DataFrame:
 
 
 def capture_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 4: the capture curve per part and the slices, the declared ones then the fixed
-    depths, each cut inside each period and added up over the part's periods."""
+    """View 4: the capture curve per part, then the slices in two tables, the declared ones and
+    the other depths, each cut inside each period and added up over the part's periods."""
     slices = tables["slices"]
     pooled = _shown_parts(slices.loc[slices["period"] == POOLED])
     table = slice_table(pooled, resolved.task)
     noun = TASK_SPECS[resolved.task]["capture_noun"]
-    depths = f"{CAPTURE_DEPTHS[0]:.0%} to {CAPTURE_DEPTHS[-1]:.0%}"
-    caption = (
-        f"The declared slices, then the depths {depths}, each cut inside each period and added "
-        "up over the part's periods; value (interval)"
-    )
     formats = {"rows": COUNT, noun: COUNT}
-    return [capture_chart(_shown_parts(tables["curves"])),
-            style_table(table, formats, caption=caption)]  # fmt: skip
+    pooling = "each cut inside each period and added up over the part's periods; value (interval)"
+    depths = f"{CAPTURE_DEPTHS[0]:.0%} to {CAPTURE_DEPTHS[-1]:.0%}"
+    heads = ((True, "Declared slices", f"The declared slices, {pooling}"),
+             (False, "Other depths",
+              f"The fixed depths {depths} that are not declared slices, {pooling}"))  # fmt: skip
+    blocks: list = [capture_chart(_shown_parts(tables["curves"]))]
+    for declared, heading, caption in heads:
+        part = table.loc[table["declared"] == declared].drop(columns="declared")
+        if len(part):
+            blocks.append((heading, [style_table(part, formats, caption=caption)]))
+    return blocks
 
 
 def reliability_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
@@ -237,6 +246,19 @@ def strata_table(levels: pd.DataFrame, composition: pd.DataFrame) -> tuple[pd.Da
     return table.merge(composition[columns], on=["part", "level"], how="left"), short_rows
 
 
+def _strata_columns_note(resolved: UseCaseConfig, wording: str) -> str:
+    """What `list_share` and, where the task shows it, `observed_to_expected` read per level;
+    `wording` names the list (`slice_wording`)."""
+    lines = []
+    if "observed_to_expected" in TASK_SPECS[resolved.task]["strata_metrics"]:
+        lines.append(
+            "observed_to_expected: the level's positives over the sum of its scores; 1 when the "
+            "model is calibrated on that level, above 1 when it predicts too few."
+        )
+    lines.append(f"list_share: the level's share of {wording}, to read beside population_share.")
+    return " ".join(lines)
+
+
 def strata_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 7: per stratum variable and level the support, the task's metrics and the list's
     composition at the decision's slice (`slice_wording`); a level below `strata.min_events`
@@ -250,7 +272,7 @@ def strata_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseCo
     clause = TASK_SPECS[resolved.task]["strata_clause"]
     wording = slice_wording(resolved)
     note = f"No significance test across levels. Greyed: {few_events(resolved)}.{clause}"
-    blocks: list = [paragraph(note)]
+    blocks: list = [paragraph(note), paragraph(_strata_columns_note(resolved, wording))]
     for variable in variables:
         levels = metrics.loc[chosen & (metrics["stratum"] == variable)]
         table, short_rows = strata_table(

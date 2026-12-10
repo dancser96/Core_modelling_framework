@@ -10,7 +10,7 @@ further dealings too, so the judged-model check compares the loss FLAML averaged
 dealing with the framework's own. The models are fitted through `FAMILIES` like every model the
 framework keeps; the fold models are discarded, and only the final model goes into the bundle.
 `out_of_fold_loss` is the one place the margins become the loss the search's trials are
-judged by.
+judged by, and `features_in_model` the one place a fitted model's unused features are named.
 """
 
 from dataclasses import dataclass
@@ -106,6 +106,16 @@ def fit_final_model(
             f"{list(X.columns)}: the model would score another frame than the bundle records"
         )
     return FinalModel(booster, description, FAMILIES[family].predict(booster, X, threads))
+
+
+def features_in_model(description: dict) -> pd.Series:
+    """Whether a fitted model uses each of its features, in `describe`'s order: a split
+    (`splits` above 0), or for a family that keeps no split counts (CatBoost: `splits` None) a
+    gain above 0. The one definition of a feature without a split, which the `unused` rule and
+    the per-run ledger's `in_model` share."""
+    features = list(description["features"])
+    counts = description["gain"] if description["splits"] is None else description["splits"]
+    return pd.Series(counts, dtype=float).reindex(features) > 0
 
 
 def _fit_folds(

@@ -1,317 +1,394 @@
 # Handover: m2-3-review
-_Written: 2026-11-24, iteration 1's batch built, reviewed and fixed; the full suite running,
-the notebook reruns and the iteration log still to do · branch: main · last commit: c8c9d8b
-(everything below is uncommitted). The sections are in the order things happened: the latest
-state is "State at the last checkpoint", just above "Next steps"._
+_Written: 2026-12-09, iteration 2 built, reviewed and verified, not committed (the
+blocks below tell the build in order; the last dated block is the state) · branch: main · last
+commit: `0d58ba3` "M2.3 pre-review commit" (holds iteration 1, notebooks without outputs) ·
+uncommitted: `worknotes/m2_3_modelling/review_iteration.md` (§2), `docs/roadmap.md` (one
+backlog row), `worknotes/log.md`, this file_
 
 ## Goal
 The EDS's joint review of M2.3 major steps 2 (Training) and 3 (Evaluation), in this chat. The
 EDS vetoes defaults by A-number, answers questions and sends remarks; answers go in chat first
 and the edits follow the EDS's go in one batch (`CLAUDE.md` §8). Every iteration is logged in
-`worknotes/m2_3_modelling/review_iteration.md`.
+`worknotes/m2_3_modelling/review_iteration.md`. Commit only when the EDS says so.
 
-## The EDS's answers to iteration 1 (2026-11-24, verbatim)
-- Q690. "Agree with 10"
-- Q692. "Option 2" (the undo check is dropped)
-- Q694. "If what you mean is that using the same config it doesn't write a second entry, then
-  I agree"
-- Q695 to Q698. "Yes, agree with proposal"
-- Q699. "I would like a view where all the first three kinds from R87 are present. I'm
-  actually satisfied with how the mean contribution has been presented, just figure out a way
-  on how to do with the other two in a digestible format"
-- Q700. "Fix it all now; I'd rather rerun all notebooks than temporary fixes"
-- "Approving the update batch, please make changes, then update the relevant parts of the
-  review guides. Don't restructure it, just small changes if needed."
-**Not yet written into `review_iteration.md`**: rewrite iteration 1 there once the reviews are
-in (answers table with these verbatim answers, every remark's state "built" with what was
-built, the defaults taken below as new A-numbers from A165, the new questions from Q701, the
-checks run, what to review first).
+## State
+- **Iteration 1 (2026-11-24):** built, reviewed, verified, committed by the EDS in `0d58ba3`.
+  Record: `review_iteration.md` §1. The fresh run is `r002`
+  (`data/cc_acquisition/06_models/r002/`, gitignored).
+- **Iteration 2 (2026-12-09): proposed, waiting for the EDS's go.** The EDS answered Q701 to
+  Q706 and sent 24 remarks (R90 to R113). Their words and every answer are in
+  `review_iteration.md` §2 (§2.1 the answers verbatim, §2.2 the explanations, §2.3 the
+  remarks, §2.4 the questions Q707 to Q716, §2.5 the batch in build order). The same answers
+  went to the EDS in chat. Two research agents (Opus) gathered the facts; both finished,
+  nothing is running.
+- Edited in this iteration so far: the Phase 2 backlog row for Q704 (`docs/roadmap.md`), the
+  log entry, the memory note on trusting the user's settings.
 
-## What is built and merged (ruff clean; 369 non-Spark tests passed after the merge)
-- **Q700:** `stage2` → `analysis` everywhere by script (`Stage2` → `Analysis`, `STAGE2` →
-  `ANALYSIS`; the run folder's `analysis/`, `read_analysis_copy`, `dev_analysis`); "Stage N"
-  wording gone from `src/`, `tests/`, `conf/`, `docs/`, `CLAUDE.md` (the dated log lines of
-  `docs/UPDATES.md` keep it as history).
-- **R74:** `feature_checks/report.py` prints findings through `finding_number`; test in
-  `tests/test_feature_checks_decisions.py`.
-- **Q695:** `src/core_modelling/stage_warnings.py` (`build_warning`, `print_warnings`),
-  records `{code, values, text, why, what_to_do}`; `reporting/blocks.warnings_block` takes
-  sentences (EDA, Feature Checks) or records. Training's codes: `time_budget_set`,
-  `few_events_in_train`, `held_features_in_training`, `ordered_without_train_null`,
-  `pruning_without_yardstick`, `constrained_nulls_in_catboost`, `judged_model_differs`,
-  `level_factor_uncertain`, `feature_without_split`, `constraint_against_eda` (built once by
-  `training_views.wrong_sign_warnings`, model features only). Evaluation's:
-  `newer_runs_passed_over`, `single_feature_baseline_not_chosen`,
-  `single_feature_baseline_has_nulls`, `nulls_not_in_train`,
-  `explanation_cut_not_at_decision_slice`, `effects_against_eda`.
-- **Q692:** the undo check is out of `training/selection.py` (`undone` out of `OUTCOMES`).
-- **Q699:** `training/drop_refit.py` (`drop_and_refit`, `DROP_REFIT_TOP = 20`, paired by fold,
-  sd ddof 1; `Search.configuration`, `fit_fold_models(explain=...)`,
-  `statistics/losses.fold_losses`, `ledger.cluster_members`); table `drop_refit`, carried as
-  `training_drop_refit` (`run_artifacts.TRAINING_DROP_REFIT`, `DROP_REFIT_COLUMNS`). Evaluation:
-  one core view "Importance, three ways" (`views_explain.importance_view`,
-  `explain_charts.importance_losses`, `IMPORTANCE_TOP = 20`, `MEASURABLE_SDS = 2`); the
-  `permutation_importance` view and the permutation table's rank columns are gone
-  (`PERMUTATION_COLUMNS = cluster, members, loss, loss_change, loss_change_sd,
-  contribution_share`).
-- **Q698:** `effects.eda_agreement`, columns `eda_agreement` and `against_eda`; core view
-  `effects` ("Effects against EDA") and extended `effects_all`.
-- **Q696:** summary's "Limits of these numbers" (`views_summary._limits`), "How to read" first
-  in the appendix (`how_to_read`).
-- **Q697:** `slices.slice_wording`; `conf/base/TEMPLATE.yml` says the slices' order matters and
-  lists the view names (main thread).
-- **Q694:** `evaluation/run.py::_record_run_entry` with
-  `config/audit_log.find_evaluation_entry`; key: run, validation period, `resolved_input_hash`
-  (the whole resolved config).
-- **The card:** each consideration `{stage, code, values}`; `pruning_undone`,
-  `reproducible_to_recipe`, `monotone_against_eda` no longer derived (Training's records state
-  them); `validation_period_moved` still derived.
-- **Main thread:** `artifacts.STAGE_SCHEMA_VERSIONS` training 3 and evaluation 3;
-  `reporting/card.CARD_SCHEMA_VERSION` 3; `permutation.py` uses `ledger.cluster_members`;
-  `tests/test_evaluation.py` expects `training_drop_refit` among Evaluation's tables.
-- **Notebooks:** 04 and 05 guide cells rewritten (`scratchpad/rewrite_guides.py`: 728 and
-  1,016 words; 04 cell 7 chart first, 05 cell 23 shows `effects_all` and `pdp_ice`); 01 to 03
-  free of example references, `00_modelling_helper` free of "Stage 2". Not executed yet.
-- **Docs done:** `config.md`, `glossary.md` (Drop and refit, Warning), `architecture.md`,
-  `eda.md`, `notebooks/README.md` (Sonnet doc-writer).
+## Iteration 2 is being built (the EDS's go, 2026-12-09, answers verbatim in `review_iteration.md` §2.5)
+Deviations from the proposal: Q712 no (curves stay core, one line on ROC against capture);
+Q713 no (whiskers stay one SD); Q706 default (leftovers batch, not now); Q716 when the review
+closes; R102 cells into the FAQ and notebook 02; R107 into `training.md`; Q708 marked as a
+simplification candidate (roadmap backlog row written).
 
-## Running
-- Reviews: code-reviewer, compat-guardian, silent-failure-hunter (Opus high),
-  ml-correctness-auditor (xhigh). On each report: fix or justify every finding; fixes of more
-  than one edit go back to the builder that wrote the code.
-- Doc writers (Opus): `training.md` + `model_bundle.md` + `feature_ledger.md` +
-  `modelling_faq.md`; `evaluation.md` + `reporting.md`.
-- Spark batch 2 in the background (output:
-  `scratchpad/spark_batch_2.txt`): `test_evaluation`, `test_evaluation_report`,
-  `test_evaluation_tables`, `test_explain`, `test_card`, `test_compare`, `test_traps`,
-  `test_config_schema`, `test_modelling_acceptance`. Batch 1 passed `test_training`,
-  `test_run_contract`, `test_metric_tables` (59 passed, then stopped at the one failure fixed
-  above). `tests/test_evaluation.py` now imports `TRAINING_DROP_REFIT` and is ruff clean.
+**Wave 1, spawned 14:40, all in the background (no Spark on the main thread meanwhile):**
+1. builder (Opus): selection: `PRUNE_DRAWS = 10`, `PRUNE_HITS = 5`, columns `hits` and
+   `client_hits`, warning `pruning_differs_per_client` (5% of the contribution share),
+   `training.selection.protect`, warning `protected_feature_not_in_force`, the floor first,
+   `check_reserved_names`, the Training table version bump. Owns `selection.py`, `gate.py`,
+   `train_data.py`, `ledger_run.py`, `signoff.py`, `tables.py`, `training_views.py`,
+   `run_artifacts.py`, `TEMPLATE.yml`; shares `config/schema.py` and `training/run.py`.
+2. builder (Opus): search refusals: `trials_raised_to_two`, `search_tried_one_configuration`,
+   `search_not_at_starts`. Owns `search.py`, `automl.py`; shares the same two files.
+3. builder (Sonnet): Evaluation's views (two slice tables, strata caption, ROC line,
+   waterfalls' one scale, effect labels, metric names, `rate_band_max`, two comments).
+4. builder (Sonnet): cells in `eda_fc_faq.md` and notebook 02.
+5. doc-writer (Opus): level 2 of `evaluation.md`.
+6. code-reviewer (Opus): the read-only sweep for mergeable checks (Q715).
 
-## Reviews: all four in, fix rounds sent (2026-11-24)
-All four reviews reported, none blocking; both doc writers finished and all six doc diffs are
-read. Spark batch 2 passed (266 passed, 12 min 26 s); `test_runs`, `test_ledger_run`,
-`test_artifacts` pass after the version bumps (52). `test_run_contract` (Spark) not rerun since.
+**Back and read by the main thread (15:00):** piece 4 (the FAQ entry "What is a cell?" and
+notebook 02's opening cell; `test_code_rules` 5 passed), piece 5 (`evaluation.md` → "How one
+run flows", ten steps; it follows the code where guide 3's "In short" has the explanation
+tables before the drift reference: fix the guide's order with its small edits), piece 6 (the
+sweep: about 355 functions scanned, 12 adjacent-call groups). Pieces 1, 2, 3 still run.
 
-**Done on the main thread:** `RUN_SCHEMA_VERSION` 2, `LEDGER_RUN_SCHEMA_VERSION` 3, the card
-comment (`details.analysis_runs`), `config.md` "Gone" lists the view name
-`permutation_importance`, `evaluation.md`'s view-name rule for 0.x, the nine anchors, notebook
-guide cells (04 step 4: the noise is seeded by `training.seed`, nothing checks a drop; 05 step
-8: no "replaceable" claim; `scratchpad/rewrite_guides.py` is the source, rerun with `.`).
+**Also back and read (15:40):** piece 2 (search refusals: diff read, matches Q711; it added
+`asked_budget` in `config/schema.py` beside `split_budget`, which now raises shares below two
+to two, so `compare_runs`' `budget_trials` shows the raised numbers; docs still describe the
+refusals: `training.md` "The search" items 2 and 8 and "Training's warnings") and piece 3
+(Evaluation's views: diff read). Main-thread edits on piece 3: `_bar_reading` now dispatches
+on `LINK_BY_OBJECTIVE` through `BAR_READINGS` in `views_explain.py` (was string matching on
+the scale wording; the test sets the run's objective per case); the contract log key `max`
+is `rate_band_max` (`tasks.py`, one line in `tests/test_contract.py`). Non-Spark tests and
+ruff pass; the Spark tests of `test_evaluation_report.py`, `test_contract.py` and the
+Training ones wait for the Spark batch. Open for the review guide: the header "area under the
+ROC curve" is wide (kept spelled out, as the EDS asked). Only piece 1 (selection) still runs.
 
-**Fix rounds running (SendMessage, one per builder; each reports changed warning texts and
-names verbatim; none runs Spark):**
-- *Training builder* `af17e82b52e5e9834`: `few_events` thresholds back in text and values, one
-  function shared with EDA; three codes `level_factor_undefined` / `_no_interval` / `_wide`
-  replace `level_factor_uncertain`; `time_budget_set` and `judged_model_differs` advise
-  "leave training.time_budget_s unset"; `*_notes` → `*_warnings`; the drop-refit print into
-  `drop_and_refit`; a test that `_parameters` on the full set equals `search.parameters`; one
-  sentence under the selection view when pruning dropped something (a drop rests on one seeded
-  draw and is not checked; a `keep` holds it).
-- *Evaluation views builder* `af96491df22deaca1`: definitions out of the views into
-  `how_to_read` (plus three audit lines: refit at the kept configuration is an upper bound and
-  its ± is the SD of K fold differences; shuffled about twice dropped, read each against zero;
-  agreement with EDA is expected and no test); the "replaceable" list removed (names only the
-  clusters with a measurable rise when dropped, at most 5 then "and N more"; three sentences at
-  most); `against_eda` by a per-group interval rule (`agreeing_share`, `opposing_share` replace
-  `eda_agreement`; opposes when `mean_low` > 0 and `lift_high` < 1 or the mirror; against when
-  opposing > agreeing); limits line with validation's pooled and test-clients-only numbers and
-  "this one included"; "No significance test across levels"; `views_importance.py` split.
-- *Evaluation records builder* `a54dd3698c457d498`: `_cut_warnings` why and what-to-do
-  (only the waterfall's cut row uses the cut; `decision.n` for `top_n`); `_against_eda_warnings`
-  on `opposing_share`, plural advice; the dedup key gains `framework_version`.
+**Wave 2 (16:30): all of wave 1 is in and read.** Piece 1 (selection) matches the brief;
+main-thread edits after it: `STAGE_SCHEMA_VERSIONS["training"]` 3 → 4 (`artifacts.py`), a
+format slip in `run.py`. The sweep's merges are applied (Sonnet builder, diff read):
+`check_panel` (one error, no cap on the differences listed, two private helpers) and
+`_check_training_files`; three helpers inlined. Evaluation's and reporting's docs are updated
+(Sonnet doc-writer; not yet read in full by the main thread). Main thread: `docs/decisions.md`
+D-140 (c) and (e) rewritten in place (source added: Kursa and Rudnicki 2010, checked on the
+web); guide cells of notebooks 04 (`selection-md`), 05 (`curves-md`, `waterfalls-md`) and 00
+(`training-tables-md`, `training-ledger-md`) edited as JSON. Non-Spark tests: 267 passed.
+- **Running:** the Training docs (doc-writer Opus, `training.md`, `config.md`,
+  `modelling_faq.md`); the Spark batch in the background (nine test files, log in the
+  scratchpad `spark_batch_1.log`, 50-minute deadline); four reviews told to run no pytest (ML
+  audit on Fable xhigh; code review, silent failures, compatibility on Opus high).
+- **Then:** fix or justify every finding (a fix goes back to the builder that wrote it unless
+  it is one edit); read the three docs' diffs in full; `training.md:1112` still has the old
+  `waterfall` signature; notebooks 04 and 05 in place on a fresh run (`r003`); the full suite
+  once; guides 2 and 3 (small edits: "In short" steps 1 and 3 of guide 2, the step order of
+  guide 3, A140, Part 2's order, stale function names, the state lines); `review_iteration.md`
+  §2 to "built" with §2.6 as built and §2.7 what the reviews raised; log; `docs/UPDATES.md`;
+  the report with `/efficiency`.
 
-**After the fix rounds (main thread):** read each diff; ruff and the non-Spark tests; one
-Spark batch (`test_training`, `test_run_contract`, `test_evaluation*`, `test_explain`,
-`test_card`, `test_compare`, `test_modelling_acceptance`); then touch the docs the fixes
-moved: `training.md` warnings table (codes, advice, values), `evaluation.md` (warnings table,
-effects table columns, the "Against EDA" rule, the dedup key, Limits), `reporting.md` (views 8,
-10, 15, how to read), `glossary.md` if it names the agreement.
+**The four reviews are in (17:20); no blocker. Decided, to send to the selection builder
+(`adedb7bb472a4cd79`, via SendMessage) in ONE fix message once the Spark batch reports:**
+- **ML audit S1 (must reach the EDS first in the report): the "about 1.5%" is wrong.** The ten
+  draws share the feature and the target, so hits are not independent: measured by the auditor
+  on 20 simulated panels (script: scratchpad `prune_sim.py`) a pure-noise numeric column
+  passes 5 of 10 in 11% (66 of 600), a noise column constant per client 28% (56 of 200), a 5%
+  flag 0 of 120, and a noise column that cleared a 2 SE floor on the same rows 7 of 8. Ten
+  draws make the verdict independent of the seed; they do not lower the false-keep rate (the
+  single draw: 17%). The "beats the noise in x% of draws → kept" table stays right. Default
+  taken: the rule as the EDS approved it (10 draws, 5 hits) stays; every statement of 1.5% is
+  corrected to the measurement (`run_artifacts.py:52`, `PRUNING_RULE` in
+  `reporting/training_views.py`, D-140 (e), `training.md` "What the rule guarantees",
+  `modelling_faq.md`, `review_iteration.md` §2.2 gets a correction note, not a rewrite). New
+  question for the EDS (number it after re-reading the highest Q; expected Q717): the lever
+  for a lower rate is the noise columns per draw (a noise column beats the best of m with
+  1/(m+1) per draw, by construction), e.g. 3 draws × 45 columns at similar cost; a researcher
+  (Opus) measures the variants with the auditor's script after the Spark batch, so the
+  question comes with numbers.
+- **ML audit S2: floor first can lose a cleared null pattern** (its carrier loses its cluster
+  to a member with other nulls; the old order kept a carrier). Fix designed: a helper
+  `_cleared_patterns(table, features, floor_z)` shared with `_null_carriers`;
+  `apply_cluster_rule(..., patterns)` keeps, for each cleared pattern none of whose members
+  would survive the cluster rule, the member with the highest value: outcome `passed`,
+  `cleared_by` `null_pattern`. Nothing when the floor is off.
+- ML audit notes taken: the per-client pass seeded `[seed, draw, 1]`; the selection view lists
+  the kept features on the margin (hits below 7 or `client_hits` below 5), since only dropped
+  rows show hits today. Not taken: hits columns in the per-run ledger (the doc says the
+  selection table holds them). To confirm with the EDS in the guide: a `keep` now evicts a
+  stronger cluster mate (Q709's default).
+- Silent failures: report the per-client pass's empty draws too; refuse a non-finite share in
+  `_noise_shares`; no `search_tried_one_configuration` when the family has no ranged leaf
+  (`starts` empty: verify); `check_panel` lists six differences "and n more". Not taken: a
+  finite check on the waterfall's base value.
+- Code review: `run.py:9` and `:204` docstrings (order); `void` → `empty_draws`; the verdict
+  in one expression; `_hits(*…)` in two lines; `capture_view`'s `heads` as a tuple and the
+  caption "The fixed depths 1% to 50% that are not declared slices"; `labelled_metrics` one
+  rename; `curves_view` docstring names its line; the four comment nits; `< PRUNE_HITS` in
+  the test. Not taken, each with its reason for §2.7: `check_search` split (same point, same
+  inputs: R104), the bar numbers said twice (the EDS asked for both), `uniformtext`.
+- Compatibility: `LEDGER_RUN_SCHEMA_VERSION` 3 → 4 (docs already say 4: `feature_ledger.md`,
+  `model_bundle.md`, `architecture.md`, `training.md`); `training.selection.protect` into
+  `LOGGABLE_SETTINGS` (then `config.md`'s row reads "yes (Training)"). Not taken: `_mismatch`
+  naming the format before the digest (0.x, the outcome is right; OD-29 covers defaulted
+  fields in the hash).
+- Docs read in full by the main thread: `training.md` (run flow, Selection), `config.md`,
+  `modelling_faq.md`; main-thread doc fixes: glossary (two entries), T54, the ledger and
+  bundle docs, the inventory's three versions, `waterfall`'s signature in `training.md`.
 
-**Justified, not changed:** the wrong-sign warning shows in the warnings and under the
-sign-off view (the sign-off view is read alone). `ANALYSIS_COPY_SCHEMA_VERSION` stays 1
-(`run.json` fails first).
+**Fix round done (18:10), read by the main thread.** The builder applied every item above.
+The S2 fix was narrowed after my first spec proved too broad: `_promised_patterns(floor,
+patterns)` keeps only the cleared patterns the floor acted on (a floor row names a member in
+`represented_by`, or a member passed on `null_concordance`); `training.md` and D-140 (e) say
+so. `prune_features` returns `(final, rows, {"row": n, "client": n})`. The Spark batch before
+the fixes: 146 passed in 15 min 44 s (the acceptance setup 331 s). The EDS has been told of
+S1 in chat (the wrong 1.5%), with Q717 announced; the docs carry the audit's numbers.
+- **Running:** the researcher (Opus, `a963e23a61cbf957f`) measuring the pruning variants
+  (m noise columns × R draws × h hits) with scripts in the scratchpad.
+- **Next, in order, nothing else running first:** (1) notebooks 04 and 05 executed on a fresh
+  run (`r003`) with `jupyter nbconvert --execute` into the scratchpad, since the committed
+  notebooks hold no outputs (say so in the report); (2) the full suite once, in the
+  background under `caffeinate` with a deadline; (3) meanwhile `review_iteration.md` §2: the
+  state line to "built", a correction note under §2.2's item 4 (the 1.5%), §2.6 as built,
+  §2.7 what the reviews raised with each default and reason, §2.8 Q717 with the researcher's
+  table, §2.9 what was run; guides 2 and 3 small edits; `worknotes/log.md`;
+  `docs/UPDATES.md`; (4) the report: S1 and Q717 first, one line per delegated piece, the
+  open points (N1: a `keep` now evicts a stronger cluster mate; the wide ROC header; the
+  pruning time), and an offer of `/efficiency`.
 
-**ML audit findings that go to the EDS as questions or limits (its scripts are in the
-scratchpad: `rule_rates.py`, `sentence_check.py`, `panel_noise_check.py`,
-`panel_noise_client.py`, `prune_check.py`, `draw_check.py`):**
-- *Pruning's noise is drawn per row, no yardstick for per-client features on a panel:* 12,000
-  clients × 6 periods, 4 seeds: a client-constant pure-noise column beat the best noise column
-  in 94 of 96 cases (5 to 20 times its share); with noise drawn per client 17 of 96. So "about
-  13% of pure-noise columns survive" (`training.md` ~578, guide 2 line 185) holds for one row
-  per client only. Not measured on the synthetic marts. A per-client bar is 5 to 20 times
-  higher for row-varying weak features.
-- *Nothing catches a real feature pruning drops:* 60,000 rows, 8 seeds: a flag on 0.5% of rows
-  with odds ratio 5 dropped in 6 of 8; 1% and OR 3 in 4 of 8; 3% and OR 2 in 1 of 8; a weak
-  continuous feature (AUC 0.512) 38 to 47% of the time; 8 to 9 of 20 continuous verdicts
-  depend on the seed.
-- *Drop and refit against T53:* the kept `colsample_bytree` is searched in 0.4 to 1.0, so the
-  two fits draw different columns; at 0.6 on 20,000 rows the draw alone moved the mean by 0.11%
-  of the log loss, as much as dropping a pure-noise column; the fold SD (0.3 to 0.5%) kept the
-  rule from misfiring (0 of 28); not measured at bank size, where the fold SD shrinks and the
-  draw does not. Known limit for guide 2 §5; T53 in `lessons.md` still names the removed
-  comparison.
-- *"Measurable" tests differ:* under no effect shuffled passes 7.1% (SD of 5 permutations),
-  dropped 0.55%; a true rise of 1 fold SD shows 14% of the time, 2 fold SD 57%.
-- *`against_eda` by Spearman fired ~50% under no relation* (replaced, above).
+**Records written while the researcher measures (15:45).** Done and read: `training.md`
+synced to the fix round (doc-writer, Opus); `review_iteration.md` §2.2 correction note, §2.6
+as built, §2.7 the reviews with defaults A172 to A179; guide 2 (In short, §1 now Q717 and
+A172, A140, Part 2, the hit count, `check_search`, the known limits) and guide 3 (state, the
+step order, §1); `TEMPLATE.yml`'s prune comment; one line in `evaluation/explain.py` (the
+contribution sum check refuses a NaN, A176). Non-Spark tests of the touched modules: 351
+passed; ruff clean.
+- **Still owed, in order:** when the researcher reports: §2.8 Q717 with its table and my
+  recommendation, and the figures in `training.md`, D-140 (e), the FAQ, `PRUNING_RULE`, guide
+  2 only if they differ from the auditor's (11%, 28%, 0 of 120, 7 of 8). Then the full suite
+  once (`SPARK_LOCAL_IP=127.0.0.1 caffeinate -i perl -e 'alarm shift; exec @ARGV' 4500
+  .venv/bin/python -m pytest -m "slow or not slow" -q`, background, log in the scratchpad),
+  then notebooks 04 and 05 in place on a fresh run `r003` (`jupyter execute --inplace
+  --timeout=-1 --kernel_name=python3`; they keep their outputs for the EDS, so
+  `test_notebooks_are_committed_without_outputs` fails until they are cleared before a
+  commit: suite first). Then §2.9 (what was run, `r003`'s numbers,
+  `timings.seconds.selection`), the state line of §2 to "built", the run rows in guide 2 §4,
+  the log entry (top entry of `worknotes/log.md`, a 2026-12-09 line "iteration 2 built"),
+  `docs/UPDATES.md` rows 26 and 27, the final report.
 
-**Numbering (re-read 2026-11-24: highest Q700, A164, R89 in the repo):**
-- Defaults: A165 the name `analysis`; A166 drop and refit (20 largest clusters, no switch, the
-  kept configuration without a new search, paired by fold); A167 "measurable" = mean − 2 SD
-  above zero, and the view names only what the others cannot replace; A168 against EDA by the
-  per-group interval rule; A169 the `run` entry's key (run, validation period, resolved input,
-  framework version); A170 formats (training and evaluation stage 3, card 3, `run.json` 2,
-  per-run ledger 3; the permutation table's rank columns gone); A171 the wrong-sign warning in
-  two places.
-- Questions: Q701 pruning's noise per client on a panel (default: per row stays; measure on
-  the synthetic marts first, then decide); Q702 a sturdier pruning rule now that nothing checks
-  a drop (default: no, the selection view's sentence and a `keep`; Q691's trigger stands);
-  Q703 should Training warn when `direction_agrees` is false (default no); Q704 EDA's and
-  Feature Checks' warnings as records (default: before 1.0, not now); Q705 `__version__` to
-  0.6.0 (default: no bump inside the review; nothing of 0.5.0 has left the dev machine).
+**The researcher is in and Q717 is written (16:00).** `review_iteration.md` §2.8 holds its
+table and my recommendation (45 noise columns × 3 draws, kept at 2 hits; until answered the
+rule stays as built). Its figures repeat the auditor's, so no doc figure changed. Also done:
+trap T56 (`docs/context/lessons.md`), the 2026-12-09 lines in `docs/UPDATES.md` (status rows
+and log) and `worknotes/log.md` (the checks line still to add).
+- **Running:** the full suite in the background (task `byid9i7og`, log in the scratchpad
+  `full_suite.log`, deadline 80 min, started about 15:50). Nothing else.
+- **Then:** notebooks 04 and 05 in place (`r003`); §2.9; the state line of §2; guide 2 §4's
+  run rows; the checks line in the log; the final report (S1 and Q717 first, A172, one line
+  per delegated piece, the notebooks holding outputs, an offer of `/efficiency`).
 
-**Guide 2 (`review_guide.md`) is edited** (2026-11-24, while the fix rounds ran): the flow,
-§1 (points to Q701–Q705 in `review_iteration.md` §1.6, which is still to be written), the
-route, part 1 (A165), part 2 (the undo check dropped), part 4 (A166 drop and refit), part 6
-(warnings as records), §4 (the "undone" rows marked as measured before the change), §5 (three
-new limits). Left for after the reruns: a §4 row with r002's facts and this iteration's checks,
-the module line counts in brackets. Guide 3 is untouched so far.
-`review_iteration.md` plan: state line; §1.1 gains Q690/Q692's answers; every **Proposed** →
-**Built** with what was built; §1.4 gains the verbatim answers; §1.5 → the batch as built;
-new §1.6 (Q701–Q705 explained, the defaults A165–A171), §1.7 (checks run, what to review first).
+**Q717 answered by the EDS (2026-12-09): "Keep it as built, but be transparent about metrics
+and add to phase 3 wishlist for this to be parametrized".** Applied: `review_iteration.md`
+§2.8 (answer verbatim and outcome), `training.md` → Selection (both error rates measured and
+the table "The constants are a trade-off"), D-140 (e), the Phase 3 wishlist item in
+`docs/roadmap.md`, the FAQ, guide 2 §1. **Owed after the suite ends (no `src/` edit while it
+runs):** one clause in `PRUNING_RULE` (`reporting/training_views.py`) stating the other
+error too (a real feature with an AUC near 0.52 passes about half the time), then the
+non-Spark tests of `test_training_tables.py` and `test_reporting.py`; then the notebooks.
 
-**Records builder's fix round is back (2026-11-24):** `_cut_warnings(cut, cfg)` with `case`
-(`none_configured` | `unavailable_on_test`) and its own why and what-to-do per case (the cut
-only picks the waterfall's cut row: confirmed in `explain.py`); `_against_eda_warnings` on
-`opposing_share`. 85 non-Spark tests pass, ruff clean. **The dedup key stays** run, validation
-period, `resolved_input_hash`: audit-log entries hold no framework version (`Entry` in
-`config/replay.py`), and adding one changes the log's format; the ML audit judged the key
-sound (the period looked at is the same). A169 is therefore the key without the version.
-Docs to follow: `evaluation.md`'s warnings table rows for the cut and for against EDA.
+**The full suite passed (18:40): 1,382 passed, none failed, 46 min 43 s by pytest's clock**
+(the Mac slept with the lid closed for over an hour meanwhile; started before the Q717 doc
+edits and the `PRUNING_RULE` sentence, which is the only `src/` edit after it: 34 non-Spark
+tests of `test_training_tables`, `test_reporting`, `test_code_rules` pass, ruff clean).
+- **Running:** notebooks 04 then 05 in place (task `bi3ln40zj`, log in the scratchpad
+  `notebooks_r003.log`, deadline 45 min).
+- **Then:** read `data/cc_acquisition/06_models/r003/` (`training/training.json`: laps,
+  selection counts, warnings; `evaluation/evaluation.json`), write `review_iteration.md` §2.9
+  and the state line of §2 to "built", guide 2 §4's run rows, the checks line in the log,
+  the final report.
 
-**Training builder's fix round is back (2026-11-24):** all eight items done; 149 non-Spark
-tests pass, ruff clean. `tasks.few_events(clients, rows)`; the task specs' `few_events_warning`
-entries are gone; codes `level_factor_undefined`, `level_factor_no_interval`,
-`level_factor_wide` (`calibrate.LEVEL_WARNINGS`); `PRUNING_CAVEAT` under the selection view's
-dropped table; the drop-refit print inside `drop_and_refit`. `training.md` is brought in line
-on the main thread (twelve codes, the table rows, `tasks.few_events`).
-**Open risk it confirmed (Q706):** a column-indexed parameter set in `training.search_space`
-(XGBoost `interaction_constraints`, `feature_weights`; CatBoost `ignored_features`,
-`per_float_feature_quantization` and others) is passed as written into drop and refit's
-smaller frame, so the library fails there, after the whole search. Default: declare drop and
-refit "not available: reason" up front when the kept family's space sets such a name (D-035),
-in the leftovers batch; for now a known limit in guide 2 §5.
-Still running: the Evaluation views builder `af96491df22deaca1`.
+**Iteration 2 is finished and reported to the EDS (2026-12-09, evening): built, reviewed,
+verified, not committed.** Notebooks 04 and 05 ran in place on `r003` (no error; they hold
+their outputs, so `test_notebooks_are_committed_without_outputs` fails until they are
+cleared before a commit). The record is complete: `review_iteration.md` §2.6 to §2.9; guides
+2 and 3, the log, `docs/UPDATES.md`, T56, D-140 (e), the Phase 3 wishlist item are written.
+Nothing is running.
+- **Waiting on the EDS:** vetoes of A172 to A179 (A172 first), the next remarks, the word to
+  commit (clear the outputs of notebooks 04 and 05 first), the word to close the review
+  (then Q716's subfolders, the bump to 0.6.0, Q706 and the leftovers batch).
+- Everything above this block in this section is history of the build; the repo files it
+  names are the source of truth.
 
-**State at the last checkpoint (2026-11-24, after all three fix rounds):**
-- Views builder's round merged: `evaluation/views_importance.py` (view 8), `effects.eda_opposition`
-  (`agreeing_share`, `opposing_share`, `against_eda`), six explanation notes in
-  `views_summary.how_to_read`, the limits line with validation's two numbers. Main thread: a
-  cluster the others cannot replace is not named again as "no measurable loss when shuffled".
-- Merged state: ruff clean (184 files), 371 non-Spark tests pass. **The full suite is running
-  in the background** (`scratchpad/full_suite.txt`, `-m "slow or not slow"`, deadline 3,500 s).
-- Docs brought in line on the main thread: `evaluation.md`, `reporting.md`, `architecture.md`,
-  `training.md`, `docs/decisions.md` (D-140 (e): the undo check dropped, drop and refit; D-141
-  (f) importance three ways and effects against EDA, (j) warnings as records, (k) the `run`
-  entry), `lessons.md` T53, `docs/UPDATES.md` (two status rows and a log line for 2026-11-24).
-- Guide 2 and guide 3 are edited (guide 3: §1, the route, A108, A113, A120, A129, A158, new
-  A167, A168, A169, the line counts). Both still lack §4's row for this iteration's runs.
-- **Left:** the suite's result; notebooks 04 then 05 executed in place on
-  `conf/local/cc_acquisition.yml` (r002's facts into both guides' §4); `review_iteration.md`
-  rewritten (plan above; Q701–Q706, A165–A171); `worknotes/log.md`; `00_modelling_helper`'s
-  description of the old permutation table; doc-sync; the report to the EDS.
+**2026-12-10: the EDS's four remarks on iteration 2, answered and applied (record:
+`review_iteration.md` §2.10; nothing committed).**
+- Q706, Q716 and the bump to 0.6.0: the EDS confirmed them at their defaults; they wait only
+  for the review's close.
+- A172 vetoed and changed: `apply_cluster_rule` takes the strongest member as representative
+  again, a protected member stays beside it (`tests/test_selection.py` 34 passed; `training.md`,
+  `config.md`, D-140 (e), guide 2 follow). `r003` has no protected feature: no rerun needed.
+- The effect chart's x titles: two lines at `EFFECT_AXIS_TITLE_SIZE` 10 (Sonnet builder; seen
+  in a headless Chrome render: `fig.to_html` plus `Google Chrome --headless=new --screenshot`).
+- The final 40 against the truth, measured on the main thread without Spark (scratchpad
+  `truth/`: `build_sample.py`, `analyse.py`, `drops.py`; the canonical dataset's oracle, since
+  the model input is built from `data/01_raw/synthetic_canonical`). Numbers in §2.10.
+- **Q718 is open** (the loss chart by correlated family; default yes, with the leftovers
+  batch). Next free numbers: Q719, A180.
+- Notebook 05 was run again in place on `r003` (2026-12-10, 17 of 17 code cells, no error,
+  Evaluation without a warning; its six effect charts show the two-line labels). Nothing is
+  running. Notebooks 04 and 05 still hold outputs (clear before a commit).
+- **Waiting on the EDS:** Q718; vetoes of A173 to A179; the word to commit; the word to close
+  the review (then the leftovers batch with Q706 and Q718, Q716's subfolders, 0.6.0).
 
-**Checkpoint 16:35 (2026-11-24):** `review_iteration.md` is rewritten (§1.4 answers verbatim,
-§1.5 the batch as built, §1.6 defaults A165–A171 and questions Q701–Q706, §1.7 checks and
-what to review first); `worknotes/log.md` has the entry; guide 2 §1 lists Q701–Q706. The EDS
-went offline for a while and asked that the work continues. **Left, in order:**
-1. the full suite's result (`scratchpad/full_suite.txt`; started 16:14, about 33 min; if the
-   deadline killed it or it failed, fix and rerun what failed);
-2. notebook 04, then 05, executed in place on `conf/local/cc_acquisition.yml` (background,
-   `caffeinate -i`, one at a time; `jupyter nbconvert --to notebook --execute --inplace`);
-3. r002's facts and the suite's result into guide 2 §4, guide 3 §4 and
-   `review_iteration.md` §1.7 (drop-and-refit's seconds, what pruning dropped, the clusters
-   the others cannot replace, the effects against EDA);
-4. doc-sync, then the report to the EDS (per delegated piece: agent, model; what to review
-   first; open risks: Q701, Q702, Q706, nothing committed).
+**2026-12-10, later: Q718 and Q719 answered and being built (record: `review_iteration.md`
+§2.10; nothing committed).**
+- The EDS: Q718 = both charts (the current one retitled by feature, a family chart with a
+  members table under it), built now; Q719 = (a) the `unused` rule and (b) 7 hits; A180 (no
+  switch: the rule runs with `selection.prune`) and A181 (margin list below 9 hits) confirmed.
+  "only run narrow tests ... no need for a full suite. Do rerun the notebooks though."
+- Built by two Opus builders, read and integrated on the main thread: `run_artifacts.py`
+  (`PRUNE_HITS` 7, `RULES` + `unused`, `LEDGER_RUN_SCHEMA_VERSION` 5, `LOSS_LEVELS`,
+  `FAMILY_ASSOCIATION` 0.7, `DROP_REFIT_COLUMNS` with `level`), `training/run.py` (11 steps:
+  `_judged_fold_models`, `_final_model`, `_fit_out_of_fold`), `train_data.drop_unused_features`,
+  `selection.apply_unused_rule`, `fold_models.features_in_model`, `search.rebuild_parameters`
+  (drop and refit uses it too), `ledger_run` (`unused_*` columns), `training_views`
+  (`MARGIN_HITS` 9, the rule texts), `drop_refit.py` (`feature_families`, two levels),
+  `evaluation/permutation.py` (`families` argument, `level`), `views_importance.py` (two
+  charts), `explain_charts.importance_losses(table, title, unit)`; `tests/test_calibration.py`
+  fixed for the split step. 167 non-Spark tests passed after integration.
+- The simulation at 7 hits (scratchpad `variants/aggregate.py 5,10,7`): 48/839 per row, 60/300
+  per client, 58/68 floor nulls, 49/60 at AUC 0.54, 24/60 at 0.52, all from 0.57.
+- D-140 (e) and D-141 updated on the main thread.
+- **Reviews are in and applied** (code-reviewer and compat-guardian on Opus, the ML audit on
+  Fable: no blocking issue): `STAGE_SCHEMA_VERSIONS` Training 5, Evaluation 4; the margin
+  list leaves out what `unused` dropped; `FAMILIES_ALONE` reworded; `narrow_features` public
+  and shared with drop and refit (`_parameters` gone); `judged_model` gains
+  `searched_features`, `final_features`, `final_list_loss` (a print when the lists differ);
+  `training.json` gains `pruning: {draws, hits}`; `RULE_VALUES` in run order; the "costs
+  nothing" sentence qualified in D-140 (e) and training.md (column sampling below 1 makes the
+  refit a new draw). `tests/test_training.py::test_the_kept_model_is_the_one_the_search_judged`
+  now reads `judged_model` (the `oof` table is the final list's).
+- **Docs:** the doc-writer (Opus) updated training.md, evaluation.md, reporting.md,
+  feature_ledger.md, config.md, model_bundle.md, glossary, modelling_faq, architecture,
+  notebooks/README, TEMPLATE.yml; the main thread updated notebook 04's `selection-md` and
+  notebook 00's two guide cells. Not read in full yet: skim evaluation.md item 6, reporting.md
+  view 8, feature_ledger.md. Stale and not touched: `docs/UPDATES.md` lines ~49 and ~127,
+  `docs/roadmap.md` ~236 ("three selection rules", "5 of 10"): sync at the review's close.
+- **Open points for the report to the EDS:** (1) "family" now names a model family and a
+  feature family (glossary has no entry for the second): naming to confirm; (2) Q720: a
+  column-indexed constant in `training.search_space` (XGBoost `interaction_constraints`,
+  CatBoost `ignored_features`) reaches the kept model with shifted indices once a rule narrows
+  the frame; default: refuse it at config load while any selection rule is on; not built;
+  (3) the fold loss on the final list can differ from the searched list's (regression fixture:
+  15,680 against 15,670); report both for the fresh run.
+- **Tests on the final code:** the Spark pass before the review fixes: 117 passed; after
+  them the non-Spark set: 193 passed (one expected message in `tests/test_search.py` updated
+  for the reworded judged-model error).
+- **Done (2026-12-10):** the chained job passed (58 Spark tests on the final code; notebooks
+  04 and 05 in place on `r004`, 9 of 9 and 17 of 17 code cells, no error, no warning).
+  `r004`: 124 → floor −17, cluster −53, prune −18 (36), `unused` −7 in four fits → 29 final;
+  all 13 carriers in; test AUC 0.7904 (r003 0.7902), log loss 0.09637 (0.09642); truth R²
+  0.8837 from the 29 (0.8841 from r003's 40); fold loss 0.098337 searched, 0.098286 final.
+  Families of two or more: 3 (the salary pair +0.25% ± 0.11% together, +0.05% each alone).
+  Recorded in `review_iteration.md` §2.10 ("as built"), the review guide §1 and route item
+  1, `worknotes/log.md`. The report to the EDS was sent in chat.
+- **Not done:** the full suite (the EDS: narrow tests only); the rendered family chart was
+  not looked at in a browser (titles and tables checked in the notebook's outputs);
+  `docs/UPDATES.md` ~49/~127 and `docs/roadmap.md` ~236 still say three rules / 5 of 10 (sync
+  at the review's close); the doc-writer's diff was read in training.md's selection part
+  only.
+- **2026-12-10, the EDS asked what the "leftovers batch" is:** answered in chat (my own
+  working name for the small agreed fixes deferred to the review's close; today it holds
+  only Q706, which Q720 widens and would replace).
+- **2026-12-10, later:** the EDS settled Q720 at its default and confirmed A182 and A173 to
+  A179; asked what else to build and test before the close. Proposed in chat (waiting for
+  the go): build Q720, read the doc diff in full, sync UPDATES/roadmap, Q716's subfolders,
+  0.6.0, the FAQ and the worknotes clean-up; test the full suite once, a rerun of Training
+  for the same hashes, a run with a protected feature, the regression use case end to end,
+  the family chart seen in a browser. The "Open with the EDS" line below is older.
+- **Open with the EDS:** Q720 (column-indexed search-space constant; default: refuse at
+  config load while a selection rule is on, leftovers batch); A182 (the word "family" for
+  features); vetoes of A173 to A179; the word to commit (clear the outputs of notebooks 04
+  and 05 first; `tests/test_code_rules.py::test_notebooks_are_committed_without_outputs`
+  fails until then); the word to close the review (then the leftovers batch with Q706 and
+  Q720, Q716's subfolders, 0.6.0). Next free numbers: Q721, A183.
 
-**Checkpoint 16:47 (2026-11-24):** the full suite stood still at 946 of 1,363 tests, all
-passed, no failure: the laptop changed network at 16:32 and Spark's driver was bound to the old
-address (new trap T55 in `docs/context/lessons.md`). It was killed; the 417 tests it never
-reached (from `tests/test_modelling_acceptance.py::test_the_validation_auc_is_not_above_the_oracle`
-on, list in `scratchpad/collected.txt` from line 947) run in the background as `bi9bm414g`
-with `SPARK_LOCAL_IP=127.0.0.1`, output `scratchpad/suite_rest.txt`, deadline 2,700 s from
-16:46. **Every Spark command from now on starts with `SPARK_LOCAL_IP=127.0.0.1`**, the
-notebook runs too: `SPARK_LOCAL_IP=127.0.0.1 caffeinate -i perl -e 'alarm shift; exec @ARGV'
-2400 jupyter execute --inplace --timeout=-1 notebooks/04_training.ipynb` (`jupyter nbconvert`
-is not installed; r001 took 403 s of Training and 117 s of Evaluation before drop and refit).
-Report the suite as "946 passed before the network change, the other 417 in a rerun", not as
-one clean run.
+**The sweep's merges, decided, to apply after wave 1 (a Sonnet builder; files are owned by
+pieces 1 to 3 until then):**
+- `run_artifacts.py`: `_check_resolved_config` + `_check_training_tables` into
+  `_check_training_files(folder, features)` (one caller, no test changes).
+- `training/gate.py`: `check_counts` + `check_kinds` into one `check_panel(population,
+  eda_population, ledger, kinds)` raising one error that names every difference (one caller
+  in `_open_run`, six test calls in `tests/test_training_tables.py`). The reviewer called it
+  borderline; merged because the EDS's remark came from this file and both refuse "the panel
+  is not the one EDA described" with the same advice.
+- Inline the one-line single-caller helpers `evaluation/views.py::_plain_metrics`,
+  `evaluation/compare.py::_training_config` (keep its "read before Spark" as a comment) and
+  `training/run.py::_versions`.
+- Left as they are, with the reviewer's reasons for the review record: `card.py`'s
+  `_require` + `_check_evaluation`, `run_artifacts.py`'s `_check_training` +
+  `_check_run_pieces`, the two warning builders in `_open_run`, `fit_train_encoder` +
+  `encode_and_screen`. Noted, not merges: the null-fold check exists twice
+  (`fold_models._fit_folds`, `automl.fold_splitter`); `meta._summary` and
+  `views_summary._headline_numbers` run the same loop.
 
-**Checkpoint 17:25 (2026-11-24):** the rerun of the 417: 416 passed, 1 failed in 31 min 52 s
-(`tests/test_run.py::test_example_configs_share_one_model_input` asserted that notebook 01
-names `conf/base/cc_acquisition.yml`; the guide cell stopped naming the example in this
-iteration and the setup cell names the local copy, so the assertion was stale: it now checks
-the two file names, and passes with `tests/test_code_rules.py`, 6 passed). So the suite is
-946 + 416 passed and that one fixed and rerun alone. Notebook 04 runs in the background as
-`ba5wff635` (in place, loopback, deadline 3,000 s from 17:22, output `scratchpad/nb04.txt`);
-then notebook 05 the same way; then `python scratchpad/run_facts.py
-data/cc_acquisition/06_models/r002` for the facts. In-place outputs make
-`test_notebooks_are_committed_without_outputs` fail until cleared: tell the EDS, and clear
-them before any commit.
+**After wave 1:** read every diff; non-Spark tests and ruff; decide the sweep's merges and
+give them to a Sonnet builder; doc-writer (Opus) for `training.md` (level 2 from guide 2's
+"In short", Selection with the new rules and R107's case, the warnings table, the search,
+the Phase 3 line on a linear family's coefficients), `config.md` (`protect`), the view texts
+in `evaluation.md`, `feature_ledger.md` and `model_bundle.md` if a format moved; the decision
+log (D-140 (e), sources checked first); notebook 04's guide text; the four reviews (ML audit
+on Fable); a Spark batch; notebooks 04 and 05 in place on a fresh run; the full suite once;
+both guides (small edits); `review_iteration.md` §2 to "built"; the report with `/efficiency`.
 
-**Checkpoint 18:35 (2026-11-24): iteration 1 is finished and reported to the EDS; nothing is
-running; nothing is committed.** Notebooks 04 and 05 ran in place (9 of 9 and 17 of 17 cells,
-no error) and wrote `r002`: the same model hash as `r001` (`ed18a40cbae3`, XGBoost, 38
-features, pruning dropped 15), Training 384 s (drop and refit 41), Evaluation 113 s. The
-facts are in `review_iteration.md` §1.7, guide 2 §4 (two rows), guide 3 §4 (two rows),
-`worknotes/log.md` and `docs/UPDATES.md` ("Verified"). Every checkpoint above this one and
-the "Next steps" below are done or overtaken. **Waiting on the EDS:**
-- answers to Q701 to Q706 and vetoes on A165 to A171 (`review_iteration.md` §1.6);
-- "commit": first clear the outputs of notebooks 04 and 05 (they hold home paths, and
-  `test_notebooks_are_committed_without_outputs` fails until then), then commit to main with
-  a message;
-- drop and refit's floor: all 16 clusters outside the four show a rise of 0.1% to 0.2% of the
-  loss, about one SD, `product_cnt` included; not investigated (T53 is the likely cause);
-- still open from before: delete `plan.md`? The committed notebooks name the gitignored
-  `conf/local/cc_acquisition.yml`; `__version__` is still 0.5.0;
-- four Java processes started 10:30 to 13:40 are still alive (probably the EDS's notebook
-  kernels in the editor): not touched.
+## Waiting on the EDS
+- The go for the batch, and answers to Q707 to Q716 and Q706 (each has a default; a skipped
+  one takes it, unless the whole round goes unanswered).
+- Still open from before: delete `worknotes/m2_3_modelling/plan.md`? The committed notebooks
+  name the gitignored `conf/local/cc_acquisition.yml`. Drop and refit's own floor of 0.1% to
+  0.2% of the loss (all 16 clusters outside the four positive in `r002`; not investigated,
+  T53 the likely cause). The leftovers batch (guide 2 §5, guide 3 §5).
 
-## Next steps, in order
-1. After the doc writers finish: nine broken links `config.md#the-modelling-fields-stage-3` →
-   `#the-modelling-fields` in `training.md` (3), `evaluation.md` (4), `model_bundle.md` (1),
-   `modelling_faq.md` (1).
-2. Fix the review findings; consider moving the importance helpers out of
-   `views_explain.py` (417 lines) into `views_importance.py`; consider capping the second
-   "measurable" sentence (it can list many small clusters).
-3. Execute notebooks 04 then 05 in place on `conf/local/cc_acquisition.yml` (one Spark job at a
-   time, `caffeinate -i`, a deadline): r001 is unreadable after the rename, EDA and Feature
-   Checks artifacts stay valid. Record r002's facts (features, pruned, family, drop-and-refit
-   seconds, the features against EDA) for the guides.
-4. Review guides, small edits only: guide 2 line 20 (pruning), the step list (drop and refit),
-   §1 (no open question left of Q690/Q692; point to the new ones), §2 route (A138 gone, the
-   notebook bullet, the test name `test_a_pure_noise_candidate_is_dropped_not_undone` no longer
-   exists: `test_pruning_drops_what_the_best_noise_column_beats`), part 2 (no
-   `_comparison_configuration`, the A88/A138 bullet), §4 (the "undone" rows predate the
-   change; add this iteration's checks), §5 known limits; the module line counts in brackets.
-   Guide 3: §1, the notebook bullets (lines 36 to 49), A108 (line 364), A120 (257), the
-   permutation part (306 to 319), "Seventeen views" (336), the warnings' shape (108), §4.
-5. `review_iteration.md` rewritten for iteration 1; `worknotes/log.md` entry; `docs/UPDATES.md`
-   status line; `docs/decisions.md` (the undo check's removal, warnings as records, drop and
-   refit, the `analysis` name: extend the adjacent D-rows, re-read the highest D-number first);
-   `docs/roadmap.md` if an OD changes; doc-sync.
-6. The full suite once in the background at the very end; then the report to the EDS with the
-   routing table's outcome, what to review first and the open risks.
-
-## Questions to raise with the EDS (number from Q701 after re-reading the highest)
-- Should Training warn when `direction_agrees` is false (7 of 38 in r001)? Default: no.
-- EDA's and Feature Checks' warnings as records with advice too? Default: not now.
-- Still open from before: delete `plan.md`? The committed notebooks name a gitignored config.
-  The leftovers batch (guide 2 §5, guide 3 §5, `reporting.md`, `training.md`).
+## On the go: what to build, with the places found
+Order and content: `review_iteration.md` §2.5. Start with the `delegation` skill and a routing
+plan (Fable keeps the pruning rule's design, the integration and the ML-correctness audit).
+- **Selection** (`src/core_modelling/training/selection.py`): `prune_features` (65 to 83) and
+  `prune_by_importance` for the ten draws and the hit count (Q707) and the second pass with
+  noise drawn per client (Q708); `apply_cluster_rule` (91 to 124: a kept member competes and
+  is `protected` when it loses) and `apply_floor` (127 to 168), `_null_carriers` (171 to 193)
+  for the protected list (Q709) and the floor first (Q710, `screen_features` holds the
+  order). `kept` is `cfg.features.kept`, filled by the audit log's replay. The config's
+  `Selection` model is `config/schema.py:551` (`floor_z`, `prune`); the new field is
+  `protect: list[str] = []`. Binomial facts for the docs: a hit has 1/6 under noise; kept at
+  5 of 10 a noise column survives 1.5% (3 of 5: 3.5%); a feature at 80% per draw is kept
+  99%, 60% 83%, 50% 62%, 40% 37%, 30% 15%.
+- **Search refusals** (Q711): `split_budget` (`config/schema.py:986` to 993, A140);
+  `check_search` (`training/search.py:83` to 119). FLAML 2.7 at one trial logs no trial
+  record (checked by the research agent).
+- **Views:** `capture_view` (`evaluation/views.py:186` to 200, the `declared` column from
+  `slices.py`'s `configured`); `VIEWS` (`evaluation/report.py:50`, `curves` is core); the
+  importance chart (`reporting/explain_charts.py:216` to 240, `error_x` one SD; captions
+  there and `views_importance.py:133`; the rule `MEASURABLE_SDS = 2`); the waterfalls
+  (`explain_charts.py:296` to 356, each its own range; text `views_explain.py:194`); the
+  effect charts' bar text (`explain_charts.py:47`, `charts.py:159`, `textposition="auto"`);
+  the strata caption; the baselines table's header (`views_summary.py:211`); the row
+  contract's printed `max` (`tasks.py:257` to 287, `data.rate_band.max`).
+- **Small fixes seen:** `reporting/model_charts.py:7` says the curve tables hold "up to 200"
+  rows (`r002` holds 362); `run_artifacts.py:55` says "seeded train rows" for a constant
+  Evaluation uses on its test sample.
+- **Gate:** `check_noise_names` and `check_derived_names` into `check_reserved_names`
+  (`training/gate.py`), then the sweep of Q715.
+- **Docs:** "How one run flows" in level 2 of `docs/components/training.md` (line 71) and
+  `evaluation.md` (line 63) takes in each guide's "In short"; one line under "The predefined
+  path (Phase 3)" on a linear family's coefficients; the owner docs, the decision log (D-140
+  (e) holds the selection order), both guides with small edits only.
+- **Sources to check before the decision row:** Kursa and Rudnicki 2010 (Boruta), Stoppiglia
+  et al. 2003 (a random probe feature), Altmann et al. 2010 (permuted response). Cited from
+  memory so far.
+- **After the build:** the four reviews, notebooks 04 and 05 in place on a fresh run (clear
+  the outputs before any commit), the full suite once (it last ran on 2026-11-24).
 
 ## Gotchas
 - Subagents run no Spark; one Spark job at a time and none while agents run pytest.
-- The shell's working directory can drift into `worknotes/m2_3_modelling`: use absolute paths.
+- Start long local Spark runs with `SPARK_LOCAL_IP=127.0.0.1` (T55) and under `caffeinate -i`;
+  report a stage's own laps, not wall-clock.
 - macOS has no `timeout`: `perl -e 'alarm shift; exec @ARGV' <seconds> <command>`.
-- Re-read the highest numbers right before numbering: A164, Q700, R89.
+- `jupyter nbconvert` is not installed: `jupyter execute --inplace --timeout=-1
+  --kernel_name=python3 <notebook>`.
+- The shell's working directory can drift: use absolute paths.
+- Re-read the highest numbers right before numbering: Q716, A171, R113, and the last D-row.

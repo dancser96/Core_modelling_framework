@@ -100,6 +100,7 @@ from core_modelling.evaluation.tables import metric_rows, metric_tables
 from core_modelling.reporting.card import render_card
 from core_modelling.run_artifacts import (
     CARRIED_TABLES,
+    TRAINING_DROP_REFIT,
     RunFolder,
     read_in_sample,
     read_training_tables,
@@ -297,8 +298,9 @@ def _explanation_tables(
     features the model uses and its largest by Training's contribution share, one null on every
     row left out) and `effects` (the mean contribution per EDA group of an effect feature beside
     EDA's lift, from the `analysis/` copy); `permutation_importance` on the permutation sample (per
-    redundancy cluster of the `analysis/` ledger, at the decision's metric as a loss; empty with
-    its columns when `permutation_unavailable` says why). Returns the tables, the collect's log
+    redundancy cluster of the `analysis/` ledger and per family of Training's drop and refit, at
+    the decision's metric as a loss; empty with its columns when `permutation_unavailable` says
+    why). Returns the tables, the collect's log
     entry, the choices made (`explanation_cut`, `key_features`, `effect_features`,
     `permutation_rows`) and the tables not computed, or not whole, with the reason, both as
     the meta holds them (`choices`, `unavailable`), decided before anything runs."""
@@ -332,14 +334,17 @@ def _permutation_table(
 ) -> tuple[pd.DataFrame, str | None]:
     """Permutation importance on the permutation sample and None, or, when
     `permutation_unavailable` gives a reason, the empty table with its columns and that
-    reason. The loss is the decision's metric; the shares are the explanation sample's
-    (`counted`)."""
+    reason. The units are the `analysis/` ledger's clusters and the families of Training's
+    drop and refit (its `family` rows' members); the loss is the decision's metric; the shares
+    are the explanation sample's (`counted`)."""
     resolved, bundle = opened.resolved, opened.read.bundle
     reason = permutation_unavailable(permuted, resolved, opened.objective)
     if reason:
         return pd.DataFrame(columns=PERMUTATION_COLUMNS), reason
     clusters = opened.read.analysis["ledger"][["feature", "cluster"]]
-    table = permutation_importance(bundle, permuted, clusters,
+    drop = opened.trained[TRAINING_DROP_REFIT]
+    families = [list(members) for members in drop.loc[drop["level"] == "family", "members"]]
+    table = permutation_importance(bundle, permuted, clusters, families,
                                    contribution_shares(counted, bundle.features),
                                    partial(metric_loss, resolved.decision.metric),
                                    resolved.training.seed)  # fmt: skip

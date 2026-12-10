@@ -43,7 +43,12 @@ from core_modelling.training.fold_models import (
     fit_final_model,
     fit_fold_models,
 )
-from core_modelling.training.run import Opened, _fit_out_of_fold
+from core_modelling.training.run import (
+    Opened,
+    OutOfFold,
+    _fit_out_of_fold,
+    _judged_fold_models,
+)
 from core_modelling.training.search import Search
 from core_modelling.training.train_data import TrainData
 
@@ -354,6 +359,13 @@ def _small_train(task: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return X.assign(unit_id=clients, target=y, cv_fold=clients % 4), X
 
 
+def _out_of_fold(opened: Opened, data: TrainData, search: Search) -> OutOfFold:
+    """Training's two out-of-fold steps on one thread: the judged fold models, then the
+    calibration on their margins (no feature is dropped between them here)."""
+    margins, contributions, judged = _judged_fold_models(opened, data, search, 1)
+    return _fit_out_of_fold(opened, data, search, margins, contributions, judged, 1)
+
+
 def _opened_step(
     cfg: UseCaseConfig,
     train: pd.DataFrame,
@@ -404,7 +416,7 @@ def test_training_calibrates_on_its_own_out_of_fold_margins(
     params = {**fixed, **OVERFIT}
     margins, _ = fit_fold_models(X, y, folds, "lgbm", params, task, 1)
     judged = every_dealing_loss(X, y, folds, margins, "lgbm", params, cfg, 1)
-    out = _fit_out_of_fold(*_opened_step(cfg, train, X, params, judged), threads=1)
+    out = _out_of_fold(*_opened_step(cfg, train, X, params, judged))
     in_sample = fit_final_model(X, y, "lgbm", params, task, 1).margins
     np.testing.assert_array_equal(out.margins, margins)
     assert out.calibration["method"] == method
@@ -421,4 +433,4 @@ def test_training_calibrates_on_its_own_out_of_fold_margins(
     collected = pd.concat([train, test_rows])
     opened, data, search = _opened_step(cfg, train, X, params, judged, collected)
     with pytest.raises(ValueError, match="the margins, the target and the clients differ in rows"):
-        _fit_out_of_fold(opened, data, search, 1)
+        _out_of_fold(opened, data, search)

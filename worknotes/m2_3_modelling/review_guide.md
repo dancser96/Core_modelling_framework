@@ -1,5 +1,6 @@
 # Stage 3 major step 2 (Training): review guide
-_For the EDS · the state of 0.5.0, 2026-11-24 · read before guide 3
+_For the EDS · the state of 0.5.0 after the review's second iteration, 2026-12-09 · read
+before guide 3
 ([`review_guide_3.md`](review_guide_3.md)) · the records behind it:
 [`audit_steps_2_3.md`](audit_steps_2_3.md), [`audit_answers.md`](audit_answers.md),
 [`pruning_noise_share.md`](pruning_noise_share.md),
@@ -12,12 +13,14 @@ target. It runs from `run_training`, `run --stages training` or notebook `04_tra
 in order:
 1. **Before the run number:** the gate (EDA and Feature Checks artifacts of the same data
    definition, their counts and kinds checked against the panel), every refusal that needs no
-   model, and the model-free screen: the cluster rule (one feature per redundancy cluster) and
-   the floor (a feature passes when its train concordance, or its null indicator's, clears
-   0.5 + z · SE). A refused run takes no number.
+   model, and the model-free screen: the floor (a feature passes when its train concordance,
+   or its null indicator's, clears 0.5 + z · SE), then the cluster rule (one feature per
+   redundancy cluster, picked among the members that passed the floor). A refused run takes
+   no number.
 2. **The run number:** `create_run` reserves it and writes `run.json`.
-3. **Pruning:** a small LightGBM is fitted beside five random noise columns, and a feature that
-   does no better than the best noise column is dropped; a person's `keep` protects a feature.
+3. **Pruning:** ten draws, each a small LightGBM fitted beside five new random noise columns;
+   a feature is kept when it beats the best noise column in at least 5 of the 10. A person's
+   `keep` or `training.selection.protect` protects a feature.
 4. **The search:** one FLAML search per family on its own trial budget, every trial
    cross-validated on the client folds (the train clients dealt into K folds); the best family
    and configuration by the mean fold loss.
@@ -33,25 +36,31 @@ in order:
 9. **The run folder** is then read by every later stage through one contract check.
 
 The package is 0.5.0. An independent audit of both steps ran on 2026-11-22 and its approved
-items are built; the review's first iteration (2026-11-24) is built on top and not committed
-yet ([`review_iteration.md`](review_iteration.md)). No review found a leak or a split or time
-violation. There is no stored (golden) run folder until 1.0 (A144).
+items are built; the review's first iteration (2026-11-24) is committed and the second
+(2026-12-09) is built on top and not committed yet ([`review_iteration.md`](review_iteration.md)
+§2). No review found a leak or a split or time violation. There is no stored (golden) run folder until 1.0 (A144).
 
 ## 1. Open questions
-The first iteration's are answered: pruning's model keeps about ten offers per column (Q690)
-and the undo check is dropped (Q692). Six new ones came out of that iteration's reviews, each
-explained in [`review_iteration.md`](review_iteration.md) §1.6:
-- **Q701** pruning's noise on a panel: drawn per row, it is no yardstick for a feature that is
-  constant per client;
-- **Q702** a sturdier pruning rule, now that nothing checks a drop;
-- **Q703** a Training warning when the model's direction differs from EDA's;
-- **Q704** EDA's and Feature Checks' warnings as records too;
-- **Q705** the package version after the format changes;
-- **Q706** a column-indexed parameter in `training.search_space` under drop and refit.
+Both iterations' questions are answered ([`review_iteration.md`](review_iteration.md) §1.4,
+§2.1, §2.5) and built, except Q706 (a column-indexed parameter under drop and refit: its
+default waits for the leftovers batch) and Q716 (role subfolders: at the review's close).
+Q717, from the second iteration's ML audit, is answered too: the pruning rule's constants
+stay as built, the measured rates are stated in `training.md` → Selection, and the constants
+as config fields are on the Phase 3 wishlist (`review_iteration.md` §2.8).
+
+The second iteration's defaults to veto are A173 to A179 (`review_iteration.md` §2.7). A172
+is vetoed and changed (2026-12-10, §2.10): the strongest member represents its cluster and a
+protected member stays beside it. Q718 and Q719 are answered and built on run `r004`
+(§2.10): the loss chart per feature and per family, pruning's bar at 7 hits and the `unused`
+rule; A180 and A181 are confirmed. Q720 is open (a column-indexed search-space constant),
+and A182 is a default to veto (the word "family").
 
 ## 2. The review route, for both steps
 One route through both guides:
-1. **The open questions,** §1 (Q701 to Q706).
+1. **The build of 2026-12-10** (`review_iteration.md` §2.10, "as built"): notebook 04's
+   selection section on `r004` (four rules, 29 features) and notebook 05's importance section
+   (the two loss charts and the family table); then Q720, A182 and the defaults A173 to A179
+   of the second iteration.
 2. **The defaults worth deciding first,** since they change what a run does or what you
    decided before: A136 (the version and six formats), A137 (pruning's model size), A139 (the
    floor on nulls) and A166 (drop and refit), all in §3; guide 3 §2 names Evaluation's.
@@ -97,7 +106,7 @@ Training writes" item 4.
     budget (`check_spaces`); the gate and the feature set in force, refusing a feature named
     like a noise column (when pruning is on) or like a derived column (`base_value`, a
     `__contribution` suffix); the train frame with its folds, refusing a fold whose target
-    takes one value; the panel's counts and kinds against EDA's (`check_counts` both ways, so a
+    takes one value; the panel's counts and kinds against EDA's (`check_panel`, both ways, so a
     window period EDA counted that the panel no longer holds is refused too); the encoder fitted
     on train, refusing a constraint on an unordered categorical or a train level
     `features.order` does not list; a negative target under `tweedie` or `poisson`; the screen,
@@ -110,10 +119,10 @@ Training writes" item 4.
     without the field refuses a file that sets it. No hash holds the thread count;
     `training.json` records it and the versions of FLAML, LightGBM, XGBoost, CatBoost, numpy
     and scikit-learn.
-- **A140 Every family needs at least two trials.** On one trial FLAML 2.7 runs no search: it
-  fits the start configuration and judges nothing, so there is no trial to keep. `split_budget`
-  refuses such a budget before the number, naming the families and the three ways out (raise
-  `training.max_iter`, list fewer families, or give each at least 2 in `training.trials`).
+- **A140 Every family gets at least two trials.** On one trial FLAML 2.7 runs no search: it
+  fits the start configuration and logs no trial, so there is none to keep. `split_budget`
+  raises a family's share of one trial to two and Training warns (`trials_raised_to_two`),
+  naming the families and the budget asked for and run (Q711; a refusal before).
 - **A82, A143, A165 What Training reads from EDA and Feature Checks and keeps.**
   - EDA writes an `edges` table (`feature, position, edge`: each numeric's bin edges at full
     precision), since the cells' `bin` labels are rounded to six significant digits and the
@@ -131,20 +140,23 @@ Training writes" item 4.
   - The copy is named `analysis` everywhere (the folder, `_analysis.json`, `run.json`'s key,
     `read_analysis_copy`): the plan's "Stage 2" is in no code, config or doc (A165, Q700).
 
-### Part 2. Selection: the cluster rule and the floor, then pruning
-Three rules in a fixed order, on the train split only. The cluster rule keeps the member of each
-redundancy cluster with the highest train concordance. The floor drops a feature whose
-train concordance, and its null indicator's, both stay below 0.5 + z · SE (`floor_z`, default
-2). Both fit no model and form the screen before the number. Pruning runs after it. A person's
-`keep` is measured by every rule and dropped by none.
+### Part 2. Selection: the floor and the cluster rule, then pruning
+Three rules in a fixed order, on the train split only. The floor drops a feature whose train
+concordance, and its null indicator's, both stay below 0.5 + z · SE (`floor_z`, default 2).
+The cluster rule keeps one member of each redundancy cluster: the one with the highest train
+concordance among those that passed the floor (Q710). Both fit no model and form the screen
+before the number. Pruning runs after it. A protected feature (a person's `keep`, or
+`training.selection.protect`, Q709) is measured by every rule and dropped by none; in its
+cluster the strongest member still represents, and the protected one stays beside it.
 
 **Read:** `training.md` → "Selection" in full: the floor's two tests and the null-pattern rule,
 "The pruning, step by step" and "Why this size".
 - `training/train_statistics.py` (238): the train statistics, `null_se` and `null_pattern`.
 - `training/selection.py` (332): `screen_features`, `apply_cluster_rule`, `apply_floor` with
-  `_null_carriers`; `prune_features`, `prune_by_importance`, `_pruning_configuration`.
+  `_null_carriers` and `_promised_patterns`; `prune_features`, `prune_by_importance` with
+  `_noise_shares` and `_hits`, `_pruning_configuration`.
 - **With suspicion:** the group rule in `_null_carriers` (exactly equal null masks only), and
-  pruning's yardstick on a panel (Q701).
+  what pruning's hit count does and does not guarantee.
 
 **Defaults**
 - **A88 Whether the floor reads a numeric's best order is decided on train.** It is EDA's rule
@@ -169,17 +181,27 @@ train concordance, and its null indicator's, both stay below 0.5 + z · SE (`flo
 - **A88, A137 Pruning's model has its own size.** LightGBM, whatever families are searched,
   under the run's constraints: 4 leaves, three columns a tree, ⌈10 · P / 3⌉ trees (P the columns
   with the five noise columns), at LightGBM's default rate and leaf size, so each column is
-  offered to about ten trees. A feature whose out-of-fold contribution share is no larger than
-  the best noise column's is a candidate to drop. Why this size: at two to three offers a weak
-  column was crowded out, and the best noise share was 0 in most simulated cases; at ten it was
-  0 in none of 31, so the fallback (a share of 0 prunes nothing and warns) is a safety net. The
-  price: about 13% of pure-noise columns survive pruning, and in a run the floor removes most
-  junk first (measured on one row per client: Q701). Report:
-  [`pruning_noise_share.md`](pruning_noise_share.md). Kept at ten (Q690).
-- **The undo check is dropped (Q692).** Pruning is one fit and one rule: nothing compares the
-  loss with and without the dropped features, and no outcome is `undone`. A person's `keep`
-  protects a feature (measured, shown as `protected`), and the selection view says under its
-  table that a drop rests on one seeded noise draw and is not checked (§5, Q702).
+  offered to about ten trees. Why this size: at two to three offers a weak column was crowded
+  out, and the best noise share was 0 in most simulated cases; at ten it was 0 in none of 31,
+  so the fallback (a draw whose best noise share is 0 counts a hit for every feature, and
+  warns) is a safety net. Report: [`pruning_noise_share.md`](pruning_noise_share.md). Kept at
+  ten (Q690).
+- **Q707, Q708 The hit count.** Ten draws, each with five new noise columns and its own tree
+  seed; a feature scores a hit when its out-of-fold contribution share is above the draw's
+  best noise share, and is kept with at least 5 hits. The same draws run again with the noise
+  drawn once per client (`client_hits`): a measurement that decides nothing and warns when
+  the model's features under the per-client bar hold 5% of the contribution share
+  (`pruning_differs_per_client`). The selection view shows the hits of the dropped features
+  and the features kept on the margin (A173).
+  - **What it guarantees** is less than I said in Q707: the draws take the seed out of the
+    verdict, and a noise column is still kept about one time in nine. The constants stay as
+    built on your word (Q717); `training.md` → "What the rule guarantees, and what it does
+    not" and "The constants are a trade-off" hold the measured rates.
+  - Nothing compares the loss with and without the dropped features (the undo check is gone,
+    Q692).
+- **S2 A null pattern the floor cleared stays in the model.** With the floor first, the
+  cluster rule could drop a pattern's carrier for a cluster mate with other nulls. It keeps a
+  member of each cleared pattern the floor acted on (`cleared_by` `null_pattern`).
 
 ### Part 3. The search
 One FLAML search per family (`lgbm`, `xgboost`, `xgb_limitdepth`, `catboost` by default) on its
@@ -204,9 +226,10 @@ keeps, so the bundle holds one native booster and needs no FLAML.
     from `SEARCH_FRAMES` (CatBoost's categoricals as pandas `category`).
   - `read_trials(family, log, searched, constants)` builds the trials table from the log,
     which holds every trial (FLAML's `config_history` held 2 of 12).
-  - `check_search(family, trials, starts, budget)` fails loud unless trial 1 is at the starts
-    and the trials differ, on a non-finite fold loss (FLAML logs NaN on a fold without a
-    positive), and on a trial count off the budget. `search_families` picks the best, the
+  - `check_search(family, trials, starts, budget)` fails loud on a search without a trial, on
+    a non-finite fold loss (FLAML logs NaN on a fold without a positive) and on a trial count
+    off the budget; it warns when trial 1 is not at the starts and when a family with a ranged
+    parameter tried one configuration (Q711; refusals before). `search_families` picks the best, the
     list's order deciding a tie.
   - A range in `training.search_space` without a `start`, whose family has no default to start
     from, is refused (T39: a space without starts searches nothing). `TASK_SPECS` holds
@@ -337,7 +360,8 @@ for notebook 04's sign-off view and Evaluation's report; the package imports no 
 **Defaults**
 - **A90 The charts as built.** `importance_bar` shows each feature's share of the mean absolute
   contribution. The beeswarm draws at most 1,500 seeded rows and its title says "one point per
-  sampled row". The waterfall is on the margin's scale for both tasks. `dependence` is a
+  sampled row". The waterfall is on the margin's scale for both tasks, and a view's
+  three waterfalls share one axis range (R99). `dependence` is a
   scatter without a background histogram (chart rules 4 and 8) and without a lift mode; a
   missing value is `null`, its strip drawn only when a sampled value is missing. The mean
   contribution per EDA group beside EDA's lift is `effect_chart`, which Evaluation draws (guide
@@ -407,8 +431,9 @@ contract before any Spark work.
   stage folder is swapped in whole, so it means outside damage.
 
 ## 4. What was run and measured
-The runs are of 2026-11-23, except the table's last two rows, which are of 2026-11-24, after
-the first review iteration's batch (its detail: `review_iteration.md` §1.7). Between the two
+The runs are of 2026-11-23, except the table's last four rows: two of 2026-11-24, after the
+first review iteration's batch (`review_iteration.md` §1.7), and two of 2026-12-09, after the
+second (§2.9). Between the two
 dates the stored run folder and its test were deleted and `tests/test_run_contract.py` took
 over their cases (A144; its 19 tests pass, guide 3 §4).
 
@@ -421,6 +446,8 @@ over their cases (A144; its 19 tests pass, guide 3 §4).
 | `ruff check .` and the format check of the Python files | pass (the Python blocks of five docs would be reformatted: §5) |
 | Full suite with the slow tests, 2026-11-24 (1,363 tests) | not one clean run: 946 passed, then the run stood still on a network change (`docs/context/lessons.md`, T55); the other 417 rerun: 416 passed, 1 failed on a stale assertion about notebook 01's config path, fixed and passing |
 | Notebook `04_training` in place on the local copy of the example (canonical data, 50 trials), 2026-11-24 | 9 of 9 code cells, no error; run `r002`: 124 features in force, the cluster rule dropped 57, the floor 14, pruning 15 (threshold 0.0043, no undo check), 38 final; XGBoost kept, out-of-fold log loss 0.098288, the same model hash as the run before the batch; 384 s by its laps, of which the search 303 and drop and refit 41 (20 clusters, 5 folds); one warning, `feature_without_split` |
+| Full suite with the slow tests, 2026-12-09, after the second iteration's fix round | 1,382 passed, none failed, 46 min 43 s |
+| Notebooks `04_training` and `05_evaluation` in place, 2026-12-09 | 9 of 9 and 17 of 17 code cells, no error; run `r003`: 124 features in force, the floor dropped 17, the cluster rule 53, pruning 14 (each at 0 to 4 hits of 10), 40 final (`r002`'s 38 and two more), 13 of them kept on the margin; XGBoost kept, out-of-fold log loss 0.098350; Training 575 s by its laps, of which selection 140 (7 before the ten draws and the per-client measurement), the search 346 and drop and refit 52; one warning, `feature_without_split`; test AUC 0.7902, validation 0.7955 |
 
 **The acceptance runs on `dev`** (three runs, 123 features in force):
 
@@ -472,14 +499,14 @@ development machine (the ML audit's run, numeric columns).
 
 ## 5. Not verified, and known limits
 **Known limits**
-- **Nothing checks a pruning drop** (Q702). In the ML audit's simulation (60,000 rows, about
-  3,100 events, 8 seeds) a flag on 0.5% of rows with an odds ratio of 5 was dropped in 6 of 8
-  seeds, one on 1% with 3 in 4 of 8, and a weak continuous feature (AUC about 0.512) 38 to 47%
-  of the time. A `keep` holds a feature.
-- **Pruning's noise is drawn per row** (Q701). On a simulated panel (12,000 clients × 6
-  periods) a pure-noise column that is constant per client beat the best noise column in 94
-  of 96 cases, so pruning gives per-client features a pass; the "about 13% of pure-noise
-  columns survive" was measured on one row per client.
+- **Pruning keeps about one noise column in nine** (Q717), more of those constant per client
+  (28% measured) and nearly every one that cleared the floor by chance on the same rows: the
+  ten draws take the seed out of the verdict, no more. `client_hits` shows the per-client
+  bar beside the deciding one (Q708).
+- **Pruning under-rates a rare flag** (Q702): the mean absolute contribution weighs a flag by
+  how often it is set. In the ML audit's simulation of the single-draw rule (60,000 rows,
+  about 3,100 events, 8 seeds) a flag on 0.5% of rows with an odds ratio of 5 was dropped in
+  6 of 8 seeds. A `keep` or `training.selection.protect` holds a feature.
 - **Drop and refit shows only large rises.** Its spread is the standard deviation of K fold
   differences: a true rise of one fold SD shows as "measurable" 14% of the time, so no rise is
   no proof that the others replace a cluster. The two fits also draw different columns per
@@ -489,8 +516,6 @@ development machine (the ML audit's run, numeric columns).
 - **A column-indexed parameter set in `training.search_space`** (XGBoost's
   `interaction_constraints`, CatBoost's `ignored_features` and the like) is passed as written
   into drop and refit's smaller frame, so the library fails there, after the search (Q706).
-- **The cluster rule picks its representative on the value only,** so a member that would pass
-  the floor on its nulls is lost when the representative fails (an open point in `training.md`).
 - **The floor for a numeric judged non-monotone on train** reads its best-order concordance,
   which sits 2.5 to 2.8 SE above 0.5 on noise; `is_non_monotone`'s margin is the only guard
   (A88).

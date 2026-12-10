@@ -119,36 +119,47 @@ selection [Cawley10][Boyd13][McDermott24] ([training](../components/training.md)
 item 9).
 
 **What does the floor do, and when should I lower it?**
-The floor and the cluster rule are the screen: it fits no model and runs before the run number is
-taken, so a screen that leaves no feature takes none. The floor drops a feature unless its train
-concordance, or its null indicator's, reaches 0.5 + z · SE, with `floor_z: 2` and each SE on
+The floor and then the cluster rule, on what the floor left, are the screen: it fits no model and
+runs before the run number is taken, so a screen that leaves no feature takes none. With the floor
+first, a cluster is represented by a member that passed it. The floor drops a feature unless its
+train concordance, or its null indicator's, reaches 0.5 + z · SE, with `floor_z: 2` and each SE on
 effective train clients: about 0.509 at 3,870 converting clients, 0.533 at 300. The nulls count
 because the libraries take them natively and nothing is imputed, so a feature whose being filled
 predicts the target is used by the model. Features null on the same rows share one null
 indicator, so that pattern clears at most one of them (`represented_by` names it): otherwise one
 pattern, such as "fewer than six months on the book" nulling every six-month rollup, would pass
 ten features on the synthetic data whatever their values. With few converting clients the floor is high and drops
-real but weak features: below about 300, set `floor_z` to 1 or `null` and rely on kept features and
-pruning. A univariate floor also drops a feature that only works in interaction [GE03], which
-pruning would keep; a `keep` is measured and never dropped. Open: a feature non-monotone on train
-is judged on its best-order concordance, which sits 2.5 to 2.8 SE above 0.5 on noise
+real but weak features: below about 300, set `floor_z` to 1 or `null` and rely on protected features
+and pruning. A univariate floor also drops a feature that only works in interaction [GE03]; a
+`keep` or a name in `training.selection.protect` is measured and never dropped. Open: a feature
+non-monotone on train is judged on its best-order concordance, which sits 2.5 to 2.8 SE above 0.5 on noise
 ([training](../components/training.md) → Selection, with the table of drop chances).
 
 **Trees ignore noise. Why select features at all, and what does pruning add?**
 Accuracy hardly suffers (0.004 to 0.008 AUC to 390 noise columns [Grinsztajn22]), but search time
 grows in a straight line with the features, and noise fills the importance chart and the sign-off
-list. Pruning asks whether the model still needs a feature once the others are there: five seeded
-noise columns join the frame, LightGBM's fold models rank every feature's out-of-fold contribution
-share, and a feature whose share is not above the best noise column's is dropped. The AutoML tools
-do this in place of a univariate floor [AG-FS][mljar][probatus]. A person's `keep` is what protects
-a feature, also one that works only jointly with another. The pruning model has its own size, set
-by the frame: 4 leaves, ⌈10 · P / 3⌉ trees for P columns and three columns a tree, so each column
-is offered to about ten trees. A model of the search's start size cannot split every column of a
-wide frame; with no split on any noise column the threshold is 0 and every unsplit real feature
-would look like noise, so a best noise share of 0 prunes nothing and the run warns. What the other
-features cannot replace is measured after the search, by drop and refit, and nothing is chosen on
-it ([training](../components/training.md) → Selection, with the measurements, and Drop and
-refit). Every drop is a row of the per-run ledger, never an audit-log entry, since the next run
+list. Pruning asks whether the model still needs a feature once the others are there: in each of
+ten draws five fresh noise columns join the frame and LightGBM's fold models rank every feature's
+out-of-fold contribution share, and a feature that beats the draw's best noise column in fewer
+than seven draws is dropped. The ten draws take the seed out of the verdict; a noise column still
+passes about one time in eighteen (measured in simulation; a single draw: one in six), since the
+draws share the column and the target, and a real feature with an AUC near 0.52 is kept about
+two times in five. More noise columns per draw would keep less noise and fewer weak real
+features; the measured trade-off is in [training](../components/training.md) → Selection, and
+the constants other than the bar stay as built. After the search, the `unused` rule, pruning's
+second half, drops the features the final model never splits on, since they change no score. The AutoML tools prune against noise in place of a univariate
+floor [AG-FS][mljar][probatus]. A `keep` or `training.selection.protect` is what protects a
+feature, also one that works only jointly with another or a flag set on few rows, which the
+measure under-rates. The pruning model has its own size, set by the frame: 4 leaves,
+⌈10 · P / 3⌉ trees for P columns and three columns a tree, so each column is offered to about ten
+trees. A model of the search's start size cannot split every column of a wide frame; a draw with
+no split on any noise column compares nothing, so it counts as a hit for every feature and the
+run warns. The same draws run again with the noise drawn per client, a measurement that decides
+nothing and warns when the final features it would fail hold 5% of the contribution. What the other
+features cannot replace is measured after the search, by drop and refit, per feature and per
+family of associated features, since two features can each look replaceable while their family
+is not; nothing is chosen on it ([training](../components/training.md) → Selection, with the
+measurements, and Drop and refit). Every drop is a row of the per-run ledger, never an audit-log entry, since the next run
 recomputes its own (D-125: the audit log holds what shapes a run's input).
 
 **Why are class weights refused?**

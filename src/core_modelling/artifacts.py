@@ -45,8 +45,11 @@ from core_modelling.sources import feature_source_names, source_name
 # precision (11-16), so a json stored before reruns EDA, then Feature Checks. Training and
 # Evaluation: 2 the audit-fix build's tables and keys (11-23), 3 the warnings as records, the
 # `analysis/` copy's name, Training's `drop_refit` table and Evaluation's permutation and
-# effects columns (11-24), so a run trained before is trained again.
-STAGE_SCHEMA_VERSIONS = {"eda": 5, "feature_checks": 4, "training": 3, "evaluation": 3}
+# effects columns (11-24), so a run trained before is trained again. Training 4: the `selection`
+# table's `hits` and `client_hits` and the rules' new order (12-09). Training 5: `drop_refit`'s
+# `level` and the `unused` rule's rows; Evaluation 4: `level` in `permutation_importance` and
+# the carried `training_drop_refit` (12-10).
+STAGE_SCHEMA_VERSIONS = {"eda": 5, "feature_checks": 4, "training": 5, "evaluation": 4}
 STAMP_KEYS = ("schema_version", "stage", "framework_version", "written_at", "tables")
 HOUSEKEEPING_KEYS = ("entity", "config_hash", "data_definition_hash", "resolved_input_hash",
                      "hash_version", "replayed_to")  # fmt: skip

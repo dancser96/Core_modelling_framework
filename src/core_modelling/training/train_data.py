@@ -4,13 +4,14 @@ families", "Selection").
 `fit_train_encoder` fits the encoder of the feature set in force on the train frame and refuses
 a constraint on an unordered categorical. `encode_and_screen` applies the encoder once, before
 any library sees a value, and runs selection's model-free screen on the encoded frame (the
-cluster rule and the floor): Training calls both before it reserves a run number, so their
+floor and the cluster rule): Training calls both before it reserves a run number, so their
 refusals take none. `finish_selection` prunes what the screen left and returns it as
-`TrainData`, with selection's log entry and warning records. Everything here reads the train split
-only (`CLAUDE.md` §4.4).
+`TrainData`, with selection's log entry and warning records. After the search,
+`drop_unused_features` runs the `unused` rule on the final model and narrows `TrainData` to the
+final list. Everything here reads the train split only (`CLAUDE.md` §4.4).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -18,16 +19,25 @@ import pandas as pd
 from core_modelling.config import UseCaseConfig
 from core_modelling.dataset.folds import fold_columns
 from core_modelling.model.encoder import encode_frame, fit_encoder, select_encoder
-from core_modelling.model.family_inputs import monotone_directions
+from core_modelling.model.family_inputs import check_order, monotone_directions
+from core_modelling.run_artifacts import PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.stage_warnings import build_warning
-from core_modelling.training.selection import prune_features, screen_features, stack_rows
+from core_modelling.training.fold_models import FinalModel, fit_final_model
+from core_modelling.training.search import Search, rebuild_parameters
+from core_modelling.training.selection import (
+    apply_unused_rule,
+    protected_features,
+    prune_features,
+    screen_features,
+    stack_rows,
+)
 
 
 @dataclass
 class Screened:
     """The train frame after the screen, before the run number: the encoded frame of every
     feature in force (the encoder's order), the encoder's shares on it, the train statistics,
-    the cluster rule's and the floor's rows, and the features they left."""
+    the floor's and the cluster rule's rows, and the features they left."""
 
     X: pd.DataFrame
     shares: pd.DataFrame
@@ -38,10 +48,11 @@ class Screened:
 
 @dataclass
 class TrainData:
-    """The train rows after selection: the encoded frame of the final features (the encoder's
-    order), the target, the fold columns, the final features' encoder and constraints. For the
-    per-run ledger: the encoder of every feature that entered selection with its shares on the
-    train frame, the selection table and the train statistics."""
+    """The train rows after selection: the encoded frame of the features selection left (the
+    encoder's order; the final list once `drop_unused_features` ran), the target, the fold
+    columns, those features' encoder and constraints. For the per-run ledger: the encoder of
+    every feature that entered selection with its shares on the train frame, the selection
+    table and the train statistics."""
 
     X: pd.DataFrame
     y: np.ndarray
@@ -100,16 +111,21 @@ def finish_selection(
     """`(the train data after selection, selection's log entry, the warning records)`:
     importance pruning on what the screen left (`prune_features`), then the frame of the final
     features. `train` and `encoder` are the ones `encode_and_screen` received. The warnings name
-    a pruning that compared nothing with noise, and constrained final features with nulls while
-    `catboost` is searched."""
+    pruning draws that compared nothing with noise, and constrained final features with nulls
+    while `catboost` is searched."""
     X = screened.X
-    final, pruned = prune_features(train, X, encoder, screened.features, resolved, threads)
+    final, pruned, empty_draws = prune_features(
+        train, X, encoder, screened.features, resolved, threads
+    )
     selection = stack_rows([table for table in (screened.rows, pruned) if len(table)])
     dropped = selection.loc[selection["outcome"] == "dropped", "rule"].value_counts().to_dict()
     entry = {"step": "selection", "entered": len(X.columns), "final": len(final),
              "dropped": dropped}  # fmt: skip
     print(f"selection: {len(final)} of {len(X.columns)} features left ({dropped or 'no drop'})")
-    notes = [*_pruning_warnings(pruned), *_catboost_warnings(final, screened.shares, resolved)]
+    notes = [
+        *_pruning_warnings(empty_draws, len(pruned)),
+        *_catboost_warnings(final, screened.shares, resolved),
+    ]
     data = TrainData(
         X=X[final],
         y=train["target"].to_numpy(),
@@ -124,19 +140,70 @@ def finish_selection(
     return data, entry, notes
 
 
-def _pruning_warnings(pruned: pd.DataFrame) -> list[dict]:
-    """The pruning's warning from its rows: a best noise share (every row's `threshold`) of 0,
-    when no noise column got a split and no feature was compared with noise."""
-    if not (len(pruned) and (pruned["threshold"] == 0).all()):
+def drop_unused_features(
+    data: TrainData, search: Search, final: FinalModel, resolved: UseCaseConfig, threads: int
+) -> tuple[TrainData, Search, FinalModel, dict]:
+    """`(the train data, the search and the final model on the final list, the rule's log
+    entry)`: the `unused` rule, the second half of importance pruning.
+
+    `final` is fitted on every row of `data` at `search.parameters`. While it leaves features
+    without a split that are not protected (`apply_unused_rule`), they are dropped, the train
+    data narrowed (`narrow_features`), the parameters rebuilt for the narrower frame
+    (`rebuild_parameters`) and the final model fitted again. The rule's rows (a dropped
+    feature's from the fit that dropped it, the others' from the final model) join the
+    selection table in the order the features entered the rule. Prints what it dropped."""
+    entered, protected = list(data.X.columns), protected_features(resolved)
+    rows = [apply_unused_rule(final.description, protected)]
+    while rows[-1]["outcome"].eq("dropped").any():
+        left = rows[-1].loc[rows[-1]["outcome"] != "dropped", "feature"].tolist()
+        data = narrow_features(data, left)
+        parameters = rebuild_parameters(search, data.encoder, data.monotone, resolved, threads)
+        search = replace(search, parameters=parameters)
+        final = fit_final_model(
+            data.X, data.y, search.family, search.parameters, resolved.task, threads
+        )
+        rows.append(apply_unused_rule(final.description, protected))
+    drops = [table.loc[table["outcome"] == "dropped"] for table in rows[:-1]]
+    dropped = [name for table in drops for name in table["feature"]]
+    judged = stack_rows([*drops, rows[-1]]).set_index("feature").loc[entered].reset_index()
+    data = replace(data, selection=stack_rows([t for t in (data.selection, judged) if len(t)]))
+    entry = {"step": "selection_unused", "entered": len(entered), "final": len(data.X.columns),
+             "dropped": dropped, "fits": len(rows)}  # fmt: skip
+    print(
+        f"selection, unused: {len(dropped)} features without a split dropped in {len(rows)} "
+        f"fits of the final model; {len(data.X.columns)} of {len(entered)} left"
+    )
+    return data, search, final, entry
+
+
+def narrow_features(data: TrainData, left: list[str]) -> TrainData:
+    """`data` on the features `left` (in the frame's order): the frame, the encoder and the
+    constraints narrowed, its order checked; the encoder of what entered selection, its shares,
+    the selection table and the train statistics unchanged."""
+    encoder = select_encoder(data.encoder, left)
+    check_order(data.X[left], encoder)
+    monotone = {name: d for name, d in data.monotone.items() if name in left}
+    return replace(data, X=data.X[left], encoder=encoder, monotone=monotone)
+
+
+def _pruning_warnings(empty_draws: dict[str, int], features: int) -> list[dict]:
+    """The pruning's warning when some of its draws were empty (`empty_draws`, per row and per
+    client, `prune_features`'): no noise column got a split there, so the draw compared none of
+    the `features` with noise and counted a hit for each."""
+    row, client = empty_draws["row"], empty_draws["client"]
+    if not (row or client):
         return []
     return [build_warning(
         "pruning_without_yardstick",
-        f"no noise column got a split in the pruning model, so none of the {len(pruned)} "
-        "features was compared with noise and pruning dropped nothing",
-        "features that do no better than noise stay in the search and in the sign-off list",
+        f"in {row} of the {PRUNE_DRAWS} pruning draws with the noise drawn per row, and {client} "
+        f"of the {PRUNE_DRAWS} with the noise drawn per client, no noise column got a split, so "
+        f"those draws compared none of the {features} features with noise and counted a hit for "
+        "each",
+        "a feature that does no better than noise passes pruning more easily, and from "
+        f"{PRUNE_HITS} such draws per row on pruning drops nothing",
         "read the contribution shares in the sign-off table and record an `exclude` in the "
         "audit log for each feature the model does not need",
-        features=len(pruned),
+        empty_draws=empty_draws, draws=PRUNE_DRAWS, features=features,
     )]  # fmt: skip
 
 

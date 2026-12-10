@@ -54,6 +54,16 @@ and kept features in force and warns when fewer are held than Feature Checks' ru
 
 ## The counts table
 
+**What is a cell?**
+A cell is one row of EDA's counts table: one row per feature, period, bin and target bin, holding
+the number of rows and the target sum. A bin is a numeric's quantile bin (`eda.bins`, 100 by
+default; a mass point such as 0 is its own bin), a categorical's level, or null. Spark builds the
+table once over the compared periods, and every window statistic (concordance, lift, stability,
+the shares per period) is a sum over cells, so the window's rows never reach pandas; only the
+snapshot period is collected whole. Later stages reuse the idea: Training keeps the final features'
+cells in a run's `analysis/` folder, and Evaluation's score cells are the same kind of table for
+scores ([glossary](../glossary.md), [eda](../components/eda.md) → The counts table).
+
 **Zero gets its own bin. What does that do to a feature with values on both sides of zero?**
 When 0 occurs, two edges are added (0 and the next float above it), so the quantile bin that held
 0 becomes three: the values below 0, `= 0`, and the values above. The two side bins hold fewer

@@ -71,7 +71,7 @@ with decisions, the appendix); it ends with the `keep` of the three static attri
 so the examples train with them). `04_training` (built in M2.3 step 2, nine steps:
 `run_training` on one config, which returns the views, the tables and `training.json`'s content;
 the feature set in force and the warnings; the search (the table per family, the trials and
-seconds, the configuration kept); selection's three rules (cluster, floor, pruning); the
+seconds, the configuration kept); selection's four rules (floor, cluster, pruning, `unused`); the
 calibration with the out-of-fold numbers and why they are optimistic; the explanation of the
 out-of-fold contributions; the sign-off view, which `05_evaluation` guides; the runs so far with
 `list_runs` and `show_run`; how to iterate through `record_decision`: a `keep` or an `exclude`,
@@ -80,7 +80,8 @@ twelve steps and a closing checklist: pick a run (`RUN = None` is the latest tra
 data definition); `run_evaluation` and where `report.html` is; the report view by view from
 `result.views` with what to look at: the summary, the metrics per period, the curves, capture and
 slices, reliability and the score distribution, the strata; the explanations: importance three
-ways (contribution share, permutation importance, drop and refit) and the contributions row by
+ways (contribution share, permutation importance, drop and refit; per feature and per family)
+and the contributions row by
 row, the effects against EDA, the waterfalls, every effect with partial dependence and ICE, and a
 `shap.Explanation` from the stored contributions for `shap`'s own plots; the rest of the report
 (the search, thresholds, validation on test clients only); the model card; `compare_runs`,

@@ -93,7 +93,11 @@ def compare_runs(
     runs = {role: record["run_id"] for role, record in records.items()}
     folders = {role: models_dir(env, cfg, run) for role, run in runs.items()}
     opened = {role: open_run_folder(folder) for role, folder in folders.items()}
-    trained = {role: _training_config(read) for role, read in opened.items()}
+    # read before any Spark work, so a missing or unreadable config fails first
+    trained = {
+        role: read_resolved_config(local_path(read.folder) / "training" / "resolved_config.yml")
+        for role, read in opened.items()
+    }
     losses = {
         role: scorer_loss(cfg, read.run["training_settings"]["training"]["objective"])
         for role, read in opened.items()
@@ -439,12 +443,6 @@ def _features(folder: str) -> pd.DataFrame:
         raise ValueError(f"{folder}/evaluation holds no features table: rerun Evaluation on it")
     path = local_path(folder) / "evaluation" / "tables" / "features.parquet"
     return pd.read_parquet(path, columns=FEATURE_COLUMNS)
-
-
-def _training_config(read: RunFolder) -> UseCaseConfig:
-    """The config a run was trained with (`training/resolved_config.yml`), read before any Spark
-    work so a missing or unreadable one fails first."""
-    return read_resolved_config(local_path(read.folder) / "training" / "resolved_config.yml")
 
 
 def _budgets(

@@ -9,10 +9,8 @@ from core_modelling.model.calibration import apply_calibration
 from core_modelling.run_artifacts import EXPLANATION_ROWS, sample_contributions
 from core_modelling.statistics.losses import metric_loss
 from core_modelling.training.gate import (
-    check_counts,
-    check_derived_names,
-    check_kinds,
-    check_noise_names,
+    check_panel,
+    check_reserved_names,
     check_target_range,
 )
 from core_modelling.training.selection import NOISE_COLUMNS
@@ -105,7 +103,8 @@ def test_the_out_of_fold_metric_is_taken_without_the_offset() -> None:
 def test_the_gate_refuses_a_panel_that_changed_under_the_data_definition() -> None:
     """Equal counts pass; one more positive row in a window period, a period EDA never saw, a
     window period EDA counted that the panel no longer holds and a feature whose type changed
-    are each refused, naming what differs and the stages to rerun."""
+    are each refused, naming what differs (the first six, the rest counted) and the stages to
+    rerun."""
     population = pd.DataFrame(
         {"period": ["2025-01", "2025-02"], "rows": [120, 130], "eligible_rows": [100, 110],
          "known_target": [100, 108], "positive_rows": [7, 9]}
@@ -114,38 +113,43 @@ def test_the_gate_refuses_a_panel_that_changed_under_the_data_definition() -> No
         {"period": "2025-04", "rows": 90, "eligible_rows": 80, "known_target": None,
          "positive_rows": None}
     ]  # fmt: skip
-    check_counts(population, stored)
+    ledger = pd.DataFrame({"feature": ["age", "segment"], "kind": ["numeric", "categorical"]})
+    kinds = {"age": "numeric", "segment": "categorical"}
+    check_panel(population, stored, ledger, kinds)
     changed = population.assign(positive_rows=[7, 10])
     with pytest.raises(ValueError, match="2025-02 positive_rows: EDA 9, now 10.*rerun eda"):
-        check_counts(changed, stored)
+        check_panel(changed, stored, ledger, kinds)
     with pytest.raises(ValueError, match="2025-02: not among EDA's periods"):
-        check_counts(population, stored[:1])
+        check_panel(population, stored[:1], ledger, kinds)
     with pytest.raises(
         ValueError, match="2025-02: EDA counted it, the panel holds no row of it now"
     ):
-        check_counts(population.iloc[:1], stored)
-    ledger = pd.DataFrame({"feature": ["age", "segment"], "kind": ["numeric", "categorical"]})
-    check_kinds(ledger, {"age": "numeric", "segment": "categorical"})
+        check_panel(population.iloc[:1], stored, ledger, kinds)
     with pytest.raises(ValueError, match="age: numeric in the ledger, categorical now"):
-        check_kinds(ledger, {"age": "categorical"})
+        check_panel(population, stored, ledger, {"age": "categorical"})
+    with pytest.raises(
+        ValueError, match="positive_rows: EDA 9, now 10.*age: numeric in the ledger"
+    ):
+        check_panel(changed, stored, ledger, {"age": "categorical"})
+    names = [f"f{i}" for i in range(8)]
+    many = pd.DataFrame({"feature": names, "kind": "numeric"})
+    with pytest.raises(ValueError, match=r"f5: numeric in the ledger, categorical now; and 2 more"):
+        check_panel(population, stored, many, dict.fromkeys(names, "categorical"))
 
 
-def test_the_gate_refuses_a_feature_named_like_a_noise_column() -> None:
+def test_the_gate_refuses_a_feature_named_like_a_column_training_adds() -> None:
     """A feature in force named like one of pruning's noise columns is refused at the gate,
-    before the run number, when pruning is on; with pruning off the name is harmless."""
+    before the run number, when pruning is on; with pruning off the name is harmless. The
+    explanation sample names a column `base_value` and one `<feature>__contribution` per
+    feature, so a feature carrying either name would collide in the last write of the run: it
+    is refused whatever pruning does, naming each."""
     features = ["age", NOISE_COLUMNS[2]]
     with pytest.raises(ValueError, match=r"\['__noise_2'\] carry the reserved names"):
-        check_noise_names(features, prune=True)
-    check_noise_names(features, prune=False)
-
-
-def test_the_gate_refuses_a_feature_named_like_a_derived_column() -> None:
-    """The explanation sample names a column `base_value` and one `<feature>__contribution`
-    per feature, so a feature carrying either name would collide in the last write of the run:
-    it is refused at the gate, naming each."""
-    check_derived_names(["age", "base", "contribution"])
+        check_reserved_names(features, prune=True)
+    check_reserved_names(features, prune=False)
+    check_reserved_names(["age", "base", "contribution"], prune=True)
     with pytest.raises(ValueError, match=r"\['age__contribution', 'base_value'\] are named like"):
-        check_derived_names(["age", "base_value", "age__contribution"])
+        check_reserved_names(["age", "base_value", "age__contribution"], prune=False)
 
 
 @pytest.mark.parametrize("objective", ["tweedie", "poisson"])

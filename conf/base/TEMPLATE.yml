@@ -264,7 +264,13 @@ training:
     # clients set 1 or null: at 2 a real but weak feature is dropped more often than kept
     # there (the table in training.md); a feature kept by decision is never dropped
     floor_z: 2.0
-    prune: true                          # drop features no more important than noise columns
+    # drop a feature that beats the best of five noise columns in fewer than 7 of 10 draws;
+    # it removes most columns unrelated to the target, not all (training.md, Selection);
+    # then, after the search, the features the final model never splits on are dropped
+    prune: true
+    # features every rule measures and none drops, as a `keep` in the audit log does; an open
+    # flag still holds a named feature out of training until a person keeps or excludes it
+    protect: []
   categoricals:
     min_level_client_count: 50           # a level in fewer distinct train clients joins __other__
     # native: unordered categoricals declared to the library | codes: the same integers passed

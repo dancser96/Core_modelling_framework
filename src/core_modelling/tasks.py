@@ -256,9 +256,9 @@ def _regression_occurrences(source: DataFrame, cfg: UseCaseConfig) -> pd.DataFra
 
 def _check_flag_target(eligible: DataFrame, cfg: UseCaseConfig) -> dict:
     """Both classes present, and the pooled positive rate at or below `data.rate_band.max`;
-    returns the log entry (`check`, `rate`, `max`, `positive_rows`, `known`, `per_period`: the
-    rate per period in rows, as a prevalence, null without a known target; the events are in the
-    target summary, D-082)."""
+    returns the log entry (`check`, `rate`, `rate_band_max`, `positive_rows`, `known`,
+    `per_period`: the rate per period in rows, as a prevalence, null without a known target; the
+    events are in the target summary, D-082)."""
     by_period = (
         eligible.groupBy("period")
         .agg(
@@ -283,8 +283,8 @@ def _check_flag_target(eligible: DataFrame, cfg: UseCaseConfig) -> dict:
             f"{ceiling}: {positives} positive rows in {known} known rows"
         )
     per_period = label_by_period(by_period, "rate", period_spec(cfg))
-    return {"check": "positive_rate", "rate": rate, "max": ceiling, "positive_rows": positives,
-            "known": known, "per_period": per_period}  # fmt: skip
+    return {"check": "positive_rate", "rate": rate, "rate_band_max": ceiling,
+            "positive_rows": positives, "known": known, "per_period": per_period}  # fmt: skip
 
 
 def _check_amount_target(eligible: DataFrame, cfg: UseCaseConfig) -> dict:

@@ -100,7 +100,7 @@ explain, not the report's (D-032).
 - `model_charts.py`: `roc_chart`, `pr_chart`, `capture_chart`, `reliability_chart`,
   `score_distribution`, `metric_lines`, `predicted_vs_observed`, each from a table;
 - `explain_charts.py`: `importance_bar`, `importance_losses`, `beeswarm`, `waterfall`,
-  `dependence`, `effect_chart`, `pdp_ice_chart`, and `group_means` (the mean contribution per group, which Evaluation's
+  `waterfall_width`, `dependence`, `effect_chart`, `pdp_ice_chart`, and `group_means` (the mean contribution per group, which Evaluation's
   effects table also uses);
 - `card.py`: `render_card(card) -> str`, which refuses a card of another version, and the two
   constants it owns, `CARD_SCHEMA_VERSION` and `CARD_SECTIONS`; the card's content is
@@ -230,9 +230,12 @@ the core views, the extended views, then the appendix. Every metric shows test a
 "value (low to high)" with its client-bootstrap interval (`views.py::interval_text`): a value
 the data leave undefined reads `undefined`, and a value whose metric was undefined in at least
 one bootstrap replicate reads "value (no interval)" (D-083: validation is shown everywhere,
-never chosen on). A regression's `deviance` is named by the run's row loss (`meta["row_loss"]`,
-e.g. `tweedie_deviance`) and left out when the run has none (`labelled_metrics`), in views 1, 2
-and 17. A view the task cannot produce reads "Not available: reason." (D-035); the table stores the
+never chosen on). A displayed metric header spells an abbreviation out (`METRIC_NAMES`: `ap` is
+average precision, `roc_auc` area under the ROC curve, `rmse` root mean squared error, `mae` mean
+absolute error, `r2` R squared), and a regression's `deviance` is named by the run's row loss
+(`meta["row_loss"]`, e.g. `tweedie_deviance`) and left out when the run has none, both through
+`labelled_metrics`, in views 1 (the baselines table), 2 and 17. The stored tables keep the keys;
+the strata and reliability views show the raw names. A view the task cannot produce reads "Not available: reason." (D-035); the table stores the
 reason bare and `not_available` adds the prefix and the full stop. The views are in `evaluation/views_summary.py` (1), `evaluation/views.py` (2–7, 12–14,
 17), `evaluation/views_importance.py` (8) and `evaluation/views_explain.py` (9–11, 15, 16).
 
@@ -240,19 +243,19 @@ reason bare and `not_available` adds the prefix and the full stop. The views are
 |---|---|---|---|
 | 1 | `summary` | the run, its model and what it was scored on; the headline (the run, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
 | 2 | `metrics` | `metric_lines` of `decision.metric` per period, then every metric per part and period with its interval: test's periods, the validation period, test pooled, the periods' mean last; a period below `strata.min_events` greyed | the regression metrics |
-| 3 | `curves` | ROC and precision–recall, one line per part, on all of the part's rows | not available: no classes |
-| 4 | `capture` | the capture curve per part; the slice table: the declared slices, then the depths 1, 2, 5, 10, 20, 30 and 50%, each cut inside each period and added up over the part's periods, with capture, rate and lift each with its interval; an unavailable slice leaves them empty beside its reason | the capture of the amount, the mean for the rate |
+| 3 | `curves` | a paragraph on how the ROC differs from the capture curve (view 4): the same height, the share of positives found; the ROC's x axis is the share of negatives passed, the capture curve's the share of all rows, the list size; at a low base rate the two nearly coincide; then ROC and precision–recall, one line per part, on all of the part's rows | not available: no classes |
+| 4 | `capture` | the capture curve per part; then two tables under their own headings, "Declared slices" (the config's slices) and "Other depths" (the depths 1, 2, 5, 10, 20, 30 and 50% not declared; a kind with no row gets no table), each cut inside each period and added up over the part's periods, with capture, rate and lift each with its interval; an unavailable slice leaves them empty beside its reason | the capture of the amount, the mean for the rate |
 | 5 | `reliability` | `score` against the observed rate in 10 quantile groups of the score (T16); observed to expected, the calibration slope and intercept pooled per part beside it; a note on a part under 200 events | predicted against observed in 20 groups of the prediction (`predicted_vs_observed`), predicted to observed beside it |
 | 6 | `score_distribution` | per class, its share in a score bin over the bin's share of all rows (1 is chance) against the score's percentile, one panel per part | not available: no classes |
-| 7 | `strata` | per stratum variable, part and level: support, AUC and observed to expected, then at `decision_slice`'s list (named by `slice_wording`: the decision's top N for a `top_n` decision, else the first configured slice; [evaluation](evaluation.md#slices)) the level's share of the population, its share of the list and the capture inside it; greyed below `strata.min_events` positive rows (`TASK_SPECS[task]["events_noun"]`); a note that no test runs across levels and that a level's metrics use coarser score bins than the pooled ones (binary: every fourth edge, `STRATA_STEP`), so its ordering metrics read slightly lower | RMSE, MAE and predicted to observed per level, greyed below `strata.min_events` rows with a non-zero target; the levels keep the full score grid |
-| 8 | `importance` | "Importance, three ways": first `importance_bar`, the contribution shares, test beside train out of fold; then `importance_losses`, two markers per redundancy cluster for the 20 largest by test contribution share (`IMPORTANCE_TOP`), each ± one standard deviation and a percentage of the model's own loss: **shuffled** (permutation importance: the loss rise on the permutation sample, up to 50,000 seeded test rows, when the cluster's members are permuted together, the mean of five permutations) and **dropped and refitted** (Training's drop and refit: the rise of the out-of-fold loss when the fold models are refitted without the cluster, over the K folds; "not refitted" for a cluster Training did not refit); then a table: the feature or cluster (named by its largest member, `income + 2`), contribution share, shuffled, dropped and refitted, and a members column only when a cluster has several. A paragraph of three sentences at most gives this run's rows and folds, the clusters the others cannot replace (a measurable rise when dropped and refitted) and, of the rest, those without a measurable loss when shuffled, five names at most and "and N more"; measurable is mean − 2 · sd > 0 (`MEASURABLE_SDS`). No cluster is called replaceable: the refit shows only large rises. What each kind means is in the appendix's how to read. Not available, decided up front (D-035) and shown with its reason: shuffled when `meta["unavailable"]` names permutation importance (fewer than `strata.min_events` events in the sample, the count shown; a target of one value; a deviance metric under an objective without a log link: [evaluation](evaluation.md#the-explanation-tables)); dropped and refitted for a model of one cluster; either when its base loss is zero | the same |
+| 7 | `strata` | per stratum variable, part and level: support, AUC and observed to expected, then at `decision_slice`'s list (named by `slice_wording`: the decision's top N for a `top_n` decision, else the first configured slice; [evaluation](evaluation.md#slices)) the level's share of the population, its share of the list and the capture inside it; greyed below `strata.min_events` positive rows (`TASK_SPECS[task]["events_noun"]`); a note that no test runs across levels and that a level's metrics use coarser score bins than the pooled ones (binary: every fourth edge, `STRATA_STEP`), so its ordering metrics read slightly lower; a second note on two columns: `observed_to_expected` (the level's positives over the sum of its scores: 1 when the model is calibrated on that level, above 1 when it predicts too few; shown only where the task's strata metrics have it) and `list_share` (the level's share of the list at the decision's slice, to read beside `population_share`) | RMSE, MAE and predicted to observed per level, greyed below `strata.min_events` rows with a non-zero target; the levels keep the full score grid |
+| 8 | `importance` | "Importance, three ways": first `importance_bar`, the contribution shares, test beside train out of fold; then two loss charts (`importance_losses`), one per level of the loss tables ([training](training.md#drop-and-refit)), each with two markers per unit for the 20 largest by test contribution share (`IMPORTANCE_TOP`), each ± one standard deviation and a percentage of the model's own loss: **shuffled** (permutation importance: the loss rise on the permutation sample, up to 50,000 seeded test rows, when the unit's members are permuted together, the mean of five permutations) and **dropped and refitted** (Training's drop and refit: the rise of the out-of-fold loss when the fold models are refitted without the unit, over the K folds; "not refitted" for a unit Training did not refit). **"Loss when a feature is shuffled or dropped"**: per redundancy cluster, after a paragraph of three sentences at most with this run's rows and folds, the units the others cannot replace (a measurable rise when dropped and refitted) and, of the rest, those without a measurable loss when shuffled, five names at most and "and N more"; measurable is mean − 2 · sd > 0 (`MEASURABLE_SDS`); then a table: the feature (a cluster named by its largest member, `income + 2`), contribution share, shuffled, dropped and refitted, and a members column only when a cluster has several. **"Loss when a family of features is shuffled or dropped"**: per family of associated final features, after a paragraph saying what a family is and how many of two or more Training refitted, with the same verdicts; its table always lists each family's members. One line replaces the family chart when none of the families Training refitted holds two features, or when one family holds every feature. No unit is called replaceable: the refit shows only large rises. What each kind means is in the appendix's how to read. Not available, decided up front (D-035) and shown with its reason: shuffled when `meta["unavailable"]` names permutation importance (fewer than `strata.min_events` events in the sample, the count shown; a target of one value; a deviance metric under an objective without a log link: [evaluation](evaluation.md#the-explanation-tables)); dropped and refitted for a model of one cluster; either when its base loss is zero | the same |
 | 9 | `beeswarm` | the top 15 features, at most 1,500 seeded test rows, the same for every feature | the same |
-| 10 | `effects` | "Effects against EDA": the effect features (the model's ten largest by Training's out-of-fold contribution share plus EDA's key features it uses, twenty at most) that run against EDA's lift (`against_eda`: more of the sample's rows in groups that oppose EDA than in groups that agree; the rule: [evaluation](evaluation.md#the-explanation-tables)), or one line saying none of the compared features is, and how many could not be compared; per feature, headed by its two shares ("agrees with EDA on X% of the sample's rows, opposes on Y%"): `effect_chart` from the effects table, the mean contribution per EDA group beside EDA's lift, a count of the sample rows no group covers, and a level table for a categorical | the same |
-| 11 | `waterfalls` | three rows: the highest score of test, the row at the cut (`decision_slice`'s list, or the fallback slice with why), a typical row (the sample's median score); labels read `feature = value` | the same |
+| 10 | `effects` | "Effects against EDA": the effect features (the model's ten largest by Training's out-of-fold contribution share plus EDA's key features it uses, twenty at most) that run against EDA's lift (`against_eda`: more of the sample's rows in groups that oppose EDA than in groups that agree; the rule: [evaluation](evaluation.md#the-explanation-tables)), or one line saying none of the compared features is, and how many could not be compared; per feature, headed by its two shares ("agrees with EDA on X% of the sample's rows, opposes on Y%"): `effect_chart` from the effects table, the mean contribution per EDA group beside EDA's lift, a count of the sample rows no group covers, and a level table for a categorical. The intro has one line on the numbers on the bars: left, the group's rows in the explanation sample; right, EDA's events in the group on its snapshot period (the task's `events_noun`) | the same |
+| 11 | `waterfalls` | three rows: the highest score of test, the row at the cut (`decision_slice`'s list, or the fallback slice with why), a typical row (the sample's median score); labels read `feature = value`. The three plots share one x scale: each plot's range is as long as the longest of the three needs (`waterfall_width`). The view opens with a line on how to read a bar: bars are on the model's margin, before calibration, and add up from the base value to the row's margin; under a logit link a bar of +0.69 doubles the odds wherever it stands and bars do not compare in probability points; under a log link it doubles the prediction; under an identity link each bar adds its size to the prediction. The wording follows the link of the run's own objective (`BAR_READINGS` by `LINK_BY_OBJECTIVE`) | the same |
 | 12 | `sign_off` | Training's sign-off view, train-only: the final list by out-of-fold contribution, the held and the excluded features with their reasons, the wrong-sign warnings | the same |
 | 13 | `search` | the best fold metric so far against cumulative seconds, one line per family, then `search_table` per family ([training](training.md)); Training's seconds per step | the same |
 | 14 | `thresholds` | per part, at the score threshold where the list first reaches each capture depth: the threshold, depth, rows, target captured, capture, rate, lift and false positive rate | not available: no classes |
-| 15 | `effects_all` | every effect feature, each headed by its two shares ("not compared" without them) and drawn as in view 10; a feature without EDA's lift as the `dependence` scatter with the reason from its `unavailable` cell in the effects table (not one of EDA's key features, or EDA's base is not positive) | the same |
+| 15 | `effects_all` | every effect feature, each headed by its two shares ("not compared" without them) and drawn as in view 10, with the same line on the numbers on the bars; a feature without EDA's lift as the `dependence` scatter with the reason from its `unavailable` cell in the effects table (not one of EDA's key features, or EDA's base is not positive) | the same |
 | 16 | `pdp_ice` | `pdp_ice_chart` for every effect feature | the same |
 | 17 | `validation_test_clients` | the validation period's metrics on all of its clients beside its test-split clients only: unseen clients and an unseen period | the same |
 
@@ -450,12 +453,13 @@ Every primitive takes `title`, `x_title` and `y_title` (rule 10), places bar tex
 (`textposition="auto"`, inside at the base when it fits) and records `layout.meta` (`reference`,
 `insufficient`), since shapes and annotations do not move into a subplot.
 - `bar_with_intervals(df, x, estimate, low, high, support, insufficient, title, x_title, y_title,
-  by_level, y_format=None)`; `y_format` (a d3 format, the task's `axis_format`) formats the y
+  by_level, y_format=None, text_size=None)`; `y_format` (a d3 format, the task's `axis_format`) formats the y
   axis and the hover; `by_level` colours bars by position, which suffices while each stratum variable has
-  one chart.
-- `lift_chart(df, x, lift, low, high, support, insufficient, title, x_title, y_title)`: `low` and
-  `high` are in lift units (the caller divides the estimate's interval by the base); reference
-  line at 1.
+  one chart; `text_size` fixes the bar text's size, and `None` lets plotly scale it per bar (EDA's
+  charts keep that).
+- `lift_chart(df, x, lift, low, high, support, insufficient, title, x_title, y_title,
+  text_size=None)`: `low` and `high` are in lift units (the caller divides the estimate's
+  interval by the base); reference line at 1; `text_size` as in `bar_with_intervals`.
 - `box_from_quartiles(df, group, q1, median, q3, lower, upper, title, x_title, y_title, log,
   by_target_class=False)`: a category x axis in the table's order, `null` last in the null
   colour; target-class colours only with `by_target_class` (boxes by target class), else
@@ -517,23 +521,32 @@ trailing zeros; 123,456 reads 123,500 there), and a waterfall step keeps its siz
   part colours of the model charts (`part_colour`: test the first sequence colour, validation's place
   kept, train out of fold the third), so no bar takes the red that means "raises the score". A
   frame of only zero contributions fails loud.
-- `importance_losses(table)`: per redundancy cluster, in the table's order from the top, the
-  loss rise when shuffled (on test) and when dropped and refitted (train, out of fold), each a
-  share of its own base loss with ± one standard deviation, around a zero line, in
+- `importance_losses(table, title, unit)`: per unit (a feature or a family of features, `unit`
+  naming the y axis), in the table's order from the top, the loss rise when shuffled (on test)
+  and when dropped and refitted (train, out of fold), each a share of its own base loss with ±
+  one standard deviation, around a zero line, in
   `importance_bar`'s part colours (test, train out of fold); a kind with no value is not drawn, and a table with none fails loud.
 - `beeswarm`: one point per sampled row and feature, coloured by the feature's value; at most
   1,500 seeded rows (`ROW_CAP`), the same rows for every feature; the y axis is titled
   "Feature". A `clients` outside 1…1,500 is refused.
-- `waterfall`: one row from the base value to its margin, on the margin's scale for both tasks:
-  the `shown` (9) largest contributions and the rest as one bar, labelled `feature = value`; the
-  y axis is titled "Feature = value".
+- `waterfall(contributions, base, values, shown=9, width=None)`: one row from the base value to
+  its margin, on the margin's scale for both tasks: the `shown` (9) largest contributions and the
+  rest as one bar, labelled `feature = value`; the y axis is titled "Feature = value". The x
+  range is the one the bars need; with `width` that length is placed around the bars, so several
+  waterfalls share one scale, and a `width` below what the bars need is refused.
+- `waterfall_width(contributions, base, values, shown=9)`: the x range's length one row needs;
+  the largest over several rows is their common `width`.
 - `dependence`: a scatter of the contribution against the raw value for at most 1,500 seeded
   rows, coloured by a second feature when `colour` is given; a missing value sits in its own
   `null` strip, drawn only when a sampled value is missing. There is no background histogram and
   no lift mode: a feature with EDA groups is `effect_chart`'s.
-- `effect_chart(table)`: one feature's mean contribution per group with its 95% interval (a
-  group under 20 sample rows greyed) beside EDA's lift by the same groups, two panels
-  (`side_by_side`). It takes one feature's rows of Evaluation's effects table
+- `effect_chart(table, events_noun)`: one feature's mean contribution per group with its 95%
+  interval (a group under 20 sample rows greyed) beside EDA's lift by the same groups, two
+  panels (`side_by_side`). The numbers on the bars are one small size (`BAR_TEXT_SIZE`, 9),
+  never scaled per bar, and each x-axis title (the feature's name, the note on a second line,
+  10 points: `EFFECT_AXIS_TITLE_SIZE`, below the panel titles' 14) says what its number is: left, the group's rows
+  in the explanation sample; right, EDA's events in the group on its snapshot period, worded by
+  `events_noun` (the task's). It takes one feature's rows of Evaluation's effects table
   (`evaluation/effects.py`), which assigns each sample row its EDA group
   (`statistics/distributions.py::bin_orders`, the counts table's bucket) and computes the means
   with `group_means`, the function `dependence` uses too.
@@ -632,14 +645,16 @@ def metric_lines(metrics: pd.DataFrame, from_zero: bool = False, y_format: str |
                  reference: float | None = None) -> go.Figure: ...
 def importance_bar(contributions: pd.DataFrame, compare: pd.DataFrame | None = None,
                    top: int = 15) -> go.Figure: ...
-def importance_losses(table: pd.DataFrame) -> go.Figure: ...
+def importance_losses(table: pd.DataFrame, title: str, unit: str) -> go.Figure: ...
 def beeswarm(contributions: pd.DataFrame, values: pd.DataFrame, top: int = 15,
              clients: int = 1500, seed: int = 0) -> go.Figure: ...
-def waterfall(contributions: pd.Series, base: float, values: pd.Series,
-              shown: int = 9) -> go.Figure: ...
+def waterfall(contributions: pd.Series, base: float, values: pd.Series, shown: int = 9,
+              width: float | None = None) -> go.Figure: ...
+def waterfall_width(contributions: pd.Series, base: float, values: pd.Series,
+                    shown: int = 9) -> float: ...
 def dependence(contributions: pd.Series, values: pd.Series,
                colour: pd.Series | None = None) -> go.Figure: ...
-def effect_chart(table: pd.DataFrame) -> go.Figure: ...
+def effect_chart(table: pd.DataFrame, events_noun: str) -> go.Figure: ...
 def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -> pd.DataFrame: ...
 def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure: ...
 def render_card(card: dict) -> str: ...                            # reporting/card.py

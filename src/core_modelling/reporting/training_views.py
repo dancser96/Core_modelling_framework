@@ -29,6 +29,8 @@ from core_modelling.run_artifacts import (
     LIST_COLUMNS,
     OPPOSITE,
     OUTCOMES,
+    PRUNE_DRAWS,
+    PRUNE_HITS,
     RULES,
     SECTIONS,
     sample_contributions,
@@ -43,10 +45,13 @@ SEARCH_FORMATS = {"trials": COUNT, "seconds": "{:.1f}", "seconds_per_trial": "{:
                   "seconds_longest": "{:.1f}", "best_fold_metric": plain_number,
                   "share_seconds": SHARE}  # fmt: skip
 RULE_VALUES = (
-    "value and threshold per rule: cluster, the train concordance against the representative's; "
-    "floor, the train concordance (best order when the train split marks the feature "
-    "non_monotone) against 0.5 + z · SE; "
-    "prune, the out-of-fold contribution share against the best noise column's"
+    "value and threshold per rule: floor, the train concordance (best order when the train "
+    "split marks the feature non_monotone) against 0.5 + z · SE; "
+    "cluster, the train concordance against the representative's; "
+    "prune, the mean out-of-fold contribution share over the draws against the mean best noise "
+    "column's, with the draws the feature beat it in (hits; client_hits with the noise drawn per "
+    "client); unused, the gain share in the final model (for a dropped feature, the fit that "
+    "dropped it) against 0: no split"
 )
 # The sign-off columns each section shows (the table holds them all, null where they do not apply).
 SECTION_VIEW = {
@@ -135,29 +140,38 @@ def _rule_counts(selection: pd.DataFrame) -> Styler | str:
     counts = counts.reindex(index=ran, columns=list(OUTCOMES), fill_value=0)
     table = counts.rename_axis(index="rule", columns=None).reset_index()
     caption = (
-        "Features per rule and outcome; protected: the rule would drop it, a person's keep holds "
-        "it; a rule after the one that dropped a feature does not measure it"
+        "Features per rule and outcome; protected: the rule would drop it, a person's keep or "
+        "training.selection.protect holds it; a rule after the one that dropped a feature does "
+        "not measure it"
     )
     return style_table(table, dict.fromkeys(OUTCOMES, COUNT), caption=caption)
 
 
-# Under the dropped features when pruning dropped one: its yardstick is not re-checked
-PRUNING_CAVEAT = (
-    "A pruning drop rests on one seeded noise draw and is not checked afterwards: a rare flag, a "
-    "feature near the threshold or one that works only together with another can be real. A "
-    "keep holds it."
+# Under the dropped features when pruning ran: its rule, and what the per-client hits are
+PRUNING_RULE = (
+    f"Pruning keeps a feature that beats the best noise column in at least {PRUNE_HITS} of "
+    f"{PRUNE_DRAWS} draws (hits). The draws take the seed out of the verdict; they do not make a "
+    "kept noise column rarer. Measured on simulated panels: about one in eighteen columns "
+    "unrelated to the target passes (one in five of those constant per client, and most of "
+    "those that passed the floor by chance); every real feature with an AUC from 0.57 is kept, "
+    "and four in ten of those near 0.52. client_hits counts the same draws with the noise drawn "
+    "once per client: a measurement that decides nothing."
 )
+# A feature pruning passed with fewer hits than this is shown as kept on the margin
+MARGIN_HITS = 9
 
 
 def selection_view(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> dict:
     """The selection blocks: `summary` (a line: how many features entered and how many are in
     the final list, and when the floor ran, how many passed it on their nulls), `counts` (per
-    rule and outcome) and `dropped` (the dropped features with their value and threshold, and
-    `PRUNING_CAVEAT` under them when pruning dropped one)."""
+    rule and outcome) and `dropped` (the dropped features with their value and threshold, and on
+    a prune row its hits; then the features pruning passed on the margin, `_margin_block`, when
+    there are any; and `PRUNING_RULE` last when pruning ran)."""
     selected, protected = int(run_ledger["selected"].sum()), int(run_ledger["protected"].sum())
     text = (
         f"{selected} of the {len(run_ledger)} features that entered selection are in the final "
-        f"list; {protected} with a person's keep were measured by every rule and dropped by none."
+        f"list; {protected} protected (a person's keep or training.selection.protect) were "
+        "measured by every rule and dropped by none."
     )
     floor = selection.loc[selection["rule"] == "floor"]
     if not floor.empty:
@@ -171,13 +185,32 @@ def selection_view(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> dict:
     if dropped.empty:
         dropped_blocks: list = [paragraph("No feature was dropped by a selection rule.")]
     else:
-        table = dropped[["feature", "rule", "value", "threshold", "represented_by"]]
+        columns = ["feature", "rule", "value", "threshold", "hits", "client_hits", "represented_by"]
+        table = dropped[columns]
         formats = {"value": finding_number, "threshold": finding_number}
         caption = f"The features dropped, one row each; {RULE_VALUES}"
         dropped_blocks = [style_table(table.reset_index(drop=True), formats, caption=caption)]
-    if (dropped["rule"] == "prune").any():
-        dropped_blocks.append(paragraph(PRUNING_CAVEAT))
+    if (selection["rule"] == "prune").any():
+        dropped_blocks += [*_margin_block(selection), paragraph(PRUNING_RULE)]
     return {"summary": summary, "counts": _rule_counts(selection), "dropped": dropped_blocks}
+
+
+def _margin_block(selection: pd.DataFrame) -> list[Styler]:
+    """The final features pruning passed with `hits` below `MARGIN_HITS` or `client_hits` below
+    `PRUNE_HITS`, as one table; none when there is no such feature."""
+    passed = selection.loc[(selection["rule"] == "prune") & (selection["outcome"] == "passed")]
+    dropped = selection.loc[selection["outcome"] == "dropped", "feature"]  # by the `unused` rule
+    passed = passed.loc[~passed["feature"].isin(dropped)]
+    margin = passed.loc[(passed["hits"] < MARGIN_HITS) | (passed["client_hits"] < PRUNE_HITS)]
+    if margin.empty:
+        return []
+    table = margin[["feature", "value", "threshold", "hits", "client_hits"]].reset_index(drop=True)
+    caption = (
+        f"Kept by pruning on the margin: hits below {MARGIN_HITS} of {PRUNE_DRAWS}, or "
+        f"client_hits below {PRUNE_HITS}"
+    )
+    formats = {"value": finding_number, "threshold": finding_number}
+    return [style_table(table, formats, caption=caption)]
 
 
 def _number(value: object, number_format: str) -> str:

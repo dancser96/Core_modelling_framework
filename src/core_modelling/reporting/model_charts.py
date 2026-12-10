@@ -3,10 +3,10 @@ score distribution, a metric by period and predicted against observed.
 
 Each function takes one of Evaluation's tables (`pd.DataFrame`, columns in docs/components/
 evaluation.md) and returns a plotly figure with the chart rules applied
-(docs/components/reporting.md). None reads rows: the curve tables hold one row per score bin (up
-to 200) and a `part` column, so the functions assume neither a number of rows nor that both parts
-are present. A part keeps its colour across every chart (chart rule 6), present or not. The line
-charts reuse `charts.grouped_lines`; the rest use `charts.apply_theme`.
+(docs/components/reporting.md). None reads rows: the curve tables hold one row per score bin
+(hundreds in a real run) and a `part` column, so the functions assume neither a number of rows
+nor that both parts are present. A part keeps its colour across every chart (chart rule 6),
+present or not. The line charts reuse `charts.grouped_lines`; the rest use `charts.apply_theme`.
 """
 
 from collections.abc import Sequence

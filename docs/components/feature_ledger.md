@@ -98,7 +98,8 @@ tests ([config](config.md)). `resolve_features` is tested against hand-built res
 a stage's rerun leaves none of its earlier columns; `save_ledger` refuses a derived column and an
 incomplete meta, and a failed save keeps the previous ledger; another `ledger_schema_version`,
 data definition or stage run token is refused; the list, nullable-int and bool columns survive
-the parquet round trip unchanged. The per-run part: its columns and sidecar; a final feature
+the parquet round trip unchanged. The per-run part: its columns and sidecar; a drop by the
+`unused` rule is recorded in its columns; a final feature
 the final model never split on raises its warning, and a declared constraint against EDA's
 direction marks the row, and the sign-off table gives the wrong-sign warning for it.
 
@@ -265,7 +266,8 @@ bundle](model_bundle.md#the-run-folder)).
 4. **Evaluation never rewrites it.** Its per-feature numbers (the test contribution shares, the
    unseen and null shares on test and validation) are a table of its own under `evaluation/`,
    joined when the report is drawn ([evaluation](evaluation.md)).
-5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (3),
+5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (5: the `unused`
+   rule's columns),
    `framework_version`, `written_at`, `run_id`, `data_definition_hash` and `analysis` (the run
    tokens of the EDA and Feature Checks runs the run paired with); `read_run_ledger` refuses
    another version, as for the ledger file.
@@ -274,13 +276,14 @@ bundle](model_bundle.md#the-run-folder)).
 |---|---|---|---|
 | Identity | `feature` | str | the key |
 | Selection | `selected` | bool | in the final list: no rule dropped it |
-| Selection | `dropped_by` | str | `cluster`, `floor` or `prune`; null when selected |
+| Selection | `dropped_by` | str | `floor`, `cluster`, `prune` or `unused` (the order the rules run in); null when selected |
 | Selection | `cluster_value`, `cluster_threshold`, `cluster_outcome` | float, float, str | the cluster rule: the train concordance it ranked on, the representative's, the outcome |
 | Selection | `floor_value`, `floor_threshold`, `floor_outcome` | float, float, str | the floor: the train concordance (best order for a numeric the train split shows as non-monotone, by EDA's rule), 0.5 + z · SE, the outcome; a feature that passed on its null indicator's concordance shows that one and its own 0.5 + z · SE |
 | Selection | `floor_cleared_by` | str | the statistic that cleared the floor: `concordance`, `concordance_best_order` or `null_concordance` (the null indicator's); null when the floor dropped the feature or did not run |
-| Selection | `prune_value`, `prune_threshold`, `prune_outcome` | float, float, str | pruning: the out-of-fold contribution share, the best noise column's, the outcome |
+| Selection | `prune_value`, `prune_threshold`, `prune_outcome` | float, float, str | pruning: the mean out-of-fold contribution share over the ten draws, the mean best noise column's, the outcome; the hits that decided are in Training's `selection` table |
+| Selection | `unused_value`, `unused_threshold`, `unused_outcome` | float, float, str | the `unused` rule: the gain share in the final-model fit that decided the feature, 0, the outcome (`dropped` for a feature without a split, `protected` for a protected one); null where the rule did not run on the feature ([training](training.md#selection)) |
 | Selection | `represents` | list[str] | the cluster members dropped in its favour; clusters only, never a floor drop |
-| Selection | `protected` | bool | a person's `keep` in force: measured by every rule, dropped by none |
+| Selection | `protected` | bool | a person's `keep` in force or a name in `training.selection.protect`: measured by every rule, dropped by none |
 | Model | `in_model` | bool | used by the final model: at least one split, or gain above zero when `splits` is null; a final feature with false stays in the bundle's list and changes no score, and Training warns |
 | Model | `splits`, `gain_share` | int, float | the split count and the share of the gain, from the family's `describe`; `splits` is null for CatBoost, whose `describe` gives no split counts |
 | Model | `contribution_share`, `contribution_rank` | float, int | the share of the mean absolute out-of-fold contribution on train clients, and its rank |
@@ -371,27 +374,29 @@ def build_run_ledger(
     encoder_shares: pd.DataFrame,
     monotone: dict[str, str],
     analysis: pd.DataFrame,
-    kept: list[str],
+    protected: list[str],
 ) -> pd.DataFrame: ...
 def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]: ...
 def save_run_ledger(ledger: pd.DataFrame, run_folder: str, meta: dict) -> None: ...
 
 # run_artifacts.py, shared with every reader of a run (private)
-LEDGER_RUN_SCHEMA_VERSION = 3
+LEDGER_RUN_SCHEMA_VERSION = 5
 def read_run_ledger(run_folder: str) -> pd.DataFrame: ...
 ```
 
 - `build_run_ledger` gives one row per feature of `encoder_shares` (the features that entered
   selection), in its order, with `LEDGER_RUN_COLUMNS`. `statistics` are the train-split
   statistics, `description` the final model's `describe`, `contributions` and `values` the
-  out-of-fold contributions and encoded values of the final features on the train rows, `kept`
-  the features with a `keep` in force. It refuses a selection table that does not fit the
+  out-of-fold contributions and encoded values of the final features on the train rows,
+  `protected` the protected features (a `keep` in force or a name in
+  `training.selection.protect`). It refuses a selection table that does not fit the
   features (an unknown feature, rule, outcome or representative, a repeated feature and rule, two
   drops), model inputs that are not exactly the final list, and a feature the encoder or the
   train statistics lack.
 - `ledger_warnings` gives the warning the ledger shows, as a record (`feature_without_split`):
   a final feature the final model never split on stays in the bundle's feature list and changes
-  no score. The wrong-sign warning is built from the sign-off table, which applies the same rule
+  no score. The `unused` rule leaves such a feature only when it is protected or importance
+  pruning is off. The wrong-sign warning is built from the sign-off table, which applies the same rule
   (`monotone_agrees`), by `wrong_sign_warnings` ([training](training.md#trainings-warnings)).
 - `save_run_ledger` refuses columns other than `LEDGER_RUN_COLUMNS` in order, and a `meta` other
   than `run_id`, `data_definition_hash` and `analysis`. `read_run_ledger` refuses a missing sidecar

@@ -55,7 +55,7 @@ def test_binary_window_passes_with_both_classes_under_the_band(
     assert log[0]["min_rows"] == 1  # the thinnest period, here the validation period
     rate = log[2]
     assert rate["positive_rows"] == 1 and rate["known"] == 4 and rate["rate"] == 0.25
-    assert rate["per_period"] == {"2025-03": 0.5, "2025-04": 0.0} and rate["max"] == 0.5
+    assert rate["per_period"] == {"2025-03": 0.5, "2025-04": 0.0} and rate["rate_band_max"] == 0.5
     assert log[3] == {"step": "contract", "check": "null_in_window", "share": 0.0,
                       "callout": None, "population": NULL_POPULATION}  # fmt: skip
 

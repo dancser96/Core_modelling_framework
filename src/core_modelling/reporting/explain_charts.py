@@ -35,6 +35,8 @@ MARKER_SIZE = 5
 # thousands separators and no trailing zeros: `plain_number`'s digits up to 9,999, where it keeps
 # every integer digit and this rounds (123,456 reads 123,500). Per-point text would grow the page.
 HOVER_FORMAT = ",.4~r"
+BAR_TEXT_SIZE = 9  # the numbers on the effect charts' bars: one size, never scaled per bar
+EFFECT_AXIS_TITLE_SIZE = 10  # the effect charts' x titles: below the panel titles' size (14)
 MIN_GROUP_ROWS = 20  # sample rows below which a group's mean contribution is greyed
 # The importance bars' parts when `compare` is given, coloured as the model charts colour theirs
 PART_NAMES = (PARTS[0], "train, out of fold")
@@ -210,12 +212,13 @@ def importance_bar(
     return fig
 
 
-def importance_losses(table: pd.DataFrame) -> go.Figure:
-    """Per redundancy cluster, the rise of the loss when it is shuffled (on test) and when it is
-    dropped and the model refitted (train, out of fold), each a share of its own base loss with
-    ± one standard deviation, around a zero line. Receives one row per cluster in the order
-    drawn from the top: `name` and `LOSS_KINDS`' columns with their `_sd`, NaN where a cluster
-    has no such number; a kind with none is not drawn."""
+def importance_losses(table: pd.DataFrame, title: str, unit: str) -> go.Figure:
+    """Per unit (a feature or a family of features, named `unit` on the y axis), the rise of
+    the loss when it is shuffled (on test) and when it is dropped and the model refitted
+    (train, out of fold), each a share of its own base loss with ± one standard deviation,
+    around a zero line. Receives one row per unit in the order drawn from the top: `name` and
+    `LOSS_KINDS`' columns with their `_sd`, NaN where a unit has no such number; a kind with
+    none is not drawn."""
     lacking = [c for c in ["name", *LOSS_KINDS, *(f"{k}_sd" for k in LOSS_KINDS)]
                if c not in table.columns]  # fmt: skip
     if lacking:
@@ -234,11 +237,11 @@ def importance_losses(table: pd.DataFrame) -> go.Figure:
             hovertemplate=f"%{{y}}, {label}: %{{x:.1%}} ± %{{customdata[0]:.1%}}<extra></extra>",
         ))  # fmt: skip
     if not fig.data:
-        raise ValueError("importance_losses: no cluster has a loss rise to draw")
+        raise ValueError("importance_losses: no row has a loss rise to draw")
     fig.add_vline(x=0, line_color=THEME["muted"], line_width=1)
     height = 30 * len(table) + 160
     x_title = "Loss rise, % of the model's own loss under each (± one standard deviation)"
-    apply_theme(fig, "Loss when a cluster is shuffled or dropped", x_title, "Cluster", height)
+    apply_theme(fig, title, x_title, unit, height)
     fig.update_xaxes(showgrid=False, ticks="outside", tickformat=".1%")
     fig.update_yaxes(autorange="reversed", showgrid=False, type="category")
     return fig
@@ -315,16 +318,49 @@ def _signed(step: float) -> str:
     return f"+{plain_number(step)}" if step > 0 else plain_number(step)
 
 
-def waterfall(
+def _waterfall_extent(
+    steps: np.ndarray, base: float
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """A waterfall's bar starts and ends, and the x range that holds them and the base value with
+    a 12% pad each side."""
+    start = base + np.r_[0.0, np.cumsum(steps)[:-1]]
+    end = start + steps
+    low, high = min(start.min(), end.min(), base), max(start.max(), end.max(), base)
+    pad = 0.12 * (high - low) or 0.1
+    return start, end, low - pad, high + pad
+
+
+def waterfall_width(
     contributions: pd.Series, base: float, values: pd.Series, shown: int = 9
+) -> float:
+    """The length of the x range `waterfall` needs for one row; the largest of several rows is
+    the `width` that gives them one scale."""
+    steps, _ = _waterfall_steps(contributions, values, shown)
+    _, _, low, high = _waterfall_extent(steps, base)
+    return float(high - low)
+
+
+def waterfall(
+    contributions: pd.Series,
+    base: float,
+    values: pd.Series,
+    shown: int = 9,
+    width: float | None = None,
 ) -> go.Figure:
     """One row's walk from the base value to its margin: the `shown` largest contributions and
     the rest as one bar, each starting where the one below ends. Receives one row: a
-    contribution and a raw value per feature, both indexed by feature."""
+    contribution and a raw value per feature, both indexed by feature. The x range is the one
+    the bars need, or, with `width` (at least `waterfall_width`), that length placed around
+    them, so several waterfalls share one scale."""
     _check_contributions(contributions, values)
     steps, labels = _waterfall_steps(contributions, values, shown)
-    start = base + np.r_[0.0, np.cumsum(steps)[:-1]]
-    end, y = start + steps, np.arange(len(steps))
+    start, end, low, high = _waterfall_extent(steps, base)
+    y = np.arange(len(steps))
+    if width is not None:
+        if width < high - low - 1e-9:
+            raise ValueError(f"waterfall: width {width} is below the {high - low} the bars need")
+        middle = (low + high) / 2
+        low, high = middle - width / 2, middle + width / 2
     palette = THEME["contribution"]
     colours = [palette["raises"] if s > 0 else palette["lowers"] for s in steps]
     fig = go.Figure(go.Bar(x=steps, base=start, y=y, orientation="h", width=0.6,
@@ -348,12 +384,9 @@ def waterfall(
         fig.add_annotation(x=value, y=at, xref="x", yref="paper", text=text, showarrow=False,
                            yanchor=anchor, yshift=-48 if at == 0 else 0,
                            font={"color": THEME["muted"]})  # fmt: skip
-    low, high = min(start.min(), end.min(), base), max(start.max(), end.max(), base)
-    pad = 0.12 * (high - low) or 0.1
     title = f"One row: margin {margin:.2f} from the base value {base:.2f}"
     apply_theme(fig, title, "Margin", "Feature = value", 34 * len(steps) + 170)
-    fig.update_xaxes(range=[low - pad, high + pad], showgrid=False, ticks="outside",
-                     title_standoff=55)  # fmt: skip
+    fig.update_xaxes(range=[low, high], showgrid=False, ticks="outside", title_standoff=55)
     fig.update_yaxes(tickvals=list(y), ticktext=labels, showgrid=False)
     return fig
 
@@ -434,11 +467,15 @@ def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -
     return table
 
 
-def effect_chart(table: pd.DataFrame) -> go.Figure:
+def effect_chart(table: pd.DataFrame, events_noun: str) -> go.Figure:
     """One feature's mean contribution per group with its interval (a group under
     `MIN_GROUP_ROWS` sample rows greyed) beside EDA's lift by the same groups, two panels.
     Receives one row per group in group order: `feature`, `MEAN_COLUMNS` and `LIFT_COLUMNS`,
-    the lift's interval in lift units (Evaluation's effects table, one feature's rows)."""
+    the lift's interval in lift units (Evaluation's effects table, one feature's rows). The
+    numbers on the bars are `BAR_TEXT_SIZE` and named on the x axes: the left's the group's
+    sample rows, the right's EDA's support in the group, `events_noun` (the task's). Each x title
+    is the feature's name, then the note on a second line, at `EFFECT_AXIS_TITLE_SIZE`: two long
+    one-line titles would run into each other."""
     lacking = [c for c in ["feature", *MEAN_COLUMNS, *LIFT_COLUMNS] if c not in table.columns]
     if lacking:
         raise ValueError(f"effect_chart: the table lacks the columns {lacking}")
@@ -448,11 +485,19 @@ def effect_chart(table: pd.DataFrame) -> go.Figure:
     name = str(names[0])
     means = table[["group", *MEAN_COLUMNS]].rename(columns=MEAN_COLUMNS)
     left = charts.bar_with_intervals(
-        means, "group", title=f"Mean contribution by {name}", x_title=name,
-        y_title="Mean contribution to the margin",
+        means, "group", title=f"Mean contribution by {name}",
+        x_title=f"{name}<br>(bar numbers: the group's rows in the sample)",
+        y_title="Mean contribution to the margin", text_size=BAR_TEXT_SIZE,
     )  # fmt: skip
-    right = charts.lift_chart(table, "group", title=f"EDA: lift by {name}", x_title=name)
-    return charts.side_by_side(left, right)
+    right = charts.lift_chart(
+        table, "group", title=f"EDA: lift by {name}",
+        x_title=f"{name}<br>(bar numbers: EDA's {events_noun} in the group, snapshot period)",
+        text_size=BAR_TEXT_SIZE,
+    )  # fmt: skip
+    fig = charts.side_by_side(left, right)
+    fig.update_layout(uniformtext={"minsize": BAR_TEXT_SIZE, "mode": "show"})  # a panel drops it
+    fig.update_xaxes(title_font={"size": EFFECT_AXIS_TITLE_SIZE})
+    return fig
 
 
 def dependence(

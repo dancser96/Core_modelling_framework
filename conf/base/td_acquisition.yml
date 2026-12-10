@@ -76,7 +76,7 @@ training:
   time_budget_s: null
   seed: 42
   search_space: {}
-  selection: {cluster: true, floor_z: 2.0, prune: true}
+  selection: {cluster: true, floor_z: 2.0, prune: true, protect: []}
   categoricals: {min_level_client_count: 50, unordered: native}
   calibration: {method: null}            # platt, from the probability decision (D-049)
   sampling: null                         # the synthetic dev target is not rare

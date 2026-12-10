@@ -222,15 +222,19 @@ Whether this glossary is also published to the wider unit is part of the open do
   and the change request, outside the framework; which source of people logs to build in is a
   later question (D-033). The feature sign-off is an audit-log entry that `register`
   checks (D-031, D-125).
-- **Automated selection:** the rules inside Training, on the train split only, in two parts: the
-  screen, which fits no model and runs before the run number is taken (the cluster rule and a
-  floor on the train concordance of the value or of the null indicator), and importance pruning
-  after it (`docs/components/training.md`, "Selection").
-- **Importance pruning:** Training's third selection rule: five random noise columns are added,
-  the fold models are fitted at the pruning's own size (sized to the frame, about ten offers per
-  column), and a feature whose contribution share is not above the best noise column's is
-  dropped; a person's `keep` protects it. A best noise share of 0 compared nothing, so nothing
-  is dropped. It uses the dataset's client folds (D-106).
+- **Automated selection:** Training's four rules, on the train split only: the screen, which
+  fits no model and runs before the run number is taken (a floor on the train concordance of
+  the value or of the null indicator, then the cluster rule), then importance pruning (7 hits
+  of 10 draws) and, after the search, the `unused` rule. A protected feature (a person's `keep`, or a name in
+  `training.selection.protect`) is measured by every rule and dropped by none
+  (`docs/components/training.md`, "Selection").
+- **Importance pruning:** Training's third selection rule, a hit count over ten draws. Each
+  draw adds five new random noise columns and fits the fold models at the pruning's own size
+  (sized to the frame, about ten offers per column); a feature scores a **hit** when its
+  contribution share is above that draw's best noise column's, and is dropped below 7 hits of
+  10 unless it is protected. A draw whose best noise share is 0 compared nothing and counts as
+  a hit for every feature. It uses the dataset's client folds (D-106). Its second half, the
+  `unused` rule, drops the features the final model never splits on.
 - **Null pattern:** the train rows a feature is null on (`null_pattern`, a digest of its null
   mask). Features with the same pattern share one null indicator, so the pattern clears
   Training's floor for at most one of them; a member the floor drops names the member that
@@ -347,10 +351,11 @@ Whether this glossary is also published to the wider unit is part of the open do
   first dealing and scoring the fold it did not see; they give every out-of-fold number and are
   discarded (`docs/components/training.md`).
 - **Drop and refit:** the rise of the kept model's out-of-fold loss when its fold models are
-  refitted without one redundancy cluster: what the other features cannot replace. Training
-  computes it for the 20 clusters with the largest contribution share
-  (`docs/components/training.md`); Evaluation's importance view draws it beside the contribution
-  share and permutation importance.
+  refitted without one unit of features: what the other features cannot replace. A unit is a
+  redundancy cluster, or a family of final features whose association on the train rows
+  reaches 0.7. Training computes it for the 20 clusters and the 20 families with the largest
+  contribution share (`docs/components/training.md`); Evaluation's importance view draws it
+  beside the contribution share and permutation importance, at both levels.
 - **Fold dealing:** how the dataset assigns train clients to the K folds: the converting clients
   are dealt in turn in the order of a salted hash, every other client takes the hash cut, so a
   fold holds whole clients and the folds' converting-client counts differ by at most one;

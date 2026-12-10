@@ -17,7 +17,7 @@ from scipy.special import expit
 from sklearn.metrics import log_loss, mean_tweedie_deviance
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.schema import split_budget
+from core_modelling.config.schema import asked_budget, split_budget
 from core_modelling.model.encoder import encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
 from core_modelling.training.automl import (
@@ -33,6 +33,7 @@ from core_modelling.training.search import (
     check_judged_model,
     check_search,
     check_spaces,
+    raised_trials_warning,
     search_families,
 )
 from core_modelling.training.search_space import RANGES, family_space, fit_parameters
@@ -125,29 +126,60 @@ def searched(data: tuple, cfg: UseCaseConfig) -> tuple[Search, list[dict]]:
 
 def test_the_budget_is_split_in_the_lists_order(variant: Callable[..., UseCaseConfig]) -> None:
     """62 trials over four families are 16, 16, 15, 15; `training.trials` replaces the split;
-    a budget that leaves a family with fewer than two trials fails loud, since FLAML runs no
-    search on one."""
+    a share below two, split or explicit, is raised to two, since FLAML runs no search on one."""
     families = ["lgbm", "xgboost", "xgb_limitdepth", "catboost"]
     assert split_budget(variant(training={"max_iter": 62})) == dict(
         zip(families, [16, 16, 15, 15], strict=True)
     )
     counts = {"lgbm": 3, "xgboost": 2, "xgb_limitdepth": 7, "catboost": 2}
     assert split_budget(variant(training={"max_iter": 62, "trials": counts})) == counts
-    with pytest.raises(ValueError, match=r"leaves \['xgb_limitdepth', 'catboost'\] with fewer"):
-        split_budget(variant(training={"max_iter": 6}))
-    with pytest.raises(ValueError, match=r"leaves \['xgboost'\] with fewer than two trials"):
-        split_budget(variant(training={"max_iter": 62, "trials": {**counts, "xgboost": 1}}))
+    six = variant(training={"max_iter": 6})
+    assert asked_budget(six) == dict(zip(families, [2, 2, 1, 1], strict=True))
+    assert split_budget(six) == dict.fromkeys(families, 2)
+    one = variant(training={"max_iter": 62, "trials": {**counts, "xgboost": 1}})
+    assert split_budget(one) == {**counts, "xgboost": 2}
 
 
-def test_a_bad_space_or_budget_is_refused_before_any_work(
-    variant: Callable[..., UseCaseConfig],
+def test_a_share_below_two_trials_is_a_warning(variant: Callable[..., UseCaseConfig]) -> None:
+    """A family raised to two trials is the run's warning, naming the families, the budget asked
+    and the trials that run in all; an explicit `training.trials` of 1 the same; a budget of two
+    or more each gives none."""
+    (warning,) = raised_trials_warning(variant(training={"max_iter": 6}))
+    assert warning["code"] == "trials_raised_to_two"
+    assert warning["values"]["families"] == ["xgb_limitdepth", "catboost"]
+    assert (warning["values"]["asked"], warning["values"]["total"]) == (6, 8)
+    assert warning["text"].startswith("training.max_iter 6 over 4 families leaves")
+    counts = {"lgbm": 3, "xgboost": 1, "xgb_limitdepth": 7, "catboost": 2}
+    (warning,) = raised_trials_warning(variant(training={"max_iter": 62, "trials": counts}))
+    assert warning["values"]["families"] == ["xgboost"] and warning["values"]["total"] == 14
+    assert warning["text"].startswith("training.trials leaves ['xgboost'] with one trial")
+    assert "judges nothing" in warning["why"] and "training.trials" in warning["what_to_do"]
+    assert raised_trials_warning(variant(training={"max_iter": 8})) == []
+
+
+def test_a_budget_of_one_runs_two_trials(
+    data: tuple, variant: Callable[..., UseCaseConfig]
 ) -> None:
-    """`check_spaces` is what Training runs first, so a refused run takes no number: a budget
-    below the number of families, and a misspelt parameter in a family's space, which LightGBM
-    would ignore without a word."""
-    check_spaces(variant(training={"max_iter": 8}))
-    with pytest.raises(ValueError, match="with fewer than two trials"):
-        check_spaces(variant(training={"max_iter": 3}))
+    """A family given one trial searches two, and the trial count is checked against the two."""
+    train, X, encoder = data
+    training = {"estimator_list": ["lgbm"], "max_iter": 1, "folds": FOLDS}
+    search = search_families(
+        X,
+        train["target"].to_numpy(),
+        train[["cv_fold"]],
+        encoder,
+        {},
+        variant(training=training),
+        1,
+    )
+    assert search.trials["trial"].tolist() == [1, 2] and search.warnings == []
+
+
+def test_a_bad_space_is_refused_before_any_work(variant: Callable[..., UseCaseConfig]) -> None:
+    """`check_spaces` is what Training runs first, so a refused run takes no number: a misspelt
+    parameter in a family's space, which LightGBM would ignore without a word, is refused; a
+    budget below two trials a family is not (it is raised, with a warning)."""
+    check_spaces(variant(training={"max_iter": 3}))
     misspelt = {"lgbm": {"num_leafs": {"value": 8}}}
     with pytest.raises(ValueError, match=r"lgbm: the parameters \['num_leafs'\] are not taken"):
         check_spaces(variant(training={"search_space": misspelt}))
@@ -345,7 +377,7 @@ def test_a_kept_model_the_search_did_not_judge_is_refused(
         "fold_models_loss": judged + 1e-10,
         "agrees": True,
     }
-    with pytest.raises(ValueError, match="judged another model than the one that would be kept"):
+    with pytest.raises(ValueError, match="judged another model than the framework fits at that"):
         check_judged_model(search, judged + 1e-3, False, 2)
     record, (warning,) = check_judged_model(search, judged + 1e-3, True, 2)
     assert not record["agrees"]
@@ -405,24 +437,31 @@ def test_a_dealing_with_one_fold_is_refused() -> None:
     assert len(list(fold_splitter(folds[["cv_fold"]]).split())) == 2
 
 
-def test_check_search_refuses_a_search_that_did_not_run_as_declared(
+def test_check_search_refuses_or_warns_on_a_search_not_run_as_declared(
     searched: tuple[Search, list[dict]],
 ) -> None:
-    """The real search passes; a non-finite loss, a trial count off the budget, a first trial
-    away from the starts and trials that never moved each fail loud."""
+    """The real search passes without a warning; a non-finite loss, a trial count off the budget
+    and no trial at all fail loud; a first trial away from the starts and trials that never
+    moved are each a warning with the family and the numbers, the latter only when the space
+    has a ranged parameter."""
     trials = searched[0].trials
-    check_search("lgbm", trials, STARTS, TRIALS)
-    check_search("lgbm", trials.head(3), STARTS, None)  # a time budget promises no count
+    assert check_search("lgbm", trials, STARTS, TRIALS) == []
+    assert check_search("lgbm", trials.head(3), STARTS, None) == []  # a time budget: no count
     for loss in (np.nan, np.inf):
         broken = trials.assign(fold_loss=trials["fold_loss"].where(trials["trial"] != 2, loss))
         with pytest.raises(ValueError, match="1 of 6 trials of lgbm have a non-finite fold loss"):
             check_search("lgbm", broken, STARTS, TRIALS)
     with pytest.raises(ValueError, match="ran 6 trials on a budget of 8"):
         check_search("lgbm", trials, STARTS, 8)
-    with pytest.raises(ValueError, match="trial 1 of lgbm is not at the starts: {'num_leaves': 4}"):
-        check_search("lgbm", trials, {**STARTS, "num_leaves": 31}, TRIALS)
-    stuck = trials.assign(configuration=trials["configuration"].iloc[0])
-    with pytest.raises(ValueError, match="ran one configuration: the search did not move"):
-        check_search("lgbm", stuck, STARTS, TRIALS)
     with pytest.raises(ValueError, match="logged no trial"):
         check_search("lgbm", trials.head(0), STARTS, TRIALS)
+    (moved,) = check_search("lgbm", trials, {**STARTS, "num_leaves": 31}, TRIALS)
+    assert moved["code"] == "search_not_at_starts"
+    assert moved["text"].startswith("trial 1 of lgbm is not at the starts: {'num_leaves': 4}")
+    assert moved["values"]["family"] == "lgbm" and moved["values"]["moved"] == {"num_leaves": 4}
+    stuck = trials.assign(configuration=trials["configuration"].iloc[0])
+    (one,) = check_search("lgbm", stuck, STARTS, TRIALS)
+    assert one["code"] == "search_tried_one_configuration"
+    assert one["text"] == "the 6 trials of lgbm ran one configuration"
+    assert one["values"] == {"family": "lgbm", "trials": 6}
+    assert check_search("lgbm", stuck, {}, TRIALS) == []  # every parameter a constant

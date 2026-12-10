@@ -172,6 +172,14 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
 **Phase 2** (milestone in brackets; detail lives in the component docs):
 - Config: split `config/schema.py` by section once it passes 1,000 lines (924 on 2026-11-16;
   the EDS, 2026-11-16) — `config.md`
+- EDA and Feature Checks: warnings as records with their advice (`{code, values, text, why,
+  what_to_do}`, shown where they fire), as Training's and Evaluation's are; today they are
+  sentences. It changes both stage versions, so before the 1.0 freeze (the EDS, 2026-12-09) —
+  `eda.md`, `feature_checks.md`
+- Training: pruning's per-client noise measurement is a simplification candidate. It doubles
+  the pruning fits and decides nothing; once runs inside the bank show whether the per-client
+  bar ever differs materially from the rule's, drop it or fold it into the rule (the EDS,
+  2026-12-09) — `training.md` → Selection
 - Feature Checks: run `client_constant` on time-varying features only, from the feature store's
   static/time-varying metadata once it exists (the EDS, 2026-11-04) — `feature_checks.md`
 - Synthetic data: sticky holdings and usage, 24 months, traps, oracle (M1) — `test_harness.md`.
@@ -280,6 +288,10 @@ Long-term targets, not planned into Phase 2 (D-072). Each item names where it ca
   trial budget is unknown (the EDS, 2026-11-12, M2.3 design).
 - An own client-grouped CV loop around the tuner (D-106, option D of the question on validation
   inside training).
+- Pruning's constants as config fields: the noise columns per draw, the draws and the hits a
+  feature needs (5, 10 and 5 in code today), with when-to-use guidance from the measured
+  trade-off between kept noise and kept weak real features (`training.md` → Selection, "The
+  constants are a trade-off"; D-140 (e); the EDS, 2026-12-09, M2.3 review).
 - Advanced sampling (D-117): outcome-stratified client sampling with weights and the
   weight-aware statistics it needs; downsampling low-value rows with weights that calibrate back
   (the EDS rates it highest; closest known method: local case-control sampling, Fithian and

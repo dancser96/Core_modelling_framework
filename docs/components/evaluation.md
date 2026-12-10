@@ -61,34 +61,53 @@ with today's evaluation settings, without training again (D-036, D-139).
   a task cannot produce is the compatibility table's ([below](#the-compatibility-table)).
 
 ### How one run flows
-1. Resolve the config (the audit log replayed); refuse an unknown name in
-   `evaluation.skip_views`.
-2. Find the run (`find_run`): the latest of the config's data definition, or the one named; a
-   run of another data definition is refused before anything else is read. The newer runs it
-   passed over are kept for the warnings.
-3. Refuse, before anything is scored, what would otherwise fail only at the end: a leftover
-   `.tmp-*`, `.old-*` or staged `.scores-*` folder beside `evaluation/` (`check_siblings`) and a
-   run folder that fails its contract (`check_card_inputs`, which returns what
-   `open_run_folder` read as a `RunFolder`: the bundle with `model_hash` recomputed, `run.json`,
-   `training.json`, the per-run ledger, the `analysis/` copy). Read Training's tables the report
-   draws (`read_training_tables` with `CARRIED_TABLES`), choose the single feature from the
-   ledgers, read the train level.
-4. Build the evaluation rows (`build_frames(…, "evaluation")` with the bundle's features and the
-   baselines' source columns as `carry`), add one score column per ranking baseline.
-5. Score both parts in Spark, the test part's null-target rows included, and stage the scores
-   table beside `evaluation/`.
-6. On the rows with a known target, per scorer: the score cells, then the metric tables with
-   intervals (the model: `split` and each stratum; each ranking baseline: pooled only); then the
-   baselines comparison and, for regression, train's in-sample concordance on test's cells.
-7. The drift reference from every scored test row and the `analysis/` copy.
-8. The explanation and permutation samples at the cut, and their tables.
-9. `evaluation.json`'s content (`build_result`) with the warnings, printed as they fire; the
-   report's views and the model card.
-10. `evaluation/` written whole, the staged scores moved in; then the audit log's `run` entry,
-    unless one already records this evaluation ([what Evaluation writes](#what-evaluation-writes)).
-    A failure before the write removes the staged scores. When only the audit entry fails,
-    `evaluation/` stays written without its `run` entry; running Evaluation again replaces it and
-    records the entry.
+`run_evaluation` runs steps 1 to 9 in order and writes nothing into `evaluation/` before step
+9; `compare_runs` (step 10) runs afterwards, on two evaluated runs.
+1. **Open the run, before any Spark work.** Resolve the config (the audit log replayed) and
+   refuse an unknown name in `evaluation.skip_views`. Find the run (`find_run`): the latest of
+   the config's data definition, or the one named; a run of another data definition is refused
+   before anything else is read, and the newer runs passed over are kept for a warning
+   ([finding the run](#finding-the-run)). Refuse what would otherwise fail only at the end: a
+   leftover `.tmp-*`, `.old-*` or staged `.scores-*` folder beside `evaluation/`
+   (`check_siblings`) and a run folder that breaks its contract (`check_card_inputs`, which
+   returns what `open_run_folder` read as a `RunFolder`: the bundle with `model_hash`
+   recomputed, `run.json`, `training.json`, the per-run ledger, the `analysis/` copy). Read
+   Training's tables the report draws (`read_training_tables` with `CARRIED_TABLES`), choose
+   the single feature from the ledgers, read the train level.
+2. **Score test and validation in Spark and write the scores table.** Build the evaluation rows
+   (`build_frames(…, "evaluation")` with the bundle's features and the baselines' source
+   columns as `carry`), add one score column per ranking baseline, score both parts with
+   `score_spark`, the test part's null-target rows included, and stage the scores table beside
+   `evaluation/` ([scoring and the scores table](#scoring-and-the-scores-table)).
+3. **Aggregate the scores into score cells.** On the rows with a known target, per scorer: one
+   Spark aggregate over the scorer's own score bins, every sum weighted per client-bootstrap
+   replicate, so one pass carries every interval ([score cells](#score-cells),
+   [intervals](#intervals-the-client-bootstrap)). The model's cells are per `split` (pooled
+   into `all`) and per stratum variable; each ranking baseline's are pooled only.
+4. **Every metric, stratum and slice from the cells,** each with its interval: per part, pooled
+   and per period ([metrics](#metrics)), per stratum level ([strata](#strata)) and per slice
+   ([slices](#slices)); for regression also train's in-sample concordance on test's cells.
+5. **Compare with the baselines, with no gates:** the model, each declared baseline and the
+   observed level side by side per part; nothing passes or fails ([baselines](#baselines)).
+6. **The drift reference** from every scored test row, a null target included, and the
+   `analysis/` copy ([monitoring](monitoring.md) owns its format).
+7. **The explanation tables on two seeded test samples,** collected once from test rows with a
+   known target, the only test rows the driver holds: the explanation sample with the waterfall
+   rows, and the permutation sample. Then the contributions, the feature table,
+   permutation importance per redundancy cluster and per family of associated features,
+   partial dependence and ICE, and the effects
+   beside EDA's lift ([the explanation tables](#the-explanation-tables)).
+8. **The views and the card:** `evaluation.json`'s content (`build_result`) with the warnings,
+   printed as they fire; the report's views; the model card.
+9. **Write:** `evaluation/` written whole, the staged scores moved in; then the audit log's
+   `run` entry, unless one already records this evaluation
+   ([what Evaluation writes](#what-evaluation-writes)). A failure before the write removes the
+   staged scores. When only the audit entry fails, `evaluation/` stays written without its
+   `run` entry; running Evaluation again replaces it and records the entry.
+10. **Afterwards, `compare_runs`** sets two evaluated runs side by side from their stored scores
+    and run folders and writes nothing. Differences and their intervals are on test only;
+    validation is shown beside them without a difference (D-083,
+    [`compare_runs`](#compare_runs)).
 
 ### The function structure in brief
 - `statistics/score_cells.py`, `statistics/metrics.py`, `statistics/bootstrap.py`: the cells'
@@ -315,6 +334,9 @@ against 0.1664 on nine distinct scores).
 
 - Every metric row also carries `mean_score` and `mean_target`, which the baselines comparison
   reads and the views hide.
+- The stored tables keep these keys. A view's header spells an abbreviation out (`ap` as
+  average precision, `roc_auc`, `rmse`, `mae` and `r2` likewise; `METRIC_NAMES`,
+  [reporting](reporting.md#the-model-results-report)).
 - **The headline** (`headline_names`: the report header, `list_runs`, the card) is
   `decision.metric` with the task's first order metric (`roc_auc`, regression `concordance`)
   beside it. A regression deviance decision is stored under the key `deviance` (`metric_key`).
@@ -368,7 +390,8 @@ one period.
    share of all events or of the total amount), `rate` (precision or mean) and `lift` (over the
    part's), the three rates each with its bootstrap interval; `unavailable` holds why a slice is
    not available and `no_interval` why a rate with a value has none. The capture view shows
-   either in one `note` column.
+   either in one `note` column, in two tables: the declared slices (`configured`) and the fixed
+   depths not declared, a kind with no row getting no table.
 7. **The list the strata and the explanation cut read** (`decision_slice`): `decision.n` for a
    `top_n` decision, else the first configured `top_pct`, else the first `top_n`; none when no
    slice is configured. The outputs name it by `slice_wording`: "the decision's top 5,000" only
@@ -448,10 +471,12 @@ D-038: pooled metrics hide within-segment skill.
 2. Per variable, part (`test`, `validation`) and level, pooled over the periods: every metric
    with its interval in `metrics` (`stratum`, `level`), except what the task's
    `strata_absent_metrics` names (regression: the concordance). The view shows AUC and observed
-   to expected (regression: RMSE, MAE, predicted to observed).
+   to expected (regression: RMSE, MAE, predicted to observed). `observed_to_expected` is the
+   level's positives over the sum of its scores: 1 when the model is calibrated on that level,
+   above 1 when it predicts too few.
 3. The list's composition (`strata`): at `decision_slice`'s list ([slices](#slices)), cut inside
    each period on the strata's grid and added up, each level's share of the population, its
-   share of the list and the capture inside it. Without a slice, or one narrower than 12 of the
+   share of the list and the capture inside it; `list_share` reads beside `population_share`. Without a slice, or one narrower than 12 of the
    strata's finest bins (0.048% of the rows, [slices](#slices)), it is "not available".
 4. Levels are capped on the scored rows (Score cells); a level below `strata.min_events` is
    greyed, never hidden.
@@ -482,7 +507,9 @@ D-038: pooled metrics hide within-segment skill.
    (within 1e-4), or it fails loud. They are on the margin's scale (the log scale for Tweedie and
    Poisson), which the views say; the package imports no `shap`. Every statistic below, and the
    importance bar and the beeswarm, reads the sampled rows only (`sampled_rows`): the waterfall
-   rows are picked by hand, so they are drawn, never counted.
+   rows are picked by hand, so they are drawn, never counted. The waterfall view puts the
+   three rows on one x scale and says how to read a bar under the link of the run's own
+   objective ([reporting](reporting.md#the-model-results-report)).
 4. **The encoder's shares** (`encoding_shares`): `score_spark` returns scores only, so a Spark
    pass runs `encode_frame` per partition and counts, per part and feature, the null and
    unseen-level shares exactly as scoring codes them.
@@ -492,12 +519,16 @@ D-038: pooled metrics hide within-segment skill.
    `null_not_in_train`, true for nulls at scoring and none in train: the model never learnt
    where they go, and the warning `nulls_not_in_train` names them. Evaluation never rewrites
    `ledger_run.parquet`.
-6. **Permutation importance per redundancy cluster** (`permutation_importance`, on the
-   permutation sample): a cluster's members (the `analysis/` ledger's `cluster`; none, the feature
-   alone) are permuted together, so near-duplicates do not split the credit. Each cluster takes
-   `PERMUTATIONS` (5) seeded permutations, scored in `decision.metric` as a loss. The table
-   (`PERMUTATION_COLUMNS`), one row per cluster, largest mean change first: `cluster`,
-   `members`, `loss` (the base loss on the permutation sample, the same on every row),
+6. **Permutation importance per redundancy cluster and per family** (`permutation_importance`,
+   on the permutation sample), at the two levels of Training's drop and refit
+   ([training](training.md#drop-and-refit)): a cluster's members (the `analysis/` ledger's
+   `cluster`; none, the feature alone) are permuted together, so near-duplicates do not split
+   the credit, and so are a family's (the members of Training's `drop_refit` family rows). A
+   member set both levels hold is permuted once. Each unit takes `PERMUTATIONS` (5) seeded
+   permutations, scored in `decision.metric` as a loss. The table (`PERMUTATION_COLUMNS`), one
+   row per cluster, then one per family, each level largest mean change first: `level`
+   (`cluster` or `family`), `cluster` (null on a family row), `members`, `loss` (the base loss
+   on the permutation sample, the same on every row),
    `loss_change` (the mean rise over the permutations), `loss_change_sd` (their standard
    deviation) and `contribution_share` (the members' summed share in the feature table). The SD
    covers the five permutations of the same rows only, not the draw of the rows. The importance
@@ -640,12 +671,12 @@ The comparison report over many runs and the sweeps are M4's.
 Under `<use_case>/06_models/r007/evaluation/`, written whole by one `write_stage` call; a rerun
 replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
 - `evaluation.json` (the commit marker; its content is assembled by `build_result` in
-  `evaluation/meta.py`): the stamp (`schema_version` 3, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
+  `evaluation/meta.py`): the stamp (`schema_version` 4, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
   `stage`, `framework_version`, `written_at`, `tables`), the config's identity
-  (`stage_identity`), and the keys below. Version 3 holds the warnings as records, the
-  permutation table's columns, the effects table's `agreeing_share`, `opposing_share` and `against_eda`, and the
-  carried `training_drop_refit`; `read_stage` refuses an evaluation stored under another version,
-  so it is run again.
+  (`stage_identity`), and the keys below. Version 4 holds the warnings as records, the
+  permutation table's columns with its `level`, the effects table's `agreeing_share`,
+  `opposing_share` and `against_eda`, and the carried `training_drop_refit` with its `level`;
+  `read_stage` refuses an evaluation stored under another version, so it is run again.
   - `run_id`, `model_hash`, `validation_period` (its label);
   - `training_config_hash`: `run.json`'s `config_hash`, beside the evaluating config's in the
     identity; the two differ when a named run is evaluated under a changed config;
@@ -740,8 +771,8 @@ needs an alias or a migration; in 0.x a removed name is refused and listed under
   the value and is wider than a row bootstrap; an undefined replicate gives no interval; the
   chart tables agree with the metrics; the baselines' choices and reasons, an undefined value
   read as not available; the effects' group joins; the effect features at most twenty with
-  every used key feature; the permutation guards, and a cluster
-  permuted as one on its own sample; a feature null on every sample row leaves the partial
+  every used key feature; the permutation guards, a cluster permuted as one on its own sample,
+  and a family of features the bundle lacks refused; a feature null on every sample row leaves the partial
   dependence; train's in-sample concordance read on test's cells; the card's sections,
   refusals, JSON types and a card of another version refused; the views of both tasks, the
   warnings section; two steps' tables of one name refused; `compare_runs`' verdicts, directions
@@ -816,7 +847,8 @@ needs an alias or a migration; in 0.x a removed name is refused and listed under
   `tasks.py` must not import the reporting side.
 - `evaluation/views_summary.py`: view 1, `baseline_table`, `how_to_read` (the appendix's first
   subsection).
-- `evaluation/views_importance.py`: view 8 (`MEASURABLE_SDS`, `IMPORTANCE_TOP`);
+- `evaluation/views_importance.py`: view 8 (`MEASURABLE_SDS`, `IMPORTANCE_TOP`,
+  `LEVEL_CHARTS`);
   `evaluation/views_explain.py`: views 9–11, 15 and 16.
 - `evaluation/report.py`: `VIEWS`, `check_skip_views`, `report_views`, `render_views`.
 - `evaluation/card.py`: `check_card_inputs`, `build_card`, `CONDITIONAL_ON`, `SCORE_COLUMN`,

@@ -1,7 +1,7 @@
 # Training
 **Status:** built 2026-11-16 (M2.3 major step 2; the spec settled 2026-11-13); the audit of
-2026-11-22 applied 2026-11-23; the EDS's review iteration 1 applied 2026-11-24; the EDS's joint
-review of Training and Evaluation is open ·
+2026-11-22 applied 2026-11-23; the EDS's review iterations 1 and 2 applied 2026-11-24 and
+2026-12-09; the EDS's joint review of Training and Evaluation is open ·
 **Legacy:** `src/run.py`, `src/dataset.py`, `src/calibration.py`, `src/contract.py`
 **Related:** [model bundle](model_bundle.md) (the run folder, the bundle, the encoder, the
 calibration's shape, the hashes) · [config](config.md#the-modelling-fields) (every field
@@ -26,12 +26,15 @@ artifacts only; the model results report is Evaluation's (D-036).
 - **In:** the resolved config, EDA's and Feature Checks' artifacts of the same data definition,
   the train frame with its client folds. **Out:** the run folder and a `run` entry in the audit log.
 - **Key numbers:** four families (`lgbm`, `xgboost`, `xgb_limitdepth`, `catboost`); 60 trials at
-  `autonomous` and 200 at `assisted`, one search per family on an equal share; 5 client folds;
-  three selection rules (the cluster rule, a floor at 0.5 + 2 SE on the value's or the nulls'
-  concordance, importance pruning against five noise columns); calibration by Platt on the
-  margin or beta for binary and a level factor for Tweedie and Poisson, with the prior-shift
-  offset whenever sampling happened; drop and refit for the 20 redundancy clusters with the
-  largest contribution share; twelve warning codes ([warnings](#warnings)).
+  `autonomous` and 200 at `assisted`, one search per family on an equal share (at least two
+  trials each); 5 client folds; four selection rules in this order (a floor at 0.5 + 2 SE on
+  the value's or the nulls' concordance, one feature per redundancy cluster among what the floor
+  left, importance pruning: a feature must beat the best of five noise columns in 7 of 10
+  draws, and after the search `unused`: a feature the final model never splits on is dropped);
+  calibration by Platt on the margin or beta for binary and a level factor for Tweedie
+  and Poisson, with the prior-shift offset whenever sampling happened; drop and refit for the 20
+  redundancy clusters and the 20 families of associated features with the largest contribution
+  share; seventeen warning codes ([warnings](#trainings-warnings)).
 - **Run it:** `run_training(cfg, entity, env, spark)`, `python -m core_modelling run <config>
   --stages training` (or no `--stages`: the default, `DEFAULT_STAGES`, includes Training),
   or notebook `04_training.ipynb`. Each call trains a new numbered run. Sign off with `decide
@@ -45,8 +48,9 @@ artifacts only; the model results report is Evaluation's (D-036).
   before any result and no audit-log entry changes it (`CLAUDE.md` §4.3); the training settings
   can be changed through the log and rerun from Training (D-140 (d)).
 - **EDA and Feature Checks set the feature set.** `resolve_features` gives candidates − lineage − unsupported
-  − excluded − held; an open flag holds a feature out (D-134), a `keep` protects it from the
-  automated rules, and a person signs off the final list after training (D-031).
+  − excluded − held; an open flag holds a feature out (D-134), a `keep` or a name in
+  `training.selection.protect` protects it from selection's rules (never from a flag), and a
+  person signs off the final list after training (D-031).
 - **One fold assignment serves every out-of-fold number:** the search's trials, importance
   pruning, the fold models, drop and refit and the calibration all use the dataset's client
   folds (D-106). The search averages every dealing; the other out-of-fold numbers read the
@@ -66,40 +70,56 @@ artifacts only; the model results report is Evaluation's (D-036).
 - **A warning advises and never acts.** Each is a record with a code, its values, what
   happened, why it matters and what to do (`stage_warnings.py`). It is printed where it fires,
   stored in `training.json`, shown in the warnings view and, through Evaluation, in the
-  report's summary and the model card ([warnings](#warnings)).
+  report's summary and the model card ([warnings](#trainings-warnings)).
 
 ### How one run flows
-Every refusal that needs no model comes before the run number, so a refused run takes none.
-1. Open the run, refusing as it goes:
-   1. resolve the config; check every listed family's search space and the trial budget;
-   2. pass the gate (EDA and Feature Checks of the same data definition, their tables holding
-      every column the run's `analysis/` copy keeps); take the feature set in force, refusing a
-      feature named like a noise column or a derived column;
-   3. collect the train frame with its folds (a fold whose target takes one value is refused);
-      check the panel's counts and kinds against EDA's;
-   4. fit the encoder on train: a constraint on an unordered categorical, or a train level
-      `features.order` does not list, is refused here; so is a target below 0 under `tweedie`
-      or `poisson`;
-   5. encode the frame once and screen it (`encode_and_screen`): the train statistics, the
-      cluster rule and the floor, which fit no model; a screen that leaves no feature is refused.
-2. `create_run` reserves the next number and writes `run.json`; the feature set in force is
-   printed with the warnings so far.
-3. Prune by importance, the one selection rule that fits models (`finish_selection`): a feature
-   that does no better than the best noise column is dropped.
-4. Run one search per family on its budget and check each; take the best family and
-   configuration by the fold loss.
-5. Fit the K fold models at that configuration: the out-of-fold margins and contributions. Fit
-   the further dealings' fold models too and check the mean loss over every dealing against the
-   search's; then the calibration. Then drop and refit: the fold models refitted without each
-   of the largest redundancy clusters, for the loss each costs (`drop_and_refit`).
-6. Fit the final model on every train row; write the bundle, self-check it and run the
-   monotone grid check on the reloaded bundle (`write_run_bundle`).
-7. Write the per-run ledger (a final feature without a split warns here) and `analysis/`; build
-   the tables, the sign-off table's wrong-sign warning, `training.json`'s content and the views.
-8. Write `training/` last, the commit marker, then the `run` entry.
+`run_training` runs steps 1 to 11 in order. Every refusal that needs no model comes before step
+3, so a refused run takes no number; a failure after it leaves a folder without `training/`,
+listed as incomplete. Every warning is printed where it fires and kept for `training.json`.
+1. **Open the run and refuse what needs no model.** Resolve the config (the audit log replayed)
+   and check the names in every listed family's search space. Pass the gate: EDA and Feature
+   Checks of the same data definition, their tables holding every column the run's `analysis/`
+   copy keeps ([the gate](#the-gate)). Take the feature set in force; refuse a feature named
+   like a column Training adds, and a constraint, level order or `protect` on a name that is
+   no candidate. Collect the train frame with its client folds (a fold whose target takes one
+   value is refused) and check the panel's counts and kinds against EDA's. Fit the encoder on
+   train: a constraint on an unordered categorical, or a train level `features.order` does not
+   list, is refused; so is a target below 0 under `tweedie` or `poisson`.
+2. **Screen without a model.** Encode the frame once, compute the train statistics, run the
+   floor and then the cluster rule on what the floor left (`encode_and_screen`); a screen that
+   leaves no feature is refused ([selection](#selection)).
+3. **Take the run number.** `create_run` reserves it and writes `run.json`; the feature set in
+   force is printed with the warnings so far, a family's trial share raised to two among them.
+4. **Prune by importance,** the one rule that fits models (`finish_selection`): in each of ten
+   draws LightGBM's fold models are fitted beside five fresh noise columns, and a feature that
+   beats the draw's best noise column in fewer than seven draws is dropped. The same ten draws
+   run again with the noise drawn per client, a measurement that decides nothing.
+5. **Search each family on its own trial budget,** every trial cross-validated on the client
+   folds; `check_search` refuses a search that cannot be trusted and warns about one that ran
+   weaker than declared. The best family and configuration have the lowest mean fold loss
+   ([the search](#the-search)).
+6. **The judged-model check.** The K fold models at that configuration, on the searched list
+   (the list FLAML judged), with the further dealings' fold models: their mean loss must be the
+   loss the search reported for that configuration.
+7. **The final fit** on every train row. With pruning on, the `unused` rule drops the features
+   the final model never splits on and fits it again on the narrower frame, until every feature
+   left has a split or is protected (`drop_unused_features`, [selection](#selection)).
+8. **Out of fold, calibration, drop and refit.** The out-of-fold margins and contributions of
+   the final list (the first dealing's fold models fitted again when the `unused` rule dropped
+   any) and the calibration on them, inside train. Then drop and refit: the fold models refitted
+   without each of the largest redundancy clusters and families, for the loss each costs;
+   evidence only, nothing is chosen on it (`drop_and_refit`).
+9. **The bundle** written, reloaded, self-checked and swept by the monotone grid check
+   (`write_run_bundle`).
+10. **The records.** The per-run ledger (every feature's path through the rules and into the
+    model) and the `analysis/` copy (what the run read from EDA and Feature Checks); then the
+    tables, the sign-off table a person signs with its wrong-sign warning, `training.json`'s
+    content and the views.
+11. **Write `training/` last,** the commit marker, then the audit log's `run` entry.
 
-The `run` entry point adds one step before all of this: at `autonomous` it runs a missing EDA or
-Feature Checks first ([the gate](#the-gate), item 5).
+Every later stage reads the run folder through one contract check, without Training's code
+([what drives what](#what-drives-what)). The `run` entry point adds one step before step 1: at
+`autonomous` it runs a missing EDA or Feature Checks first ([the gate](#the-gate), item 5).
 
 ### Function structure
 `src/core_modelling/training/`:
@@ -107,11 +127,11 @@ Feature Checks first ([the gate](#the-gate), item 5).
   one parameter rule; `search.py`: the search's contract (one search per family on its budget,
   its checks, the best family, the judged-model check); `automl.py`: FLAML's side (the
   splitter, the space and settings, the metric, the frame each family gets, the log read back);
-- `gate.py`: the gate, the feature set in force, the name, count, kind and target checks, the
-  `analysis/` copy's write;
+- `gate.py`: the gate, the feature set in force, the reserved-name, panel and target checks,
+  the `analysis/` copy's write;
 - `train_data.py`: the encoder fitted on train, the frame encoded and screened before the run
-  number, selection finished after it; `train_statistics.py`: the train-split statistics;
-  `selection.py`: the three rules;
+  number, selection finished after it, the `unused` rule's refits; `train_statistics.py`: the
+  train-split statistics; `selection.py`: the four rules and the protected features;
 - `fold_models.py` (the fold models of every dealing, the final model), `calibrate.py` and
   `drop_refit.py`; `run_bundle.py`: the bundle written, reloaded and checked;
 - `ledger_run.py`: the per-run ledger and its warnings; `signoff.py`: the sign-off table;
@@ -131,30 +151,38 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
 - **The invariants:** the frames Training asks for hold no test row; no fold row is in the frame
   its fold model was fitted on; a held feature is refused; the offset is zero without sampling.
 - **The search:** the exact trial count per family, with a remainder and with `training.trials`;
-  a bad space, or a budget that leaves a family fewer than two trials, refused before any work; every ranged leaf reaches FLAML with a start; a
-  search that did not move fails; every trial is fitted on our folds, unshuffled; a constraint
-  method named in the space reaches the trials and the framework's fits alike; the best trial's
-  loss is the framework's own fold loss, also over two dealings, and a kept model the search did
-  not judge is refused; a fold the metric is not defined on stops the search.
-- **Selection:** the rules' order; the floor on the best order for a feature judged non-monotone
-  on train; a feature whose nulls predict the target passes the floor, also at a rare null
-  share on the tie-corrected SE, and a NaN statistic never does; a null pattern shared by
-  several features clears one of them, and none when a member passes on its value; a kept
-  feature measured and never dropped; pruning drops what the best noise column beats, a
-  pure-noise rare flag among them; on a wide frame pruning compares with noise and keeps every
-  real feature; a best noise share of 0 prunes nothing and warns; a pruning that would drop
-  every feature fails loud; no noise column leaves the function.
+  a share below two trials raised to two with a warning, and a budget of one running two
+  trials; a bad space refused before any work; every ranged leaf reaches FLAML with a start;
+  `check_search` refuses a search without a trial, with a non-finite fold loss or off its
+  budget, and warns about one not at its starts or trying one configuration; every trial is
+  fitted on our folds, unshuffled; a constraint method named in the space reaches the trials
+  and the framework's fits alike; the best trial's loss is the framework's own fold loss, also
+  over two dealings, and a kept model the search did not judge is refused; a fold the metric is
+  not defined on stops the search.
+- **Selection:** the floor runs before the cluster rule, which never judges a floor drop; the
+  floor on the best order for a feature judged non-monotone on train; a feature whose nulls
+  predict the target passes the floor, also at a rare null share on the tie-corrected SE, and a
+  NaN statistic never does; a null pattern shared by several features clears one of them, and
+  none when a member passes on its value; a protected feature measured and never dropped;
+  pruning drops what the best noise column beats, a pure-noise rare flag among them; a feature
+  passes on seven hits of ten, and a draw whose best noise share is 0 counts as a hit; the
+  per-client noise is constant within a client; on a wide frame pruning compares with noise
+  and keeps every real feature; a best noise share of 0 prunes nothing and warns; a pruning
+  that would drop every feature fails loud; no noise column leaves the function; the `unused`
+  rule drops a feature without a split, keeps a protected one and refits with one constraint
+  per column left, and a model without any split fails loud.
 - **Drop and refit:** the cluster the other features cannot replace loses the most; the paired
-  spread and the fold count are as defined; only the largest clusters are refitted; a model of
-  one cluster gives the empty table before any fit; every family refits without a constrained
-  feature and a categorical.
+  spread and the fold count are as defined; only the largest clusters are refitted; a member
+  set both levels hold is refitted once; a family of every feature gets no row; a categorical
+  tied to a numeric joins its family; a model of one cluster gives the empty table before any
+  fit; every family refits without a constrained feature and a categorical.
 - **The warnings:** a final feature without a split and a constraint against EDA each give one
-  record with its code.
-- **The refusals before the number:** a family's trial budget below two, a feature named like a
-  noise column or a derived column, a
-  negative target under a log link, a fold whose target takes one value, an EDA or Feature Checks table
-  without a column the `analysis/` copy keeps; a screen that leaves no feature takes no run
-  number.
+  record with its code; the per-client measurement warns from 5% of the contribution share; a
+  protected feature outside the feature set in force warns.
+- **The refusals before the number:** a feature named like a noise column or a derived column,
+  a `protect` on a name that is no candidate, a negative target under a log link, a fold whose
+  target takes one value, an EDA or Feature Checks table without a column the `analysis/` copy
+  keeps; a screen that leaves no feature takes no run number.
 - **The run folder:** a folder Training wrote meets the run folder's contract, and one whose
   `training.json` lacks a nested key is refused by name; the `analysis/` copy reads back, and a
   copy of another version is refused.
@@ -198,19 +226,25 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
    `cells`, `edges`, `bins` and `levels` must hold every column the run's `analysis/` copy keeps
    (`check_analysis_columns`, [what Training writes](#what-training-writes)), else the gate
    refuses before the run number and names the table and the columns.
-2. **The counts:** Training recomputes the per-period `eligible_rows`, `known_target` and
-   `positive_rows` on every client in the window, before the client split, and fails loud when
-   they differ from EDA's population table in `eda.json` (D-088). The check runs both ways: a
-   window period EDA counted that the panel no longer holds is refused too, as is a period EDA
-   did not count. It compares the kinds in the ledger with the panel's schema and fails loud on
-   a changed type.
+2. **The panel** (`check_panel`): Training recomputes the per-period `eligible_rows`,
+   `known_target` and `positive_rows` on every client in the window, before the client split,
+   and compares them with EDA's population table in `eda.json` (D-088), both ways: a window
+   period EDA counted that the panel no longer holds differs too, as does a period EDA did not
+   count. It also compares the kinds in the ledger with the panel's schema. One error names
+   the first six differences and counts the rest (`SHOWN_DIFFERENCES`).
 3. **The feature set in force:** `resolve_features(ledger, resolved)`, passed to
    `build_frames(…, "training", features=…)`, which refuses a held or excluded name
    ([dataset](dataset.md#frames-d-030-d-131-d-135)). For Training a held feature is an excluded
-   feature without a final decision, and the log says so in those words.
+   feature without a final decision, and the log says so in those words. `feature_set` refuses
+   a feature named like a column Training adds (`check_reserved_names`: a pruning noise column
+   while pruning is on, the contributions' base value, a name ending in the contribution
+   suffix), and a name in `training.monotone`, `features.order` or `training.selection.protect`
+   that is no candidate. A protected feature outside the set in force is a warning
+   ([selection](#selection), item 3).
 4. **Training opens**, in the notebook and in the run's log at both levels, with the resolved
    config's choices and the feature set in force: the held, excluded and kept features with the
-   audit-log entries that set them, beside the count Feature Checks' run held
+   audit-log entries that set them, `training.selection.protect` (the log entry's `protect`),
+   beside the count Feature Checks' run held
    (`feature_checks.json` → `held`). When fewer are held now (a `revert` undid that run's flags),
    a warning says so and that `rerun feature_checks` restores them. It never refuses for that: a
    revert is a person's explicit act, and at `autonomous` Feature Checks runs right before
@@ -274,9 +308,9 @@ The encoder's codes, the four families' functions, their formats and the loader'
    feature types are positional vectors in the encoder's order, and a frame in another order
    trains with the constraint on the wrong feature, without a word. So every fit, the search's
    included, receives the frame `encode_frame` returned, and Training runs `check_order` on it
-   before the screen and after each of its rules, before the pruning's fits, on each frame drop
-   and refit fits, and once on the final features' frame, which the search and every later fit
-   take. The pruning frame, which holds
+   before the screen and after each of its rules, before the pruning's fits, once on the
+   searched list's frame, which the search takes, on each narrower frame of the `unused` rule
+   and on each frame drop and refit fits. Each pruning draw's frame, which holds
    five noise columns, is checked against an encoder extended by them. As a backstop every
    family's `fit` refuses a positional vector whose length is not the frame's column count.
 6. **Every parameter name is checked before the run number is taken** (`check_spaces`, through
@@ -297,24 +331,25 @@ The encoder's codes, the four families' functions, their formats and the loader'
      to every framework fit at that configuration alike (the fold models, drop and refit, the
      final model): the family's fixed parameters, the space's values over them (a constant, or
      a ranged leaf's start), then the searched values (`Search.configuration`, the best
-     trial's). Drop and refit recomputes the fixed parameters for its smaller frame first, so
-     no constraint or categorical list of the full frame survives. The space wins over a fixed
+     trial's). The `unused` rule and drop and refit recompute the fixed parameters for their
+     smaller frame first (`rebuild_parameters`), so no constraint or categorical list of the
+     full frame survives. The space wins over a fixed
      parameter: LightGBM's constraint method is the one fixed name a config may set
      (`{value: intermediate}`).
    - **A trial fitted with other parameters is refused.** Every logged trial's values outside
      the searched ones must be the constants the framework fits with (a None constant left
      out, as FLAML leaves it out); otherwise the search judged another model than the one that
      is kept, and Training fails loud naming the differing names.
-2. **One search per family on its own trial budget** (D-140 (b)): `split_budget`
+2. **One search per family on its own trial budget** (D-140 (b)): `asked_budget`
    (`config/schema.py`) divides `training.max_iter` equally over the listed families and gives
    the remainder, one trial each, to the first families of the list (60 over four is 15 each;
    62 is 16, 16, 15, 15), unless `training.trials` names every listed family's count and
-   replaces `max_iter`. **Every family needs at least two trials:** a budget that leaves a
-   listed family fewer is refused before the run number is taken (through `check_spaces`),
-   naming the families and the three ways out: raise `training.max_iter`, list fewer families,
-   or give each at least 2 in `training.trials`. On one trial FLAML 2.7 runs no search (its
-   `max_iter < 2` shortcut fits the start configuration and judges nothing), so Training would
-   have no trial to keep. FLAML's own
+   replaces `max_iter`. **Every family runs at least two trials:** `split_budget` raises a
+   share below two to two, since on one trial FLAML 2.7 runs no search (its `max_iter < 2`
+   shortcut fits the start configuration and judges nothing) and the family could not be
+   compared with the others. The run goes on with the warning `trials_raised_to_two` (the
+   families, the trials asked, the trials run); the trials table and `compare_runs`'
+   `budget_trials` show the raised numbers. FLAML's own
    selector starved a family (9 of 60 trials) and ignores the seed; a joint round-robin search
    equals separate searches (measured).
 3. **The optimiser is FLAML's local search (CFO):** from a start it steps in a random direction,
@@ -398,8 +433,12 @@ The encoder's codes, the four families' functions, their formats and the loader'
 8. **Every ranged leaf reaches FLAML with its start** (T39): the default start or the config's
    `start`, clipped into the range. FLAML drops its own start for every parameter the space
    overrides, and with all of them overridden and none given a start it searches nothing and
-   applies none of the constants. `check_search` fails loud after each family's search unless
-   trial 1 is at the starts and, for a budget above one, the trials differ.
+   applies none of the constants. After each family's search `check_search` warns when trial 1
+   is not at the starts (`search_not_at_starts`) and when the family has a ranged parameter
+   and more than one trial ran one configuration (`search_tried_one_configuration`; a family
+   whose every parameter is a constant gets no warning). Either is a search weaker than
+   declared, not a wrong one, so the run goes on;
+   `Search.warnings` carries them to the run's warnings.
 9. **The search metric comes from the decision** (D-140 (d)), FLAML's names (T9):
 
    | Task, `decision.type` | Search metric | Why |
@@ -442,8 +481,9 @@ The encoder's codes, the four families' functions, their formats and the loader'
     - **The judged-model check.** Under a time budget FLAML also stops adding LightGBM's and
       XGBoost's trees at its deadline while its log keeps the configured count (T45), so the
       model a trial was judged on may have fewer trees than the configuration the framework
-      fits. After the fold models of the first dealing, Training fits the best configuration's
-      fold models on every further dealing too ((R − 1) · K more fits) and compares their mean
+      fits. After the fold models of the first dealing, on the searched list, Training fits the
+      best configuration's fold models on every further dealing too ((R − 1) · K more fits),
+      before the `unused` rule narrows the list, and compares their mean
       fold loss on `score_raw` over every dealing, as FLAML averages a trial, with the best
       trial's (`check_judged_model`). The two agree when they differ by at most 1e-6, taken
       relative to the loss above a loss of 1 (`LOSS_TOLERANCE` · max(1, loss)); XGBoost's
@@ -465,7 +505,7 @@ The encoder's codes, the four families' functions, their formats and the loader'
     seconds; a chart draws the best fold metric so far against the cumulative seconds, one line
     per family. A quick run thereby tells a person how to spend a main run's budget through
     `training.trials`; seconds enter no hash and no test. `check_search` also fails loud when a
-    family logged no trial or, under a trial budget, a count other than its budget.
+    family logged no trial or, under a trial budget, a count other than its (raised) budget.
 15. **The best family and configuration** are the lowest mean fold loss over every family's
     best trial, the list's order deciding a tie.
 16. **The class-weight names are refused** in `training.search_space` at load, in any case:
@@ -478,19 +518,21 @@ The encoder's codes, the four families' functions, their formats and the loader'
     negative_downsampling`.
 
 ### Selection
-Automated selection runs at every level, on the train split only, before the search (D-140 (e)),
-in two parts: the screen (the train statistics, the cluster rule and the floor) fits no model
-and runs before the run number, so a screen that leaves no feature takes none; importance
-pruning fits models and runs after it. Boosted trees lose little accuracy to irrelevant
+Automated selection runs at every level, on the train split only (D-140 (e)), in three parts:
+the screen (the train statistics, the floor, then the cluster rule) fits no model and runs
+before the run number, so a screen that leaves no feature takes none; importance pruning fits
+models and runs after it, before the search; the `unused` rule runs on the final model, after
+the search. Boosted trees lose little accuracy to irrelevant
 features (0.004–0.008 AUC to 390 noise columns, measured [Grinsztajn22]); selection pays in
 search time, which grows in a straight line with the features, and in a sign-off list a person
 can defend.
-1. **Three rules, in this order:**
-   1. **The cluster rule** (`training.selection.cluster`): one representative per redundancy
-      cluster of the feature ledger (`cluster`, label-free but computed with test clients, so the
-      ranking inside a cluster is on the train split only, D-030). The members it drops are
-      recorded under the representative's `represents`.
-   2. **The floor** (`training.selection.floor_z`, default 2): a feature passes when its train
+1. **Four rules, in this order** (`RULES`), each on what the one before left; a feature one
+   rule drops is not judged by the later ones. The floor comes before the cluster rule so that
+   a cluster is represented by a member that passed the floor. With the cluster rule first, a
+   cluster's representative could fail the floor while another member would have passed (on
+   its own SE, or on its nulls), and the whole cluster was lost: 2 of 20 representatives in the
+   dev run `r002`.
+   1. **The floor** (`training.selection.floor_z`, default 2): a feature passes when its train
       concordance, or its null indicator's (`null_concordance`, on every train row), is at least
       0.5 + z · SE, each with its own SE on effective train clients as EDA's rules read it
       (about 0.509 at 3,870 events, 0.533 at 300). The value is tested first; the floor row's
@@ -511,21 +553,26 @@ can defend.
         feature's null share on the train rows: the tie correction of a two-valued feature.
         Without it the test could not pass at a rare null share. The SE floor of 0.005 stays,
         which sets the bar at about 1% nulls.
-      - **One null pattern clears at most one feature.** The features whose nulls fall on the
-        same train rows (`null_pattern`, a digest of the null mask in the train statistics)
-        share one null indicator and form a group. When no member passes on its value and the
-        indicator clears, the member with the highest value passes on the nulls (`cleared_by`
+      - **One null pattern clears at most one feature.** The common case is a source unfilled
+        for some clients: every column of that source then has the same nulls, so "has no data
+        in this source" is one piece of information, however many columns carry it. The
+        features whose nulls fall on the same train rows (`null_pattern`, a digest of the null
+        mask in the train statistics) share one null indicator and form a group. A member whose
+        value has signal passes as always. Of the members whose values have none, at most one
+        is let in for the nulls' sake, and only when the nulls predict and no member passed on
+        its value (one that did already carries the same nulls into the model). The one let in
+        is the member with the highest train concordance, a tie to the first (`cleared_by`
         `null_concordance`); the others are dropped with `represented_by` naming it. When a
-        member passes on its value, the pattern is already in the model through it: no other
-        member clears on the nulls, and each failing one is dropped with `represented_by`
-        naming the value-passing member with the highest value. On the synthetic data "fewer
-        than six months on the book" makes every six-month rollup null on the same rows, and
-        without the rule ten features passed on that one pattern whatever their values.
+        member passed on its value, each failing member is dropped with `represented_by`
+        naming the value-passing member with the highest value. The masks must be equal row
+        for row: one differing row makes two patterns. On the synthetic data "fewer than six
+        months on the book" makes every six-month rollup null on the same rows, and without
+        the rule ten features passed on that one pattern whatever their values.
       - **When to lower it.** The default suits many candidates and plenty of events. With few
         converting train clients the floor is high and drops real but weak features often,
         and a use case with few, expert-chosen candidates (corporate) loses more by a wrong
         drop than by a kept noise feature: below about 300 converting train clients set
-        `floor_z` to 1 or `null` and rely on kept features and pruning. The value is never
+        `floor_z` to 1 or `null` and rely on protected features and pruning. The value is never
         derived from the event count: a person sets it. The floor is a two-sided test: the
         concordance has its direction folded out, so a noise feature passes when it lands far
         enough from 0.5 on either side. The chance that a feature is dropped at z = 2, by its
@@ -545,57 +592,207 @@ can defend.
         1 to 50% nulls at z = 2; at z = 1, 21% and up to 38% at 50% nulls. That was measured
         before the tie correction and the pattern rule and has not been measured again since.
         At z = 1 and 100 converting clients a true 0.55 is dropped about one time in four.
+   2. **The cluster rule** (`training.selection.cluster`): one representative per redundancy
+      cluster of the feature ledger, among the features the floor left (`cluster`, label-free
+      but computed with test clients, so the ranking inside a cluster is on the train split
+      only, D-030). The representative is the member with the highest train value, protected or
+      not, a tie to the first. The other members are dropped with `represented_by` naming it,
+      and recorded under the representative's `represents`; a protected one stays, as
+      `protected`. So a cluster with a weaker protected member keeps two: the protected one
+      and the strongest, since a person's preference should not cost the model its best
+      member.
+      - **A null pattern the floor acted on survives the rule.** The clusters are built on
+        the values, not on the nulls, so a representative can have other nulls than the member
+        it replaces. Where the floor dropped members naming a pattern's carrier, or let a
+        member in on its nulls, it did so on the promise that the carrier brings the pattern
+        into the model. When the cluster rule would drop every member left of such a pattern,
+        the one with the highest value stays (`passed`, `cleared_by` `null_pattern`) beside
+        its cluster's representative. A pattern whose members all passed on their own values
+        was promised nothing: two cluster twins with their own null masks are one feature
+        after the rule, as before.
    3. **Importance pruning** (`training.selection.prune`): does the model still need the feature
-      once the others are there?
+      once the others are there? (item 4)
+   4. **The `unused` rule**, the second half of importance pruning: no switch of its own, it runs
+      when `training.selection.prune` is on (item 5).
 2. **Train-split statistics only,** on the train frame as collected: a rank statistic is
    unbiased under label-dependent sampling. Each feature's cells are built in pandas from its
    encoded column and read by the statistics engine EDA uses (`train_statistics`). EDA's
    all-client ranking and its `non_monotone` mark are never read (D-030); the per-run ledger
    shows EDA's direction and mark beside the model's for display and the wrong-sign warning
    only.
-3. **A `keep` is measured, never dropped:** a kept feature shows its value and whether the rule
-   would have dropped it; it stays a cluster member, so the representative is chosen with it in
-   the comparison, and both stay when the kept one loses.
+3. **Protected features are measured, never dropped.** `protected_features(cfg)` is
+   `features.kept` (the audit log's `keep`) plus the config list `training.selection.protect`.
+   Every rule measures a protected feature and records `protected` where it would have dropped
+   it; none drops it. `protect` is for a feature the user or the business prefers in the model,
+   without an audit-log entry. Neither protects against an open flag, an exclude or an
+   automatic exclusion: a protected name outside the feature set in force gives the warning
+   `protected_feature_not_in_force` with each name's verdict, and a `protect` name that is no
+   candidate is refused by the gate, in the same check as `training.monotone` and
+   `features.order`.
 4. **The pruning, step by step:**
-   1. Add five seeded columns of random numbers to the encoded train frame.
-   2. Fit the K fold models (the first dealing) with LightGBM, whatever families are searched,
-      under the run's constraints, at the pruning's own size. P being the columns with the noise
-      columns: 4 leaves, ⌈10 · P / 3⌉ trees and `colsample_bytree` = 3 / P, at LightGBM's
-      default rate (0.1) and leaf size (20). Each tree is offered three columns, one per split,
-      and each column about ten trees; LightGBM rounds the share times the columns to the
-      nearest whole count, never below one. Take each feature's out-of-fold contribution share.
-   3. A feature whose share is not above the best noise column's is dropped. A person's `keep`
-      is what protects a feature: a kept feature the rule would drop stays, as `protected`. A
-      best noise share of exactly 0 means no noise column got a split, so nothing was compared
-      with noise: pruning then drops nothing and the run warns. A pruning that would drop every
-      feature fails loud.
-   4. No noise column leaves the function; the search runs on what is left.
+   1. Each of ten draws (`PRUNE_DRAWS`) appends five new columns of uniform random numbers to
+      the encoded train frame (`NOISE_COLUMNS`, drawn with the seed `[training.seed, draw]`).
+   2. It fits the K fold models (the first dealing) with LightGBM, whatever families are
+      searched, under the run's constraints, at the pruning's own size and the tree seed
+      `training.seed + draw`. P being the columns with the noise columns: 4 leaves,
+      ⌈10 · P / 3⌉ trees and `colsample_bytree` = 3 / P, at LightGBM's default rate (0.1) and
+      leaf size (20). Each tree is offered three columns, one per split, and each column about
+      ten trees; LightGBM rounds the share times the columns to the nearest whole count, never
+      below one. A column's out-of-fold contribution share is its mean absolute contribution
+      divided by the sum over every column.
+   3. A feature scores a hit in the draw when its share is above the draw's best noise share. A
+      draw whose best noise share is 0 got no split on any noise column, so it compared nothing
+      with noise and counts as a hit for every feature. The warning
+      `pruning_without_yardstick` fires when that happened in any draw and gives the count for
+      the noise drawn per row and per client (`empty_draws`); from seven such draws per row on,
+      pruning drops nothing.
+   4. A feature passes with at least seven hits (`PRUNE_HITS`), else it is dropped (`protected`
+      when protected). A pruning that would drop every feature fails loud. The prune row's
+      `value` is the mean share over the draws and `threshold` the mean best noise share, so
+      `hits`, not the value against the threshold, is what decided.
+   5. No noise column leaves the function; the search runs on what is left.
+
+   **What the rule guarantees, and what it does not.** A column no better than noise is one of
+   six exchangeable columns in a draw, so it beats the best of the five noise columns in one
+   draw in six. Its hits are not independent: the ten draws share the column and the target and
+   redraw only the noise and the tree seed, so a noise column that happens to fit the target
+   keeps scoring. The ten draws therefore take the seed out of the verdict, where a single
+   draw kept or dropped a weak real feature by the seed (a verdict flipped under another seed
+   for 99 of 660 simulated columns with one draw, for 33 with ten); they do not make a kept
+   noise column much rarer. Measured on a replica of the rule at 7 hits (30 simulated panels of
+   1,600 to 4,000 clients × 6 periods with 460 to 1,130 events; 9 real features and 46 columns
+   unrelated to the target each; at 5 hits the ML audit's 20 panels gave the same rates):
+
+   | Column | Kept by pruning |
+   |---|---|
+   | Unrelated, numeric, drawn per row | 5.7% (48 of 839), about one in eighteen; a single draw: 15% |
+   | Unrelated, constant within a client | 20% (60 of 300) |
+   | Unrelated, a flag set on 5% of rows | 0 of 180 |
+   | Unrelated, and it had cleared the floor on the same rows | 58 of 68 |
+   | Real, an AUC of 0.57 and above | 150 of 150 |
+   | Real, an AUC of about 0.54 | 49 of 60 |
+   | Real, an AUC of about 0.52 | 24 of 60 |
+
+   So pruning removes most columns unrelated to the target, not all, and little of what the
+   floor let through by chance: the floor and pruning read the same train labels, and what
+   fooled one fools the other. Only rows the selection never saw can tell, which is
+   Evaluation's importance on test rows (a feature with no measurable loss when shuffled).
+
+   **The constants are a trade-off,** measured on the same panels. The lever for a lower rate
+   of kept noise is the number of noise columns per draw (a noise column beats the best of m
+   in one draw in m + 1), and its price is weak real features:
+
+   | Noise columns × draws, kept at | Unrelated, per row | Unrelated, per client | Unrelated, cleared the floor | Real, AUC 0.54 | Real, AUC 0.52 | Time |
+   |---|---|---|---|---|---|---|
+   | 5 × 10, 7 hits (built) | 5.7% | 20% | 58 of 68 | 49 of 60 | 24 of 60 | 1.00 |
+   | 5 × 10, 5 hits (the bar until 2026-12-10) | 11.3% | 29% | 68 of 68 | 55 of 60 | 33 of 60 | 1.00 |
+   | 5 × 1, 1 hit | 14.9% | 38% | 61 of 68 | 55 of 60 | 36 of 60 | 0.10 |
+   | 5 × 10, 8 hits | 4.3% | 15% | 52 of 68 | 48 of 60 | 22 of 60 | 1.00 |
+   | 15 × 5, 3 hits | 3.3% | 15% | 54 of 68 | 48 of 60 | 24 of 60 | 0.59 |
+   | 25 × 4, 3 hits | 1.0% | 6% | 21 of 68 | 28 of 60 | 14 of 60 | 0.54 |
+   | 45 × 3, 2 hits | 1.1% | 6% | 37 of 68 | 40 of 60 | 20 of 60 | 0.51 |
+   | 45 × 1, 1 hit | 2.1% | 7% | 45 of 68 | 41 of 60 | 17 of 60 | 0.17 |
+
+   The bar is 7 hits (the EDS, 2026-12-10) and the other constants stay (the EDS, 2026-12-09):
+   against 5 hits it halves the kept noise and still keeps every real feature from an AUC of
+   0.57, at the price of the weakest real ones. On run `r003`, against the synthetic data's
+   truth, 7 hits left 36 of 40 features and lost none of the 13 with true signal of their own.
+   Making the constants config fields is on the Phase 3 wishlist
+   (`docs/roadmap.md`). The measurement's limits: the replica prunes every column, where a run
+   prunes what the floor left; 61 of the 68 floor-clearing columns were picked from a larger
+   pool to reach that count; the panels are smaller than a bank's; the per-client pass was
+   not run.
+
+   A feature that beats the noise in a given share of its draws is kept about this often (a
+   binomial count, right because it conditions on the feature):
+
+   | Beats the noise in | Kept |
+   |---|---|
+   | 80% of draws | 88% |
+   | 60% | 38% |
+   | 50% | 17% |
+   | 40% | 5% |
+   | 30% | 1% |
+
+   A feature that passed with 7 or 8 hits, or with `client_hits` below seven, is on the margin
+   and the selection view lists it (item 6); nobody has to know which feature is real.
+   **The choices:** five noise columns, so the bar is the best of five, about the noise's 83rd
+   percentile; ten draws, whose cost is ten pruning fits per pass; seven hits, for the error
+   rates above.
+
+   **What it does not fix.** A flag set on few rows is under-rated by the measure itself: the
+   mean absolute contribution weighs it by how often it is set. A pair that works only together
+   is not seen. Both are for a `keep` or `protect`.
+
+   **The per-client measurement decides nothing.** The same ten draws run a second time with
+   the noise drawn once per client (seed `[training.seed, draw, 1]`, the same tree seeds) and
+   repeated on the client's rows; their hits are the prune row's `client_hits`. Per-row noise
+   decides. A feature that is the same on every row of a client can collect gain that per-row
+   noise cannot, so the per-client bar is the fair one for such a feature and too strict for
+   one that changes by period. The warning
+   `pruning_differs_per_client` fires when the final features with `client_hits` below seven
+   hold together at least 5% (`CLIENT_NOISE_SHARE`) of the final model's out-of-fold
+   contribution share, and names them with both hit counts. It doubles the pruning time and is
+   a candidate for simplification ([roadmap](../roadmap.md#backlog)).
 
    **Why this size.** A pruning model at the search's start size (50 trees of 4 leaves) could
    not split every column of a wide frame, so on simulated frames with 1,000 or more events the
-   best noise share was 0 in most cases and every unsplit real feature was dropped; at about ten
-   offers per column the zero case occurred in 0 of 31 cases. The price is that about 13% of
-   pure-noise columns survive pruning, and in a run the floor has removed most junk before it.
-   In four cases at about 1,000 events and 400 columns pruning dropped 217 weak real features in
-   all, and that did not hurt a model of realistic size.
+   best noise share was 0 in most cases and every unsplit real feature looked like noise; at
+   about ten offers per column the zero case occurred in 0 of 31 cases. In a run the floor has
+   removed most junk before pruning.
 
-   Pruning costs one round of K fits, and its tree count grows with the columns (334 trees at
-   P = 100); its seconds are still to read ([below](#open-questions)).
-5. **Every drop is a row of the per-run ledger** with the rule, its value and its threshold, and
-   nothing else records it: no audit-log entry is written, because a drop shapes no later input
-   (the next run recomputes its own, D-125). The config holds only the rules, so a rerun on
-   unchanged data gives the same drops (D-043).
-6. **Final features** = the feature set in force minus the drops. Columns another use case's
+   **The cost.** Each draw is one round of K fits whose tree count grows with the columns (334
+   trees at P = 100), so pruning costs twenty rounds: ten draws, per row and per client.
+   Measured on the development machine: a test frame of 30,000 rows × 50 features takes 41.9 s
+   for both passes at one thread, against 2.0 s for one draw of one pass. The time at bank size
+   is unverified; each run records it in `training.json` (`timings.seconds.selection`).
+5. **The `unused` rule, step by step** (`drop_unused_features`), after the search and the
+   judged-model check, which stay on the searched list, the list FLAML judged:
+   1. The final model is fitted on every train row at the kept configuration.
+   2. A feature it never splits on (`features_in_model`) is dropped, `protected` when protected;
+      a model that splits on no feature fails loud.
+   3. When it dropped any, the parameters are rebuilt for the narrower frame
+      (`rebuild_parameters`) and the final model is fitted again, until every feature left has
+      a split or is protected.
+   4. The first dealing's fold models are then fitted again on the final list, so the
+      out-of-fold margins and contributions, the calibration, drop and refit, the bundle and
+      the per-run ledger are all the final list's.
+
+   **Why:** such a feature changed no score in the fit that dropped it, and scoring needs fewer
+   columns (on `r003`, 6 of 40, the R² against the synthetic data's truth unchanged). With
+   every column offered to every tree the refit is the same model; with column sampling below
+   1 it is a new draw (T53): it can leave further features without a split, which the next
+   fit drops, and the fold loss moves a little either way. The judged-model check stays on the
+   searched list, so `training.json`'s `judged_model` also holds `searched_features`,
+   `final_features` and `final_list_loss` (the final list's first-dealing fold loss on the
+   uncalibrated score), and the run prints that loss when the lists differ. The rule's row per feature has `value` the feature's gain share in the fit that
+   decided it and `threshold` 0; the run's log has the entry `selection_unused` (`entered`,
+   `final`, `dropped`, `fits`). The refits are in the `final_fit` lap of `training.json`'s
+   `timings`, the second fold fit in `out_of_fold`. With pruning off the rule does not run, and
+   a final feature without a split gives the warning `feature_without_split`, as a protected one
+   left without a split does.
+6. **Every drop is a row of the `selection` table** with the rule, its value and its threshold
+   (on a prune row also `hits` and `client_hits`), carried into the per-run ledger, and nothing
+   else records it: no audit-log entry is written, because a drop shapes no later input (the next
+   run recomputes its own, D-125). The config holds only the rules, so a rerun on unchanged
+   data gives the same drops (D-043). The selection view in notebook 04 counts the features per
+   rule and outcome and lists the dropped ones with `hits` and `client_hits`. When pruning ran,
+   a table follows of the features it passed on the margin, with `hits` below nine of ten
+   (`MARGIN_HITS`) or `client_hits` below seven (absent when there is none), then a line stating
+   the pruning rule.
+7. **Final features** = the feature set in force minus the drops. Columns another use case's
    target was built from are ordinary candidates; Feature Checks' leakage step and the floor are
    their guards.
 
 ### Fold models and calibration
 1. **K fold models** at the chosen family and configuration, each fitted on K − 1 folds of the
    first dealing and scoring the fold it did not see, under the run's constraints; they give the
-   out-of-fold margins and contributions and are discarded (D-094 (b)). Under
-   `training.fold_repeats` the further dealings' fold models serve the judged-model check only
-   ([the search](#the-search), item 12). Calibration is fitted on
-   these out-of-fold margins inside train, never on test or validation (§4.7).
+   out-of-fold margins and contributions and are discarded (D-094 (b)). They are fitted on the
+   searched list for the judged-model check and fitted again on the final list when the
+   `unused` rule dropped features ([selection](#selection), item 5); the out-of-fold numbers are
+   the final list's. Under `training.fold_repeats` the further dealings' fold models serve the
+   judged-model check only ([the search](#the-search), item 12). Calibration is fitted on
+   the final list's out-of-fold margins inside train, never on test or validation (§4.7).
 2. **The method follows the decision** (D-049): binary `platt` for a `probability` decision,
    `none` otherwise, and a person may set `platt`, `beta` or `none`; regression `mean` for
    `tweedie` and `poisson`, `none` for the other objectives. Following the decision, not the
@@ -668,28 +865,44 @@ can defend.
 ### Drop and refit
 1. **What it measures:** what the other features cannot replace. A feature whose signal a
    redundant partner carries loses little when it is dropped, which neither the contribution
-   share nor permutation importance shows. A redundancy cluster is the unit, since its members
-   stand in for each other; a final feature without a cluster is a cluster of its own.
-2. **What is refitted** (`drop_and_refit`, after the fold models and the calibration, before
-   the final fit): for each of the 20 clusters with the largest out-of-fold contribution share
-   among the final features (`DROP_REFIT_TOP`; the members' summed share), the kept family's
-   fold models of the first dealing are refitted without the cluster's members. They run at
-   the kept configuration, with the family's fixed parameters recomputed for the smaller frame
-   (its encoder, constraints and categoricals) and without contributions (`fit_fold_models(…,
-   explain=False)`).
-3. **The numbers**, one row per refitted cluster, the largest share first (the `drop_refit`
-   table, [what Training writes](#what-training-writes)): `loss` is the kept model's
-   out-of-fold loss on the uncalibrated score, the score the search judged a trial on, as the
-   mean over the folds; `loss_change` is the mean over the folds of the loss without the
-   cluster minus the loss with it, paired by fold, and `loss_change_sd` their standard
-   deviation; `folds` is K. A positive change means the model is worse without the cluster.
-4. **Evidence for a person only:** nothing is chosen on it, so it is no second pruning and no
+   share nor permutation importance shows.
+2. **Two levels** (`LOSS_LEVELS`), so a feature that reads as replaceable alone shows whether
+   its family is:
+   - `cluster`: a redundancy cluster of the feature ledger among the final features, since its
+     members stand in for each other; after the cluster rule mostly one feature, and a final
+     feature without a cluster is a cluster of its own;
+   - `family`: final features whose association on the train rows reaches 0.7
+     (`FAMILY_ASSOCIATION`, average linkage; `association_table` on its seeded 50,000 train
+     rows: Spearman between numeric and ordered features, Cramér's V and η with an unordered
+     one); a feature without a partner is a family of one.
+
+   On `r003`, against the synthetic data's truth, two `outflow_casa_cnt` features lose 0.0010
+   of the true R² one at a time and 0.0034 together, so per cluster each reads replaceable
+   where their family is not. 0.7 gave 7 families over 19 of 40 features there; at 0.5 the
+   largest drivers merged into wide families.
+3. **What is refitted** (`drop_and_refit`, after the out-of-fold fit and the calibration,
+   before the bundle): per level the 20 units with the largest out-of-fold contribution share
+   among the final features (`DROP_REFIT_TOP`; the members' summed share); for each, the kept
+   family's fold models of the first dealing are refitted without the unit's members. A
+   member set both levels hold is refitted once, and a unit that holds every final feature
+   gets no row. They run at the kept configuration, with the family's fixed parameters
+   recomputed for the smaller frame (its encoder, constraints and categoricals) and without
+   contributions (`fit_fold_models(…, explain=False)`).
+4. **The numbers**, one row per refitted unit, the cluster rows then the family rows, each
+   level's largest share first (the `drop_refit` table, [what Training
+   writes](#what-training-writes)): `loss` is the kept model's out-of-fold loss on the
+   uncalibrated score, the score the search judged a trial on, as the mean over the folds;
+   `loss_change` is the mean over the folds of the loss without the unit minus the loss with
+   it, paired by fold, and `loss_change_sd` their standard deviation; `folds` is K. A positive
+   change means the model is worse without the unit.
+5. **Evidence for a person only:** nothing is chosen on it, so it is no second pruning and no
    selection outside train (§4.4). It reads the train split only and has no config switch.
    A model of one cluster writes the empty table, since dropping it would leave no feature.
-5. **Its cost** is K fits of the kept model per cluster, so at most 20 · K; the seconds are
-   the `drop_refit` lap of `training.json`'s `timings`, and the run prints them.
-6. **Where it shows:** Evaluation's importance view draws it beside the contribution share and
-   permutation importance ([evaluation](evaluation.md#the-explanation-tables)).
+6. **Its cost** is K fits of the kept model per unit, so at most 40 · K and usually far fewer,
+   since a feature alone is often both its cluster and its family; the seconds are the
+   `drop_refit` lap of `training.json`'s `timings`, and the run prints them.
+7. **Where it shows:** Evaluation's importance view draws it beside the contribution share and
+   permutation importance, per level ([evaluation](evaluation.md#the-explanation-tables)).
 
 ### Monotone constraints
 1. **A person declares them,** `training.monotone: {income: increasing, utilisation:
@@ -709,7 +922,8 @@ can defend.
    from the sign-off table (`wrong_sign_warnings`), so it covers the model's features only, and
    shows in the run's warnings and under the sign-off view. It never refuses: the person may
    know more than the window shows.
-6. **A constraint protects nothing from selection;** `keep` does. A constrained feature that is
+6. **A constraint protects nothing from selection;** a `keep` or `training.selection.protect`
+   does. A constrained feature that is
    held or dropped is listed as "declared, not in the model".
 7. **The grid check:** right after the self-check, the bundle reloaded from disk is swept over a
    grid on 200 rows for each constrained feature, and Training fails loud on any step in the
@@ -724,8 +938,9 @@ can defend.
 
 ### The final fit and the bundle
 1. **The final model** is `FAMILIES[family].fit` on every train row as trained, at the best
-   configuration with the fixed parameters; it equals FLAML's own refit on the encoded frame
-   (bit for bit for LightGBM and both XGBoost variants, measured).
+   configuration with the fixed parameters, on the final list the `unused` rule left
+   ([selection](#selection), item 5); before that rule drops anything it equals FLAML's own
+   refit on the encoded frame (bit for bit for LightGBM and both XGBoost variants, measured).
 2. **The booster's feature names** equal the final list, else Training fails loud (D-094 (a)).
 3. **The in-sample AUC** (the concordance for regression) on the rows the model was fitted on is
    stored for the train–test gap Evaluation shows (D-106), and so is each train row's in-sample
@@ -739,11 +954,12 @@ can defend.
 
 ### What Training writes
 The run folder's layout is [model bundle](model_bundle.md#the-run-folder)'s. Training writes:
-1. `run.json` first, through `create_run` (step 2 of the flow), never again.
-2. `bundle/` (step 6).
+1. `run.json` first, through `create_run` (step 3 of the flow), never again.
+2. `bundle/` (step 9).
 3. `ledger_run.parquet` with its sidecar ([feature ledger](feature_ledger.md#the-per-run-part)),
-   at `ledger_run_schema_version` 3. It adds one warning to the run's, a final feature the
-   final model never split on (`feature_without_split`).
+   at `ledger_run_schema_version` 5. It adds one warning to the run's, a final feature the
+   final model never split on (`feature_without_split`): a protected one, or any when pruning
+   is off, since the `unused` rule drops the others.
 4. `analysis/`, the run's own copy of what it read from EDA and Feature Checks, so an EDA rerun
    never changes this run (D-139 (b)). The copy has its own format, `analysis_copy_schema_version` 1
    (`ANALYSIS_COPY_SCHEMA_VERSION`), and `save_analysis` writes exactly the columns
@@ -760,10 +976,10 @@ The run folder's layout is [model bundle](model_bundle.md#the-run-folder)'s. Tra
      runs readable. A copy of another version, or without one, is refused with "train the run
      again".
 5. `training/`, last, through a temporary folder like every stage folder (D-136):
-   - `training.json`, at Training's stage format 3 (`STAGE_SCHEMA_VERSIONS["training"]` in
-     `artifacts.py`): the warnings as records, the `analysis/` copy's name and the `drop_refit`
-     table. A run trained before is trained again: the reader refuses its `training.json`,
-     naming the version and the rerun. Its keys:
+   - `training.json`, at Training's stage format 5 (`STAGE_SCHEMA_VERSIONS["training"]` in
+     `artifacts.py`): the warnings as records, the `analysis/` copy's name, the `drop_refit`
+     table with its `level` and the `unused` rule's rows. A run trained before is trained
+     again: the reader refuses its `training.json`, naming the version and the rerun. Its keys:
 
      | Key | Holds |
      |---|---|
@@ -778,22 +994,23 @@ The run folder's layout is [model bundle](model_bundle.md#the-run-folder)'s. Tra
      | `final_features` | the final list, in the model's order |
      | `sampling`, `folds` | the frames' sampling record and fold counts |
      | `reproducible_to` | `model`, or `recipe` under a time budget |
-     | `judged_model` | `dealings`, `search_loss`, `fold_models_loss`, `agrees` ([the search](#the-search), item 12) |
+     | `judged_model` | `dealings`, `search_loss`, `fold_models_loss`, `agrees`, on the searched list ([the search](#the-search), item 12); then `searched_features`, `final_features` and `final_list_loss` ([selection](#selection), item 5) |
+     | `pruning` | the code's constants the selection ran with: `draws`, `hits` |
      | `threads`, `library_versions` | the thread count of every fit and predict; the versions of `flaml`, `lightgbm`, `xgboost`, `catboost`, `numpy` and `scikit-learn` |
      | `warnings` | every warning record of the run, in the order they fired ([Training's warnings](#trainings-warnings)) |
-     | `timings` | `seconds`, per step: `frames` (the opening: the gate, the collect, the encoder and the screen), `selection` (pruning), `search`, `fold_models` (every dealing's, with the calibration), `drop_refit`, `final_fit`, `bundle` (with the self-check and the grid check), `ledger_and_analysis`, `tables` (the tables, `training.json`'s content and the views) |
+     | `timings` | `seconds`, per step: `frames` (the opening: the gate, the collect, the encoder and the screen), `selection` (pruning, both passes), `search`, `fold_models` (every dealing's, on the searched list), `final_fit` (with the `unused` rule's refits), `out_of_fold` (the first dealing's fold models fitted again on the final list, and the calibration), `drop_refit`, `bundle` (with the self-check and the grid check), `ledger_and_analysis`, `tables` (the tables, `training.json`'s content and the views) |
 
    - `tables/`:
 
      | Table | Grain | Columns |
      |---|---|---|
      | `trials` | one row per trial and family | `family, trial, fold_loss, seconds, improving, configuration` ([the search](#the-search), item 14) |
-     | `selection` | one row per feature and rule | `feature, rule, value, threshold, outcome, represented_by` (on a dropped row, the feature it went to: a `cluster` drop's representative, a `floor` drop's member that carries its null pattern, when one does; else null), `cleared_by` (on a `floor` row that passed, the statistic that cleared, else null) |
+     | `selection` | one row per feature and rule, the rules in run order (`floor`, `cluster`, `prune`, `unused`; an `unused` row's `value` is the gain share in the fit that decided the feature, `threshold` 0) | `feature, rule, value, threshold, outcome, represented_by` (on a dropped row, the feature it went to: a `floor` drop's member that carries its null pattern, when one does, a `cluster` drop's representative; else null), `cleared_by` (on a `floor` row that passed, the statistic that cleared, else null), `hits, client_hits` (nullable integers, on a `prune` row: the draws the feature beat the best noise column in, the noise drawn per row and per client; else null) |
      | `oof` | one row per train row as trained | `unit_id, period, cv_fold, target, margin, score_raw, score`, `score_in_sample` (the final model's score on the row it was fitted on) |
      | `explanation_sample` | one row per sampled train row: 5,000 seeded rows, or every row when train has fewer | `unit_id, period`, the final features' raw values, `<feature>__contribution` per feature (out of fold), `base_value` |
      | `calibration` | one row per method the task fits | `method, chosen, parameters` (JSON text), `oof_loss` (the task's calibration loss: binary's log loss, null for regression), `true_rate, sampled_rate, offset`, and for regression `factor, factor_low, factor_high, half_total_rows`; null where a column does not apply |
      | `signoff` | one row per feature | [below](#the-sign-off-view) |
-     | `drop_refit` | one row per refitted cluster, the largest contribution share first; empty for a model of one cluster | `cluster` (null for a feature alone), `members` (list), `contribution_share, loss, loss_change, loss_change_sd, folds` ([drop and refit](#drop-and-refit)) |
+     | `drop_refit` | one row per refitted unit, the cluster rows then the family rows, each level's largest contribution share first; empty for a model of one cluster | `level` (`cluster` or `family`), `cluster` (the ledger's number; null for a feature alone and on a family row), `members` (list), `contribution_share, loss, loss_change, loss_change_sd, folds` ([drop and refit](#drop-and-refit)) |
 
      Under `negative_downsampling` the `oof` rows and their `target` are at the sampled rate,
      while `score` is at the true rate (the offset applied), so `score` and `target` do not
@@ -826,17 +1043,22 @@ them in the order a run reaches them; Evaluation's own are
 
 | Code | When it fires (values) | What to do |
 |---|---|---|
+| `protected_feature_not_in_force` | a protected feature (a `keep` or `training.selection.protect`) is outside the feature set in force; protection holds against selection's rules only (`verdicts`: per feature, its verdict) | decide each held feature's open flag with a `keep` or an `exclude`, or remove the name from `training.selection.protect` |
 | `held_features_in_training` | features Feature Checks' run held are in force without a decision, since a `revert` undid their flags (`features`) | rerun `feature_checks` to hold them again, or record a `keep` or an `exclude` for each |
 | `ordered_without_train_null` | an ordered feature has no null in train, so a null or an unseen level at scoring is a value the model never saw (`features`) | list every level the source can deliver in `features.order`; check upstream that they cannot arrive null |
 | `time_budget_set` | `training.time_budget_s` is set, so the run is reproducible to the recipe, not the model (`time_budget_s`) | leave `training.time_budget_s` unset; `training.max_iter` (or `training.trials`) is then the only budget |
+| `trials_raised_to_two` | the budget leaves a family one trial or none, so it runs two, since on one trial FLAML judges nothing (`families`, `asked`, `total`, `trials` per family) | raise `training.max_iter`, list fewer families in `training.estimator_list`, or set `training.trials` |
 | `few_events_in_train` | the train split holds fewer than 100 converting clients or 200 events (`clients`, `rows`, the two thresholds) | set `training.fold_repeats: 3`, keep the trial budget small, read differences between runs against their intervals |
-| `pruning_without_yardstick` | no noise column got a split, so pruning compared nothing with noise and dropped nothing (`features`) | read the contribution shares in the sign-off table; `exclude` each feature the model does not need |
+| `pruning_without_yardstick` | in some pruning draws, with the noise drawn per row or per client, no noise column got a split, so those draws compared nothing with noise and counted a hit for every feature; from seven such draws per row on, pruning drops nothing (`empty_draws` `{"row": n, "client": n}`, `draws`, `features`) | read the contribution shares in the sign-off table; `exclude` each feature the model does not need |
 | `constrained_nulls_in_catboost` | a constrained final feature has nulls in train and `catboost` is searched; CatBoost counts a null as the smallest value (`features`) | compare CatBoost's best fold metric with the other families', or take it out of `training.estimator_list` |
+| `search_not_at_starts` | a family's trial 1 is not at the declared starts, so FLAML searched from elsewhere and its best trial may be weaker (`family`, `moved`, `starts`) | read the family's FLAML log saved with the run; check every start in `training.search_space` lies inside its range |
+| `search_tried_one_configuration` | a family's trials, more than one, ran one configuration, so it was judged at a single point (`family`, `trials`) | read the family's FLAML log; it fires only for a family with a ranged parameter |
 | `judged_model_differs` | under a time budget, the fold models' loss differs from the loss the search judged the best trial on (`family`, `search_loss`, `fold_models_loss`, `dealings`); under a trial budget this fails loud | leave `training.time_budget_s` unset |
 | `level_factor_undefined` | a regression's level factor is not defined: the target's total, or the predictions', is not positive | check the target and the out-of-fold predictions in the train split |
 | `level_factor_no_interval` | the factor has no interval: some bootstrap replicates drew clients whose predictions total 0 (`factor`, `zero_replicates`) | read the factor in the calibration table; consider a target with more non-zero clients |
 | `level_factor_wide` | the factor's 95% interval is wider than ±5% of it (`factor`, `factor_low`, `factor_high`) | read the factor and its interval in the calibration table; consider a capped target built in the Target Factory |
-| `feature_without_split` | a final feature got no split in the final model; it stays in the bundle's list and changes no score (`features`) | `exclude` each before the sign-off, unless a person wants it in the list |
+| `feature_without_split` | a final feature got no split in the final model: a protected one, or any when pruning is off (the `unused` rule drops the others); it stays in the bundle's list and changes no score (`features`) | `exclude` each before the sign-off, unless a person wants it in the list |
+| `pruning_differs_per_client` | the final features that beat per-client noise in fewer than 7 of 10 draws hold at least 5% of the model's out-of-fold contribution share; the measurement changed nothing (`features`, `share`, `hits`, `client_hits`) | look at the named features that barely change within a client; `exclude` those without a reason to be in the model |
 | `constraint_against_eda` | a model feature's constraint goes against EDA's direction or its `non_monotone` mark (`against`: per feature, the reason); also under the sign-off view | remove a wrong constraint from `training.monotone`, or keep it and say why at the sign-off |
 
 ### The sign-off view
@@ -886,6 +1108,11 @@ them in the order a run reaches them; Evaluation's own are
 - **Ranges and an objective suggested from the data:** an EDA or Feature Checks item (M3/M4).
 - **Fitting the calibrator at the true rate** instead of adding the offset: decided by the oracle
   check under downsampling (M3).
+- **Pruning against each feature's own shuffled copy,** clients shuffled as blocks (the Boruta
+  idea): fair to flags and to per-client-constant features at once, at twice the columns per
+  fit, and it needs its own simulation study.
+- **Pruning on the shares averaged over the draws:** the same cost as the hit count, and no
+  error rate to state.
 
 ### The predefined path (Phase 3)
 A named model family tuned with Optuna (D-020), behind the same `FAMILIES` interface:
@@ -897,39 +1124,51 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
   is built;
 - nulls: a family that imputes fills outside the value range with a missing indicator, never the
   median, since the `nulls_informative` advice ([feature checks](feature_checks.md)) relies on
-  nulls staying a group.
+  nulls staying a group;
+- a linear family, if one comes, shows its coefficients beside the contributions. Today there
+  are none: regression is a continuous target fitted by the same four tree families.
 
 ### Code map
 - `training/search_space.py`: rules as data (`RANGES`, the bounded ranges and starts per
   family; `CONSTANTS`, every other parameter FLAML would search, at the library's default;
   `FLAML_SWITCHES`), `family_space`, `start_configuration`, `fit_parameters`.
-- `training/search.py`: the search's contract: `checked_space`, `check_spaces`,
-  `check_search`, `search_families` (`Search`, whose `recorded_parameters` drop the thread
-  count for the recipe and `training.json`) with `_search_one` per family,
-  `check_judged_model` (`LOSS_TOLERANCE`). `split_budget`, the trial budget per family, is in
-  `config/schema.py`, beside the config fields it reads.
+- `training/search.py`: the search's contract: `checked_space`, `check_spaces` (the names
+  only), `raised_trials_warning`, `check_search` (its refusals and warnings),
+  `search_families` (`Search`, whose `recorded_parameters` drop the thread count for the
+  recipe and `training.json`, and whose `warnings` carry `check_search`'s) with `_search_one`
+  per family, `check_judged_model` (`LOSS_TOLERANCE`), `rebuild_parameters` (the kept
+  configuration's parameters for a narrower frame). `asked_budget` (the trial budget per
+  family as the config asks it) and `split_budget` (as it runs, raised to two) are in
+  `config/schema.py`, beside the config fields they read.
 - `training/automl.py`: FLAML's side: `fold_splitter` (`ClientFolds`), `search_metric`,
   `build_search_space`, `flaml_settings` (`FIT_ARGUMENTS`, `NOT_CONSTANTS`), `SEARCH_FRAMES`
   (the frame each family's search gets), `search_family`, `read_trials`.
-- `training/gate.py`: `read_analysis` (`Analysis`), `check_analysis_columns`, `feature_set`,
-  `check_noise_names`, `check_derived_names`, `check_target_range`, `check_counts`,
-  `check_kinds`, `save_analysis`.
+- `training/gate.py`: `read_analysis` (`Analysis`), `check_analysis_columns`, `feature_set`
+  (`_protected_out_warnings`), `check_reserved_names`, `check_target_range`, `check_panel`,
+  `save_analysis`.
 - `training/train_data.py`: `fit_train_encoder`, `encode_and_screen` (`Screened`),
-  `finish_selection` (`TrainData`); `training/train_statistics.py`: `train_statistics` (its
-  columns `null_se` and `null_pattern` among them); `training/selection.py`: `screen_features`, `prune_features`,
-  `apply_cluster_rule`, `apply_floor` (`_null_carriers`, one null pattern's carrier),
+  `finish_selection` (`TrainData`; `_pruning_warnings`), `drop_unused_features` (the `unused`
+  rule's refits; `_narrowed`); `training/train_statistics.py`:
+  `train_statistics` (its columns `null_se` and `null_pattern` among them);
+  `training/selection.py`: `screen_features`, `protected_features`, `prune_features`,
+  `apply_floor` (`_null_carriers`, one null pattern's carrier; `_cleared_patterns`, the null
+  patterns that clear the floor), `apply_cluster_rule` (`_promised_patterns`, the cleared
+  patterns the floor acted on),
   `prune_by_importance` (`NOISE_COLUMNS`, `PRUNING_MODEL`, `COLUMNS_PER_TREE`,
-  `OFFERS_PER_COLUMN`).
+  `OFFERS_PER_COLUMN`; `_noise_shares` per draw, per row or per client, and `_hits`),
+  `apply_unused_rule`.
 - `training/fold_models.py`: `fit_fold_models` (its `explain` switch), `every_dealing_loss`,
-  `fit_final_model`, `out_of_fold_loss`; `training/drop_refit.py`: `drop_and_refit`
-  (`DROP_REFIT_TOP`); `training/calibrate.py`: `calibrate`; `statistics/calibration.py`:
+  `fit_final_model`, `features_in_model` (the one definition of a feature without a split),
+  `out_of_fold_loss`; `training/drop_refit.py`: `drop_and_refit` (`DROP_REFIT_TOP`),
+  `feature_families`; `training/calibrate.py`: `calibrate`; `statistics/calibration.py`:
   `fit_platt`, `fit_beta`, `prior_shift_offset`, `level_factor`; the calibration entries of
   `TASK_SPECS` in `tasks.py` (`calibration_fits`, `calibration_loss`, and the view's
   `calibration_table_columns` and `calibration_table_caption`); `model/calibration.py`:
   `check_order_kept`, which `calibrate` applies to every fitted method;
   `statistics/losses.py`: `LOSSES`, `metric_loss`, `mean_fold_loss`, `metric_value`,
   `row_concordance`.
-- `training/ledger_run.py`: `build_run_ledger`, `ledger_warnings`, `save_run_ledger`;
+- `training/ledger_run.py`: `build_run_ledger`, `ledger_warnings`, `client_noise_warnings`
+  (`CLIENT_NOISE_SHARE`), `save_run_ledger`;
   `training/signoff.py`: `signoff_table`; `training/tables.py`: `oof_table`,
   `explanation_sample`, `train_metrics`; `training/run_bundle.py`: `write_run_bundle`
   (`SELF_CHECK_ROWS`), the bundle written, reloaded, self-checked and grid-checked.
@@ -938,9 +1177,11 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
   `read_training_tables`, `read_analysis_copy`, `read_run_ledger`, `train_level`,
   `read_in_sample`, `sample_contributions`, and the names both sides share, each defined once
   there (the per-run ledger's `LEDGER_RUN_SCHEMA_VERSION`, `LEDGER_RUN_FILE`, `SIDECAR_FILE`,
-  `RULES`, `OUTCOMES`; the sign-off's `SECTIONS`, `LIST_COLUMNS` and `SIGNOFF_COLUMNS`; the
+  `RULES` in run order, `OUTCOMES`; pruning's `PRUNE_DRAWS` and `PRUNE_HITS`, here because the
+  selection view reads them and importing them from `training.selection` would be circular; the sign-off's `SECTIONS`, `LIST_COLUMNS` and `SIGNOFF_COLUMNS`; the
   calibration table's `CALIBRATION_COLUMNS`; the explanation sample's `EXPLANATION_ROWS`,
-  `CONTRIBUTION_SUFFIX`, `BASE_COLUMN`; drop and refit's `DROP_REFIT_COLUMNS`; the stored
+  `CONTRIBUTION_SUFFIX`, `BASE_COLUMN`; drop and refit's `DROP_REFIT_COLUMNS`, `LOSS_LEVELS`
+  and `FAMILY_ASSOCIATION`; the stored
   names `TRAINING_SIGNOFF`, `TRAINING_TRIALS`, `TRAIN_SAMPLE`, `TRAINING_DROP_REFIT` and
   `CARRIED_TABLES`; the copy's `ANALYSIS_TABLES`,
   `ANALYSIS_FILE`, `ANALYSIS_COPY_SCHEMA_VERSION`, `ANALYSIS_COLUMNS`).
@@ -949,7 +1190,8 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
 - `stage_warnings.py`: `build_warning` (`WARNING_KEYS`), `print_warnings`; Evaluation's
   warnings are built there too.
 - `reporting/training_views.py`: `search_summary`, `search_table`, `search_progress_chart`,
-  `selection_view`, `calibration_view`, `wrong_sign_warnings`, `signoff_view`,
+  `selection_view` (`PRUNING_RULE`; `_margin_block` with `MARGIN_HITS`), `calibration_view`,
+  `wrong_sign_warnings`, `signoff_view`,
   `training_views` (the blocks notebook 04 shows; `search_table` and `signoff_view` are
   Evaluation's report's too); `CALIBRATION_LINES`,
   the calibration view's summary line per task, which stays beside its functions because
@@ -964,7 +1206,8 @@ A named model family tuned with Optuna (D-020), behind the same `FAMILIES` inter
 - Reading order for review: `run_training` and `_open_run` (the chain), `encode_and_screen`,
   `search_families`, `fit_parameters` and `read_trials`, `check_search` and
   `build_search_space` (T39), `check_judged_model` and `every_dealing_loss`,
-  `train_statistics`, `apply_floor`, `prune_by_importance`, `calibrate`, `drop_and_refit`,
+  `train_statistics`, `protected_features`, `apply_floor`, `apply_cluster_rule`,
+  `prune_by_importance`, `client_noise_warnings`, `calibrate`, `drop_and_refit`,
   `signoff_table`.
 
 ### Interface
@@ -981,11 +1224,16 @@ def start_configuration(space: dict[str, dict]) -> dict: ...
 def fit_parameters(fixed: dict, space: dict[str, dict], searched: dict | None = None) -> dict: ...
 def checked_space(family: str, cfg) -> dict[str, dict]: ...
 def check_spaces(cfg) -> None: ...
-def check_search(family: str, trials: pd.DataFrame, starts: dict, budget: int | None) -> None: ...
+def raised_trials_warning(cfg) -> list[dict]: ...
+def check_search(family: str, trials: pd.DataFrame, starts: dict,
+                 budget: int | None) -> list[dict]: ...           # the warnings
 def search_families(X: pd.DataFrame, y: np.ndarray, folds: pd.DataFrame, encoder: dict,
                     monotone: dict[str, str], cfg, threads: int) -> Search: ...
 def check_judged_model(search: Search, own_loss: float, timed: bool,
                        dealings: int) -> tuple[dict, list[dict]]: ...  # the record, the warnings
+def rebuild_parameters(search: Search, encoder: dict, monotone: dict[str, str], cfg,
+                       threads: int) -> dict: ...
+def asked_budget(cfg) -> dict[str, int]: ...                    # config/schema.py
 def split_budget(cfg) -> dict[str, int]: ...                    # config/schema.py
 def fold_splitter(folds: pd.DataFrame) -> ClientFolds: ...
 def search_metric(metric: str) -> str | Callable: ...
@@ -1002,11 +1250,10 @@ def read_analysis(resolved, entity: str, env) -> Analysis: ...
 def check_analysis_columns(analysis: Analysis) -> None: ...
 def feature_set(analysis: Analysis, resolved, entries: list[Entry]
                 ) -> tuple[list[str], dict, list[dict]]: ...
-def check_noise_names(features: list[str], prune: bool) -> None: ...
-def check_derived_names(features: list[str]) -> None: ...
+def check_reserved_names(features: list[str], prune: bool) -> None: ...
 def check_target_range(train: pd.DataFrame, objective: str) -> None: ...
-def check_counts(population: pd.DataFrame, eda_population: list[dict]) -> None: ...
-def check_kinds(ledger: pd.DataFrame, kinds: dict[str, str]) -> None: ...
+def check_panel(population: pd.DataFrame, eda_population: list[dict], ledger: pd.DataFrame,
+                kinds: dict[str, str]) -> None: ...   # one error: six differences, rest counted
 def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None: ...
 
 # train_data.py, train_statistics.py, selection.py
@@ -1016,17 +1263,24 @@ def encode_and_screen(train: pd.DataFrame, encoder: dict, ledger: pd.DataFrame,
                       resolved) -> tuple[Screened, dict, list[dict]]: ...
 def finish_selection(train: pd.DataFrame, encoder: dict, screened: Screened, resolved,
                      threads: int) -> tuple[TrainData, dict, list[dict]]: ...
+def drop_unused_features(data: TrainData, search: Search, final: FinalModel, resolved,
+                         threads: int) -> tuple[TrainData, Search, FinalModel, dict]: ...
+    # the final list's data, search and model, and the log entry `selection_unused`
 def train_statistics(train: pd.DataFrame, X: pd.DataFrame, encoder: dict, cfg) -> pd.DataFrame: ...
 def screen_features(train: pd.DataFrame, X: pd.DataFrame, encoder: dict, analysis: pd.DataFrame,
                     cfg) -> tuple[list[str], pd.DataFrame, pd.DataFrame]: ...
+def protected_features(cfg) -> list[str]: ...
 def prune_features(train: pd.DataFrame, X: pd.DataFrame, encoder: dict, features: list[str],
-                   cfg, threads: int) -> tuple[list[str], pd.DataFrame]: ...
-def apply_cluster_rule(statistics: pd.DataFrame, analysis: pd.DataFrame, features: list[str],
-                       kept: list[str]) -> pd.DataFrame: ...
-def apply_floor(statistics: pd.DataFrame, features: list[str], kept: list[str],
+                   cfg, threads: int) -> tuple[list[str], pd.DataFrame, dict[str, int]]: ...
+    # (final, rows, empty draws {"row": n, "client": n}); prune off: (features, no row, zeros)
+def apply_floor(statistics: pd.DataFrame, features: list[str], protected: list[str],
                 floor_z: float) -> pd.DataFrame: ...
-def prune_by_importance(X: pd.DataFrame, y: np.ndarray, folds: pd.DataFrame, encoder: dict,
-                        kept: list[str], cfg, threads: int) -> pd.DataFrame: ...
+def apply_cluster_rule(statistics: pd.DataFrame, analysis: pd.DataFrame, features: list[str],
+                       protected: list[str], patterns: list[list[str]]) -> pd.DataFrame: ...
+def prune_by_importance(X: pd.DataFrame, y: np.ndarray, folds: pd.DataFrame, clients: np.ndarray,
+                        encoder: dict, protected: list[str], cfg,
+                        threads: int) -> tuple[pd.DataFrame, dict[str, int]]: ...  # rows, empty
+def apply_unused_rule(description: dict, protected: list[str]) -> pd.DataFrame: ...
 
 # fold_models.py, drop_refit.py, calibrate.py, statistics/calibration.py, statistics/losses.py
 def fit_fold_models(X: pd.DataFrame, y: np.ndarray, folds: pd.DataFrame, family: str,
@@ -1036,11 +1290,13 @@ def every_dealing_loss(X: pd.DataFrame, y: np.ndarray, folds: pd.DataFrame, marg
                        family: str, params: dict, cfg, threads: int | None = None) -> float: ...
 def fit_final_model(X: pd.DataFrame, y: np.ndarray, family: str, params: dict, task: str,
                     threads: int | None) -> FinalModel: ...
+def features_in_model(description: dict) -> pd.Series: ...   # per feature: has a split
 def out_of_fold_loss(metric: str, y: np.ndarray, margins: np.ndarray, fold: np.ndarray,
                      calibration: dict, task: str) -> float: ...
 def drop_and_refit(data: TrainData, search: Search, margins: np.ndarray,
                    contributions: pd.DataFrame, ledger: pd.DataFrame, cfg,
                    threads: int) -> pd.DataFrame: ...             # DROP_REFIT_COLUMNS
+def feature_families(X: pd.DataFrame, encoder: dict) -> list[list[str]]: ...
 def calibrate(margins: np.ndarray, y: np.ndarray, clients: np.ndarray, cfg,
               sampling: dict) -> tuple[dict, pd.DataFrame, list[dict]]: ...
 def fit_platt(margin: np.ndarray, y: np.ndarray) -> dict: ...
@@ -1058,8 +1314,9 @@ def row_concordance(y: np.ndarray, prediction: np.ndarray) -> float: ...
 def build_run_ledger(selection: pd.DataFrame, statistics: pd.DataFrame, description: dict,
                      contributions: pd.DataFrame, values: pd.DataFrame, encoder: dict,
                      encoder_shares: pd.DataFrame, monotone: dict[str, str],
-                     analysis: pd.DataFrame, kept: list[str]) -> pd.DataFrame: ...
+                     analysis: pd.DataFrame, protected: list[str]) -> pd.DataFrame: ...
 def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]: ...
+def client_noise_warnings(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> list[dict]: ...
 def save_run_ledger(ledger: pd.DataFrame, run_folder: str, meta: dict) -> None: ...
 def signoff_table(run_ledger: pd.DataFrame, analysis: pd.DataFrame, entries: list[Entry],
                   resolved) -> pd.DataFrame: ...
@@ -1110,7 +1367,7 @@ def importance_bar(contributions: pd.DataFrame, compare: pd.DataFrame | None = N
 def beeswarm(contributions: pd.DataFrame, values: pd.DataFrame, top: int = 15,
              clients: int = 1500, seed: int = 0) -> go.Figure: ...
 def waterfall(contributions: pd.Series, base: float, values: pd.Series,
-              shown: int = 9) -> go.Figure: ...
+              shown: int = 9, width: float | None = None) -> go.Figure: ...
 def dependence(contributions: pd.Series, values: pd.Series,
                colour: pd.Series | None = None) -> go.Figure: ...
 ```
@@ -1155,10 +1412,6 @@ The measurements on the pinned versions are in the stage's research note, in
 ## Open questions
 - The floor for a feature judged non-monotone on train reads its best-order concordance, which
   sits 2.5 to 2.8 SE above 0.5 on noise; the rule's margin is the only guard today.
-- The cluster rule picks its representative on the value only, so a member that would clear
-  the floor on its nulls is lost when the representative fails the floor.
-- Pruning may drop a feature that works only jointly with another, when its own contribution
-  share is not above the best noise column's; a `keep` protects it.
 
 Still to measure:
 - Whether the budgets of 60 and 200 are enough. On the canonical card frame, 60 trials over the
@@ -1168,6 +1421,5 @@ Still to measure:
 - Whether an integer range's upper bound is ever drawn (FLAML's bound is exclusive, so the
   space passes `high + 1`).
 - Only if someone wants `intermediate` as LightGBM's default: one run each way on `dev`.
-- Selection's seconds at bank size. Measured: 2 to 4 seconds on the `dev` preset and at most
-  16 seconds on the canonical one (257,338 train rows, 55 columns with the noise); a wide frame
-  is not measured on real-size data.
+- Selection's seconds at bank size, from `training.json`'s `timings.seconds.selection`
+  ([selection](#selection), the cost); a wide frame is not measured on real-size data.

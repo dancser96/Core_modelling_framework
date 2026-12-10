@@ -4,9 +4,10 @@ gate").
 `read_analysis` refuses to go on unless EDA and Feature Checks artifacts exist for the config's
 data definition, with the settings and sources the resolved config has now, and the ledger is
 the one those two runs wrote. `feature_set` gives the feature set in force and what Training
-opens its log with: the held, excluded and kept features with the entries that set them.
-`check_counts` and `check_kinds` compare the panel Training reads with what EDA saw (D-088): the
-per-period counts on every client of the window, and each feature's type; `check_target_range`
+opens its log with: the held, excluded, kept and protected features with the entries that set
+them.
+`check_panel` compares the panel Training reads with what EDA saw (D-088): the per-period counts
+on every client of the window, and each feature's type; `check_target_range`
 refuses a target the objective cannot fit. `save_analysis` writes the run's own copy of what it
 read, exactly the copy's frozen columns (`run_artifacts.ANALYSIS_COLUMNS`, which `read_analysis`
 checks are there before the run number), and `run_artifacts.read_analysis_copy` reads it back
@@ -39,9 +40,10 @@ from core_modelling.run_artifacts import (
     CONTRIBUTION_SUFFIX,
 )
 from core_modelling.stage_warnings import build_warning
-from core_modelling.training.selection import NOISE_COLUMNS
+from core_modelling.training.selection import NOISE_COLUMNS, protected_features
 
 COUNT_COLUMNS = ["eligible_rows", "known_target", "positive_rows"]  # D-088's, per window period
+SHOWN_DIFFERENCES = 6  # the panel differences an error names; the rest are counted
 # The objectives whose deviance is defined on targets of 0 and above only (a log link)
 NON_NEGATIVE_OBJECTIVES = ("tweedie", "poisson")
 
@@ -110,23 +112,23 @@ def feature_set(
 
     The features are `resolve_features`' (candidates − lineage − unsupported − excluded − held).
     The entry names the held, excluded and kept features with the numbers of the audit-log
-    entries that set them, beside the count Feature Checks' run held. A feature that run held
-    and that now has no decision at all was released by a `revert`: a warning
-    (`held_features_in_training`), never a refusal.
-    A constraint or a level order on a name that is no candidate fails loud, and so does a
-    feature named like a pruning noise column (`check_noise_names`) or like a column Training
-    derives from the feature names (`check_derived_names`).
+    entries that set them, `training.selection.protect`, and the count Feature Checks' run held.
+    A feature that run held and that now has no decision at all was released by a `revert`: a
+    warning (`held_features_in_training`), never a refusal; so is a protected feature out of
+    the feature set (`protected_feature_not_in_force`).
+    A constraint, a level order or a `protect` on a name that is no candidate fails loud, and so
+    does a feature named like a column Training adds (`check_reserved_names`).
     """
     ledger = analysis.ledger
+    selection = resolved.training.selection
     features = resolve_features(ledger, resolved)
-    check_noise_names(features, resolved.training.selection.prune)
-    check_derived_names(features)
-    named = {**resolved.training.monotone, **resolved.features.order}
-    unknown = sorted(set(named) - set(ledger["feature"]))
+    check_reserved_names(features, selection.prune)
+    named = {*resolved.training.monotone, *resolved.features.order, *selection.protect}
+    unknown = sorted(named - set(ledger["feature"]))
     if unknown:
         raise ValueError(
-            f"training.monotone or features.order names {unknown}, which are no candidates of "
-            "this data definition; name candidates only"
+            f"training.monotone, features.order or training.selection.protect names {unknown}, "
+            "which are no candidates of this data definition; name candidates only"
         )
     decided = render_decisions(ledger, resolved, entries).set_index("feature")
     by_verdict = {
@@ -141,10 +143,11 @@ def feature_set(
         "held": by_verdict["held"],
         "excluded": {name: int(decided.loc[name, "excluded"]) for name in by_verdict["excluded"]},
         "kept": {name: list(decided.loc[name, "kept"]) for name in by_verdict["kept"]},
+        "protect": list(selection.protect),
         "held_by_feature_checks": len(held_then),
         "released": released,
     }
-    warnings = []
+    warnings = _protected_out_warnings(decided, features, protected_features(resolved))
     if released:
         warnings.append(build_warning(
             "held_features_in_training",
@@ -158,21 +161,39 @@ def feature_set(
     return features, entry, warnings
 
 
-def check_noise_names(features: list[str], prune: bool) -> None:
-    """Fail loud when importance pruning is on (`prune`) and a feature in force carries one of
-    the noise columns' reserved names (`selection.NOISE_COLUMNS`), before the run number."""
-    clash = sorted(set(NOISE_COLUMNS) & set(features))
-    if prune and clash:
+def _protected_out_warnings(
+    decided: pd.DataFrame, features: list[str], protected: list[str]
+) -> list[dict]:
+    """The warning for protected features (`protected`) outside the feature set in force
+    (`features`), each with its verdict in `decided` (`render_decisions`' rows by feature)."""
+    out = {name: str(decided.loc[name, "verdict"]) for name in protected if name not in features}
+    if not out:
+        return []
+    listed = "; ".join(f"{name}: {verdict}" for name, verdict in out.items())
+    return [build_warning(
+        "protected_feature_not_in_force",
+        f"the protected features {listed} are not in the feature set in force, so they stay "
+        "out of training",
+        "a `keep` or training.selection.protect holds a feature against selection's rules "
+        "only, never against an open flag, an exclude or an automatic exclusion",
+        "decide each held feature's open flag with a `keep` or an `exclude` in the audit log, "
+        "or remove the name from training.selection.protect",
+        verdicts=out,
+    )]  # fmt: skip
+
+
+def check_reserved_names(features: list[str], prune: bool) -> None:
+    """Fail loud, before the run number, on a feature in force named like a column Training
+    adds: one of importance pruning's noise columns (`selection.NOISE_COLUMNS`) when pruning is
+    on (`prune`), or a column Training derives from the feature names, the contributions' base
+    value (`BASE_COLUMN`) or any name ending in `CONTRIBUTION_SUFFIX`, which would collide in
+    the explanation sample at the end of the run."""
+    noise = sorted(set(NOISE_COLUMNS) & set(features))
+    if prune and noise:
         raise ValueError(
-            f"the features {clash} carry the reserved names of importance pruning's noise "
+            f"the features {noise} carry the reserved names of importance pruning's noise "
             "columns: rename the source columns, or switch training.selection.prune off"
         )
-
-
-def check_derived_names(features: list[str]) -> None:
-    """Fail loud on a feature in force named like a column Training derives from the feature
-    names: the contributions' base value (`BASE_COLUMN`), or any name ending in
-    `CONTRIBUTION_SUFFIX`, which would collide in the explanation sample at the end of the run."""
     clash = sorted(
         name for name in features if name == BASE_COLUMN or name.endswith(CONTRIBUTION_SUFFIX)
     )
@@ -222,13 +243,35 @@ def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None:
     write_json(stamp, target / ANALYSIS_FILE)
 
 
-def check_counts(population: pd.DataFrame, eda_population: list[dict]) -> None:
-    """Fail loud unless each window period's `COUNT_COLUMNS` on the panel Training read equal
-    the ones EDA stored (D-088): a panel that changed under an unchanged data definition is
-    other data than EDA described. `population` is the frames' (one row per window period, every
-    client, before the split and any sampling); `eda_population` is `eda.json`'s, whose window
-    periods are the ones with a `known_target` (its other compared periods have none). A window
-    period EDA counted and the panel no longer holds differs too."""
+def check_panel(
+    population: pd.DataFrame,
+    eda_population: list[dict],
+    ledger: pd.DataFrame,
+    kinds: dict[str, str],
+) -> None:
+    """Fail loud, in one error naming the first `SHOWN_DIFFERENCES` differences and counting the
+    rest, unless the panel Training read is the one EDA described (D-088): the same
+    `COUNT_COLUMNS` per window period and the same kind per feature. A panel that changed under an
+    unchanged data definition is other data than EDA saw."""
+    differing = _count_differences(population, eda_population) + _kind_differences(ledger, kinds)
+    if differing:
+        more = len(differing) - SHOWN_DIFFERENCES
+        listed = "; ".join(differing[:SHOWN_DIFFERENCES]) + (
+            f"; and {more} more" if more > 0 else ""
+        )
+        raise ValueError(
+            "the panel is not the one EDA described, although the data definition is the same "
+            f"({listed}): a source changed after it was read; rerun eda, then feature_checks, "
+            "before training"
+        )
+
+
+def _count_differences(population: pd.DataFrame, eda_population: list[dict]) -> list[str]:
+    """Each window period's `COUNT_COLUMNS` that differ from the ones EDA stored. `population` is
+    the frames' (one row per window period, every client, before the split and any sampling);
+    `eda_population` is `eda.json`'s, whose window periods are the ones with a `known_target` (its
+    other compared periods have none). A window period EDA counted and the panel no longer holds
+    differs too."""
     stored = pd.DataFrame(eda_population).set_index("period")
     counted = stored.index[stored["known_target"].notna()]
     differing = [
@@ -245,25 +288,15 @@ def check_counts(population: pd.DataFrame, eda_population: list[dict]) -> None:
             if pd.isna(then) or int(then) != int(now):
                 stored_count = "none" if pd.isna(then) else int(then)
                 differing.append(f"{row.period} {column}: EDA {stored_count}, now {int(now)}")
-    if differing:
-        raise ValueError(
-            "the panel is not the one EDA described, although the data definition is the same "
-            f"({'; '.join(differing[:6])}): a source changed after it was read; rerun eda, then "
-            "feature_checks, before training"
-        )
+    return differing
 
 
-def check_kinds(ledger: pd.DataFrame, kinds: dict[str, str]) -> None:
-    """Fail loud when a feature's kind on the panel (`kinds`, from the Spark schema with the
-    config's overrides) is not the ledger's: a column changed type since EDA ran."""
+def _kind_differences(ledger: pd.DataFrame, kinds: dict[str, str]) -> list[str]:
+    """Each feature whose kind on the panel (`kinds`, from the Spark schema with the config's
+    overrides) is not the ledger's: a column changed type since EDA ran."""
     stored = ledger.set_index("feature")["kind"]
-    changed = [
+    return [
         f"{name}: {stored[name]} in the ledger, {kind} now"
         for name, kind in kinds.items()
         if stored[name] != kind
     ]
-    if changed:
-        raise ValueError(
-            f"feature types changed since EDA ran ({'; '.join(changed)}): rerun eda, then "
-            "feature_checks, before training"
-        )

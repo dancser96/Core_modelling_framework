@@ -1,5 +1,6 @@
 # Stage 3 major step 3 (Evaluation): review guide
-_For the EDS · the state of 0.5.0, 2026-11-24 · read after guide 2
+_For the EDS · the state of 0.5.0 after the review's second iteration, 2026-12-09 · read
+after guide 2
 ([`review_guide.md`](review_guide.md)) · the records behind it:
 [`audit_steps_2_3.md`](audit_steps_2_3.md), [`audit_answers.md`](audit_answers.md) · this file
 holds the current review only_
@@ -12,21 +13,27 @@ the engine and against the declared baselines, and writes `evaluation/` into the
 3. aggregates the scores into score cells, with client-bootstrap weights for the intervals;
 4. computes every metric, stratum and slice from the cells;
 5. compares the model with the declared baselines, with no gates;
-6. builds the explanation tables on two seeded test samples;
-7. writes the drift reference, the report's views and the model card.
-8. Afterwards, `compare_runs` sets two evaluated runs side by side, with differences on test
+6. builds the drift reference from every scored test row;
+7. builds the explanation tables on two seeded test samples;
+8. builds the report's views and the model card, and writes `evaluation/` whole.
+9. Afterwards, `compare_runs` sets two evaluated runs side by side, with differences on test
    only.
 
-The package is 0.5.0 and everything is committed on main (2026-11-24). An independent audit of
-Training and Evaluation ran on 2026-11-22 and its approved items are built; no review found a
-leak or a split or time violation. There is no stored run folder until 1.0: the run folder's
+The package is 0.5.0. An independent audit of Training and Evaluation ran on 2026-11-22 and
+its approved items are built; the review's first iteration (2026-11-24) is committed and the
+second (2026-12-09) is built on top and not committed yet
+([`review_iteration.md`](review_iteration.md) §2). No review found a leak or a split or time
+violation. There is no stored run folder until 1.0: the run folder's
 contract is tested on the run the suite writes (`tests/test_run_contract.py`).
 
 ## 1. Open questions
-The first iteration's questions on Evaluation (Q694 to Q699) are answered and built. Of the
-new ones (guide 2 §1), two touch Evaluation: Q704 (EDA's and Feature Checks' warnings as
-records too) and Q705 (the package version). All are in
-[`review_iteration.md`](review_iteration.md) §1.6.
+Both iterations' questions on Evaluation are answered and built; none is open. The second
+iteration changed views only ([`review_iteration.md`](review_iteration.md) §2.6 item 4): the
+capture view's two tables, the strata caption, one line on the ROC curve against capture, the
+waterfalls on one scale, the effect charts' labels, the metric names spelled out. The curves
+view stays in the core (Q712) and the importance chart's whiskers stay at one standard
+deviation (Q713). Its defaults to veto on Evaluation are A176, A178 and A179
+(`review_iteration.md` §2.7).
 
 ## 2. The review route
 The joint route for both steps is guide 2 §2. Evaluation's part of it:
@@ -405,7 +412,7 @@ results report", "The model charts", "The explanation charts"; `evaluation/views
   evaluating config's: a named run may have been trained under another config.
 - **A160 Charts.** Hovers show four significant digits (123,456 reads 123,500), labels go through
   `plain_number`, every y axis is titled, the importance bar uses the part colours, and a
-  waterfall step keeps its size.
+  waterfall step keeps its size; a view's three waterfalls share one axis range (R99).
 
 ### 3.9 The model card, the drift reference and `compare_runs`
 The card is the run's versioned facts; the drift reference is Monitoring's yardstick;

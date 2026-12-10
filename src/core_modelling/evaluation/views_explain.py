@@ -21,6 +21,8 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.evaluation.effects import EFFECTS, MAX_EFFECTS, TOP_EFFECTS
 from core_modelling.evaluation.explain import ICE_ROWS, WATERFALL_COLUMN, sampled_rows
 from core_modelling.evaluation.slices import slice_wording
+from core_modelling.evaluation.views_summary import contribution_scale
+from core_modelling.model.calibration import LINK_BY_OBJECTIVE
 from core_modelling.reporting.blocks import not_available
 from core_modelling.reporting.explain_charts import (
     ROW_CAP,
@@ -29,6 +31,7 @@ from core_modelling.reporting.explain_charts import (
     effect_chart,
     pdp_ice_chart,
     waterfall,
+    waterfall_width,
 )
 from core_modelling.reporting.formats import COUNT, column_formats, plain_number
 from core_modelling.reporting.html import paragraph, style_table
@@ -40,6 +43,13 @@ WATERFALL_TITLES = {
     "highest": "The highest score of test",
     "cut": "A row at the cut",
     "typical": "A typical row: the sample's median score",
+}
+BAR_READINGS = {  # the margin's link (`LINK_BY_OBJECTIVE`) → what a waterfall bar's size means
+    "logit": "A bar of +0.69 doubles the odds wherever it stands; bars do not compare in "
+    "probability points.",
+    "log": "A bar of +0.69 doubles the prediction wherever it stands; bars do not compare in "
+    "output units.",
+    "identity": "Each bar adds its size to the prediction.",
 }
 
 
@@ -85,6 +95,15 @@ def _level_table(rows: pd.DataFrame, task: str) -> Styler:
     return style_table(table, formats, greyed=rows["insufficient"], caption=caption)
 
 
+def _bar_numbers_line(task: str) -> str:
+    """The line that says what the numbers on an effect chart's bars count."""
+    noun = TASK_SPECS[task]["events_noun"]
+    return (
+        "Numbers on the bars: left, the group's rows in the explanation sample; right, EDA's "
+        f"{noun} in the group on its snapshot period."
+    )
+
+
 def _effect_blocks(tables: dict[str, pd.DataFrame], rows: pd.DataFrame, task: str) -> list:
     """One effect feature's blocks from its rows of the effects table (`_feature_rows`): the
     mean contribution per EDA group beside EDA's lift (a level table under a categorical), or,
@@ -98,7 +117,7 @@ def _effect_blocks(tables: dict[str, pd.DataFrame], rows: pd.DataFrame, task: st
         )
         contributions = sample_contributions(sample, [name])[name]
         return [paragraph(text), dependence(contributions, sample[name])]
-    blocks: list = [effect_chart(rows.reset_index(drop=True))]
+    blocks: list = [effect_chart(rows.reset_index(drop=True), TASK_SPECS[task]["events_noun"])]
     left_out = _left_out(rows)
     if left_out is not None:
         blocks.append(left_out)
@@ -152,7 +171,8 @@ def effects_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
         return [paragraph(f"None of the {compared} effect features compared runs against EDA's "
                           f"lift{rest}.")]  # fmt: skip
     text = f"{len(against)} of the {compared} effect features compared run against EDA's lift."
-    return [paragraph(text), *_effect_sections(tables, against, resolved.task)]
+    return [paragraph(text), paragraph(_bar_numbers_line(resolved.task)),
+            *_effect_sections(tables, against, resolved.task)]  # fmt: skip
 
 
 def effects_all_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
@@ -167,7 +187,8 @@ def effects_all_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseC
         f"out-of-fold contribution share and EDA's key features it uses, {MAX_EFFECTS} at most."
     )
     rows = _feature_rows(tables[EFFECTS], names)
-    return [paragraph(text), *_effect_sections(tables, rows, resolved.task)]
+    return [paragraph(text), paragraph(_bar_numbers_line(resolved.task)),
+            *_effect_sections(tables, rows, resolved.task)]  # fmt: skip
 
 
 def _cut_text(cut: dict, resolved: UseCaseConfig) -> str:
@@ -179,22 +200,45 @@ def _cut_text(cut: dict, resolved: UseCaseConfig) -> str:
     return f" The cut: the {cut['slice']} of test ({cut['reason']}), score {score}."
 
 
+def _bar_reading(meta: dict, resolved: UseCaseConfig) -> str:
+    """How to read a waterfall's bars: the margin's scale (`contribution_scale`), then what a
+    bar's size means under the link of the run's own objective (`BAR_READINGS`)."""
+    scale = contribution_scale(meta, resolved)
+    reading = BAR_READINGS[LINK_BY_OBJECTIVE[meta["choices"]["objective"]]]
+    return (
+        f"Bars are on the model's margin ({scale}), before calibration, and add up from the "
+        f"base value to the row's margin. {reading}"
+    )
+
+
+def _marked_row(sample: pd.DataFrame, which: str, features: list[str]) -> dict:
+    """The explanation sample's one row marked `which`, as the waterfall takes it: the
+    `row` itself, its `contributions` by feature and its `base` value."""
+    marked = sample.loc[sample[WATERFALL_COLUMN] == which]
+    if len(marked) != 1:
+        raise ValueError(f"the explanation sample marks {len(marked)} {which!r} rows, not one")
+    row = marked.iloc[0]
+    contributions = sample_contributions(marked, features).iloc[0].astype(float)
+    return {"row": row, "contributions": contributions, "base": float(row[BASE_COLUMN])}
+
+
 def waterfalls_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 11: the walk from the base value to the margin for the three marked rows: the
-    highest score, the row at the cut and a typical row."""
-    sample, features = tables["contributions"], final_features(tables)
-    cut = meta["choices"]["explanation_cut"]
-    blocks: list = []
+    highest score, the row at the cut and a typical row, on one x scale: every plot's range is
+    as long as the longest one needs."""
+    features, cut = final_features(tables), meta["choices"]["explanation_cut"]
+    marked = {which: _marked_row(tables["contributions"], which, features)
+              for which in WATERFALL_TITLES}  # fmt: skip
+    width = max(waterfall_width(m["contributions"], m["base"], m["row"][features])
+                for m in marked.values())  # fmt: skip
+    blocks: list = [paragraph(_bar_reading(meta, resolved))]
     for which, title in WATERFALL_TITLES.items():
-        marked = sample.loc[sample[WATERFALL_COLUMN] == which]
-        if len(marked) != 1:
-            raise ValueError(f"the explanation sample marks {len(marked)} {which!r} rows, not one")
-        row = marked.iloc[0]
-        contributions = sample_contributions(marked, features).iloc[0].astype(float)
+        row = marked[which]["row"]
         text = f"Score {plain_number(row['score'])}."
         if which == "cut":
             text += _cut_text(cut, resolved)
-        chart = waterfall(contributions, float(row[BASE_COLUMN]), row[features])
+        chart = waterfall(marked[which]["contributions"], marked[which]["base"], row[features],
+                          width=width)  # fmt: skip
         blocks.append((title, [paragraph(text), chart]))
     return blocks
 

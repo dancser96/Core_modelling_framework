@@ -8,9 +8,10 @@ on the train frame and the declared monotone constraint against EDA's direction.
 is train-only evidence (D-031). `save_run_ledger` writes it into the run folder with its sidecar,
 the way `ledger.save_ledger` writes the feature ledger file, and `run_artifacts.read_run_ledger`
 refuses another schema version. `ledger_warnings` gives the run's warning the ledger shows: a
-final feature the final model never split on. `eda_direction` and `monotone_agrees` are the
-direction rules the sign-off table (`signoff.py`) restates; its wrong-sign warning is the
-sign-off view's (`reporting.training_views.wrong_sign_warnings`).
+final feature the final model never split on; `client_noise_warnings` sets pruning's per-client
+measurement against the final model's contribution shares. `eda_direction` and
+`monotone_agrees` are the direction rules the sign-off table (`signoff.py`) restates; its
+wrong-sign warning is the sign-off view's (`reporting.training_views.wrong_sign_warnings`).
 """
 
 import secrets
@@ -25,11 +26,17 @@ from core_modelling.run_artifacts import (
     LEDGER_RUN_SCHEMA_VERSION,
     OPPOSITE,
     OUTCOMES,
+    PRUNE_DRAWS,
+    PRUNE_HITS,
     RULES,
     SIDECAR_FILE,
 )
 from core_modelling.stage_warnings import build_warning
+from core_modelling.training.fold_models import features_in_model
 
+# Training warns when the final features that fail pruning's per-client measurement hold at
+# least this share of the final model's contribution
+CLIENT_NOISE_SHARE = 0.05
 RULE_PARTS = ("value", "threshold", "outcome")
 LEDGER_RUN_COLUMNS = [
     "feature", "selected", "dropped_by",
@@ -37,6 +44,7 @@ LEDGER_RUN_COLUMNS = [
     # `floor_cleared_by`: the statistic that cleared the floor, on a feature that passed it
     "floor_value", "floor_threshold", "floor_outcome", "floor_cleared_by",
     "prune_value", "prune_threshold", "prune_outcome",
+    "unused_value", "unused_threshold", "unused_outcome",
     "represents", "protected", "in_model", "splits", "gain_share", "contribution_share",
     "contribution_rank", "direction_model", "direction_agrees", "levels_kept", "null_share",
     "infinite_share", "other_share", "monotone", "monotone_agrees",
@@ -137,7 +145,8 @@ def _model_columns(
     """The model columns of the final features (indexed by `feature`): the split count and its
     use, the gain share, the share and rank of the mean absolute out-of-fold contribution, and
     the model's direction (None for an unordered categorical, whose codes have no order). A
-    family that keeps no split counts (CatBoost: `splits` None) reads `in_model` from the gain."""
+    family that keeps no split counts (CatBoost: `splits` None) reads `in_model` from the gain
+    (`features_in_model`, the `unused` rule's definition too)."""
     gain = pd.Series(description["gain"], dtype=float).reindex(final)
     mean_abs = contributions[final].abs().mean()
     if not (gain.sum() > 0 and mean_abs.sum() > 0):
@@ -145,11 +154,11 @@ def _model_columns(
             "the final model made no split: its total gain or its mean absolute out-of-fold "
             "contribution is 0, so no feature has a share"
         )
-    if description["splits"] is None:
-        splits, in_model = pd.Series(np.nan, index=final), gain > 0
-    else:
-        splits = pd.Series(description["splits"], dtype=float).reindex(final)
-        in_model = splits > 0
+    splits = (
+        pd.Series(np.nan, index=final) if description["splits"] is None
+        else pd.Series(description["splits"], dtype=float).reindex(final)
+    )  # fmt: skip
+    in_model = features_in_model(description).reindex(final)
     share = mean_abs / mean_abs.sum()
     directions = [
         None if kinds[name] == "unordered" else _model_direction(values[name], contributions[name])
@@ -217,14 +226,15 @@ def build_run_ledger(
     encoder_shares: pd.DataFrame,
     monotone: dict[str, str],
     analysis: pd.DataFrame,
-    kept: list[str],
+    protected: list[str],
 ) -> pd.DataFrame:
     """The per-run ledger: one row per feature of `encoder_shares` (the features that entered
     selection), in its order, with `LEDGER_RUN_COLUMNS`. `selection` is Training's long table,
     `statistics` the train-split statistics, `description` the final model's `describe`,
     `contributions` and `values` the out-of-fold contributions and encoded values of the final
-    features on the train rows, `kept` the features with a `keep` in force. The model columns
-    are null for a feature not in the final list."""
+    features on the train rows, `protected` the protected features (a `keep` in force or a name
+    in `training.selection.protect`). The model columns are null for a feature not in the final
+    list."""
     features = encoder_shares["feature"].tolist()
     _check_selection(selection, features)
     out = _rule_columns(selection, features)
@@ -236,7 +246,7 @@ def build_run_ledger(
         raise ValueError(f"the encoder or the train statistics lack the features {missing}")
     kinds = {name: entries[name]["kind"] for name in features}
     out = out.join(_model_columns(final, description, contributions, values, kinds))
-    out["protected"] = [name in kept for name in features]
+    out["protected"] = [name in protected for name in features]
     out = out.astype({"in_model": "boolean", "splits": "Int64", "contribution_rank": "Int64"})
     out["direction_model"] = text_or_none(out["direction_model"])
     rows = _analysis_rows(analysis, features)
@@ -262,7 +272,8 @@ def build_run_ledger(
 
 def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]:
     """The run's warning the per-run ledger shows (`feature_without_split`): final features
-    the final model never split on, which stay in the bundle's list and change no score."""
+    the final model never split on, which stay in the bundle's list and change no score. The
+    `unused` rule leaves such a feature only when it is protected or importance pruning is off."""
     unused = run_ledger.loc[
         run_ledger["selected"] & run_ledger["in_model"].eq(False).fillna(False), "feature"
     ].tolist()
@@ -275,6 +286,35 @@ def ledger_warnings(run_ledger: pd.DataFrame) -> list[dict]:
         "record an `exclude` in the audit log for each before the sign-off, unless a person "
         "wants them in the list",
         features=unused,
+    )]  # fmt: skip
+
+
+def client_noise_warnings(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> list[dict]:
+    """The warning (`pruning_differs_per_client`) when the final features whose `client_hits`
+    (`selection`'s prune rows) are below `PRUNE_HITS` hold together at least
+    `CLIENT_NOISE_SHARE` of the final model's out-of-fold contribution share (`run_ledger`'s).
+    The measurement decides nothing; no prune row, no warning."""
+    prune = selection.loc[selection["rule"] == "prune"].set_index("feature")
+    final = run_ledger.loc[run_ledger["selected"]].set_index("feature")
+    low = [n for n in final.index if n in prune.index and prune.at[n, "client_hits"] < PRUNE_HITS]
+    shares = final.loc[low, "contribution_share"].sort_values(ascending=False, kind="stable")
+    total = float(shares.sum())
+    if total < CLIENT_NOISE_SHARE:
+        return []
+    names = shares.index.tolist()
+    return [build_warning(
+        "pruning_differs_per_client",
+        f"the final features {', '.join(names)} beat noise drawn once per client in fewer than "
+        f"{PRUNE_HITS} of {PRUNE_DRAWS} draws and hold {total:.1%} of the model's out-of-fold "
+        "contribution",
+        "a feature that is the same on every row of a client can collect gain that per-row "
+        "noise cannot, so the per-client bar is the fair one for such a feature, and it is too "
+        "strict for a feature that changes by period",
+        "look at the named features that barely change within a client and exclude the ones "
+        "without a reason to be in the model; nothing was changed by this measurement",
+        features=names, share=total,
+        hits={name: int(prune.at[name, "hits"]) for name in names},
+        client_hits={name: int(prune.at[name, "client_hits"]) for name in names},
     )]  # fmt: skip
 
 

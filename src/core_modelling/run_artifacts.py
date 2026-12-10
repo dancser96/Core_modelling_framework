@@ -43,16 +43,28 @@ ANALYSIS_COLUMNS = {
     "bins": _GROUP_COLUMNS,
     "levels": _GROUP_COLUMNS,
 }  # fmt: skip
-# 2: `floor_cleared_by`. 3: the sidecar's key `analysis` (was `stage2`); no outcome `undone`
-LEDGER_RUN_SCHEMA_VERSION = 3
+# 2: `floor_cleared_by`. 3: the sidecar's key `analysis` (was `stage2`); no outcome `undone`.
+# 4: the prune columns are means over the draws; the floor runs before the cluster rule.
+# 5: the `unused` rule's columns
+LEDGER_RUN_SCHEMA_VERSION = 5
 LEDGER_RUN_FILE = "ledger_run.parquet"
 SIDECAR_FILE = "_ledger_run.json"  # starts with `_`, never `_metadata` (T21)
-RULES = ("cluster", "floor", "prune")  # the selection rules, in the order they run
+RULES = ("floor", "cluster", "prune", "unused")  # the selection rules, in the order they run
+# Importance pruning's noise draws, and the hits a feature needs among them to pass. The draws
+# share the feature and the target, so its hits are not independent: measured on simulated
+# panels, a column unrelated to the target passes about one time in eighteen at 7 hits (48 of
+# 839; 95 of 839, one in nine, at 5; `docs/components/training.md` → Selection), not the
+# binomial rate. Here, not in `training/selection.py`, because the selection view reads them
+# and importing them from there is a circular import.
+PRUNE_DRAWS = 10
+PRUNE_HITS = 7
 OUTCOMES = ("passed", "dropped", "protected")
 SECTIONS = ("model", "held", "excluded", "declared_not_in_model")  # the sign-off table's
 OPPOSITE = {"increasing": "-", "decreasing": "+"}  # EDA's direction that contradicts a constraint
 LIST_COLUMNS = ("represents", "notes", "kept_flags", "open_flags")  # the sign-off's list columns
-EXPLANATION_ROWS = 5000  # the explanation sample: this many seeded train rows, or every row
+# The explanation sample: this many rows, or every row (Training's seeded train rows, Evaluation's
+# first test rows in hash order)
+EXPLANATION_ROWS = 5000
 CONTRIBUTION_SUFFIX = "__contribution"  # a feature's contribution column in the sample
 # The contributions' base value: a row's contributions and it sum to its margin
 BASE_COLUMN = "base_value"
@@ -64,10 +76,17 @@ TRAINING_DROP_REFIT = "training_drop_refit"  # Training's `drop_refit` table, am
 CARRIED_TABLES = {TRAINING_SIGNOFF: "signoff", TRAINING_TRIALS: "trials",
                   TRAIN_SAMPLE: "explanation_sample",
                   TRAINING_DROP_REFIT: "drop_refit"}  # fmt: skip
-# Training's `drop_refit` table (`training/drop_refit.py`): one row per refitted cluster;
-# `members` is a list column, `cluster` null for a feature alone
-DROP_REFIT_COLUMNS = ["cluster", "members", "contribution_share", "loss", "loss_change",
-                      "loss_change_sd", "folds"]  # fmt: skip
+# Training's `drop_refit` table (`training/drop_refit.py`): one row per refitted unit of a
+# `level` (`cluster`: a redundancy cluster of the ledger among the final features; `family`: a
+# family of associated final features, `training/drop_refit.py`); `members` is a list column,
+# `cluster` the ledger's cluster number, null for a feature alone and on a family row
+LOSS_LEVELS = ("cluster", "family")
+# Final features whose association on the train rows reaches this are one family (average
+# linkage). Measured on one run: 0.7 gave 7 families over 19 of 40 features; at 0.5 the
+# largest drivers merged into wide families and the chart lost them
+FAMILY_ASSOCIATION = 0.7
+DROP_REFIT_COLUMNS = ["level", "cluster", "members", "contribution_share", "loss",
+                      "loss_change", "loss_change_sd", "folds"]  # fmt: skip
 
 # The contract: what a later stage reads of what Training wrote. A key path is a tuple of keys,
 # since a settings key may hold a dot (`features.order`).
@@ -107,7 +126,7 @@ CALIBRATION_COLUMNS = {
 TRAINING_TABLE_COLUMNS = {
     "signoff": tuple(SIGNOFF_COLUMNS),
     "calibration": tuple(CALIBRATION_COLUMNS),
-    "selection": ("feature", "rule", "outcome"),
+    "selection": ("feature", "rule", "outcome", "hits", "client_hits"),
     "trials": ("family", "trial", "fold_loss", "seconds"),
     # and, per final feature, its raw value and `<feature>__contribution`
     "explanation_sample": (*KEYS, BASE_COLUMN),
@@ -145,8 +164,7 @@ def open_run_folder(run_folder: str) -> RunFolder:
     manifest = json.loads(files[MANIFEST_FILE])
     training = read_stage_meta(str(root / "training"), "training")
     _check_training(training, root / "training" / "training.json")
-    _check_resolved_config(root / "training" / "resolved_config.yml")
-    _check_training_tables(root / "training" / "tables", training["final_features"])
+    _check_training_files(root / "training", training["final_features"])
     _check_run_pieces(run, manifest, training, bundle)
     return RunFolder(run_folder, run, bundle, manifest, training, read_run_ledger(run_folder),
                      read_analysis_copy(run_folder))  # fmt: skip
@@ -183,15 +201,6 @@ def _read_run_json(root: Path) -> dict:
     return run
 
 
-def _check_resolved_config(path: Path) -> None:
-    """Refuse a run without Training's `resolved_config.yml`, which `compare_runs` reads."""
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"{path} is missing: the run was written by another framework version or did not "
-            "finish; train a new run"
-        )
-
-
 def _check_training(training: dict, path: Path) -> None:
     """Refuse a `training.json` without a key path of `TRAINING_PATHS`, without `SAMPLED_PATH`
     when Training sampled, or with a `search` record without `SEARCH_KEYS`."""
@@ -216,13 +225,20 @@ def _check_columns(path: Path, columns: Iterable[str]) -> None:
     _refuse_missing([column for column in columns if column not in names], path, "columns")
 
 
-def _check_training_tables(folder: Path, features: list[str]) -> None:
-    """Every table of `TRAINING_TABLE_COLUMNS` in Training's `tables/` with its columns; the
-    explanation sample also with each final feature's value and contribution."""
+def _check_training_files(folder: Path, features: list[str]) -> None:
+    """Refuse a Training folder without `resolved_config.yml` (which `compare_runs` reads) or
+    without a table of `TRAINING_TABLE_COLUMNS` in `tables/` with its columns; the explanation
+    sample also with each final feature's value and contribution."""
+    path = folder / "resolved_config.yml"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} is missing: the run was written by another framework version or did not "
+            "finish; train a new run"
+        )
     for name, columns in TRAINING_TABLE_COLUMNS.items():
         if name == "explanation_sample":
             columns = (*columns, *features, *[f"{f}{CONTRIBUTION_SUFFIX}" for f in features])
-        _check_columns(folder / f"{name}.parquet", columns)
+        _check_columns(folder / "tables" / f"{name}.parquet", columns)
 
 
 def _check_run_pieces(run: dict, manifest: dict, training: dict, bundle: Bundle) -> None:

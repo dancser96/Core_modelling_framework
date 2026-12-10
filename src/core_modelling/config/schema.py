@@ -551,11 +551,13 @@ EVERY_CHECK = FeatureChecks(
 class Selection(StrictModel):
     """Automated feature selection by rule, on the train split only: one representative per
     redundancy cluster, the floor (dropped below a train concordance of 0.5 + `floor_z` · SE;
-    null: off) and importance pruning against noise columns."""
+    null: off) and importance pruning against noise columns. The `protect` features are
+    measured by every rule and dropped by none, as a `keep` in the audit log is."""
 
     cluster: bool = True
     floor_z: float | None = Field(default=2.0, gt=0)
     prune: bool = True
+    protect: list[str] = []
 
 
 class Categoricals(StrictModel):
@@ -970,25 +972,20 @@ def snapshot_period(cfg: UseCaseConfig) -> date:
     return cfg.eda.snapshot
 
 
-def split_budget(cfg: UseCaseConfig) -> dict[str, int]:
-    """Each listed family's trial budget, in the list's order: `training.trials` when given,
-    else `training.max_iter` in equal shares with the remainder, one trial each, to the first
-    families (62 over four is 16, 16, 15, 15). A family left with fewer than two trials fails
-    loud: on one trial FLAML 2.7 runs no search, it fits the start configuration and judges
-    nothing, so there would be no trial to keep."""
+def asked_budget(cfg: UseCaseConfig) -> dict[str, int]:
+    """Each listed family's trial budget as the config asks it, in the list's order:
+    `training.trials` when given, else `training.max_iter` in equal shares with the remainder,
+    one trial each, to the first families (62 over four is 16, 16, 15, 15)."""
     training = cfg.training
     families = training.estimator_list
     if training.trials is not None:
-        budgets = {family: training.trials[family] for family in families}
-    else:
-        share, remainder = divmod(training.max_iter, len(families))
-        budgets = {f: share + (position < remainder) for position, f in enumerate(families)}
-    short = [family for family, trials in budgets.items() if trials < 2]
-    if short:
-        raise ValueError(
-            f"the trial budget (training.max_iter {training.max_iter} over {len(families)} "
-            f"families, or training.trials) leaves {short} with fewer than two trials, and FLAML "
-            "runs no search on one: raise training.max_iter, list fewer families in "
-            "training.estimator_list, or give each family at least 2 in training.trials"
-        )
-    return budgets
+        return {family: training.trials[family] for family in families}
+    share, remainder = divmod(training.max_iter, len(families))
+    return {f: share + (position < remainder) for position, f in enumerate(families)}
+
+
+def split_budget(cfg: UseCaseConfig) -> dict[str, int]:
+    """Each listed family's trial budget as it runs: `asked_budget` with a share below two
+    raised to two, since on one trial FLAML 2.7 runs no search (it fits the start configuration
+    and judges nothing). Training warns about the raised families (`raised_trials_warning`)."""
+    return {family: max(trials, 2) for family, trials in asked_budget(cfg).items()}

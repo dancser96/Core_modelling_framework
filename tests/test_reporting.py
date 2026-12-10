@@ -247,6 +247,19 @@ def test_y_format_shows_on_the_axis_and_the_hover() -> None:
     assert charts.grouped_lines(df, "period", "estimate").layout.yaxis.hoverformat is None
 
 
+def test_a_bar_text_size_is_fixed_and_the_default_keeps_plotlys_scaling() -> None:
+    """With `text_size` the support text has that font size, never scaled per bar; without it
+    the bars keep their automatic text."""
+    df = _groups(3)
+    for fixed in (charts.bar_with_intervals(df, "group", text_size=9),
+                  charts.lift_chart(df.assign(lift=1.0, lift_low=0.5, lift_high=1.5), "group",
+                                    text_size=9)):  # fmt: skip
+        assert fixed.data[0].textfont.size == 9
+        assert fixed.layout.uniformtext.minsize == 9 and fixed.layout.uniformtext.mode == "show"
+    plain = charts.bar_with_intervals(df, "group")
+    assert plain.data[0].textfont.size is None and plain.layout.uniformtext.minsize is None
+
+
 def test_line_range_caps_the_grey_points_at_twice_the_supported() -> None:
     """A line chart's top is min(every point, twice the highest supported point): a grey point
     within the cap sets it (its interval does not), one above runs off; with every point grey,

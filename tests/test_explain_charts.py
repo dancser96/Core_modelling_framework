@@ -1,6 +1,6 @@
 """Tests of the explanation charts on constructed contributions: each figure builds for numeric
 and categorical features, the row-level charts keep their cap and seed, a missing value is
-grey, the waterfall adds up, the loss chart leaves out a rise a cluster lacks, and the package
+grey, the waterfall adds up, the loss chart leaves out a rise a unit lacks, and the package
 never imports `shap`."""
 
 import ast
@@ -10,15 +10,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core_modelling.reporting import explain_charts
+from core_modelling.reporting import charts, explain_charts
 from core_modelling.reporting.explain_charts import (
+    EFFECT_AXIS_TITLE_SIZE,
     HOVER_FORMAT,
     ROW_CAP,
     beeswarm,
     dependence,
+    effect_chart,
     importance_bar,
     importance_losses,
     waterfall,
+    waterfall_width,
 )
 from core_modelling.reporting.model_charts import part_colour
 from core_modelling.reporting.theme import THEME
@@ -42,6 +45,21 @@ def _frames(rows: int = 3000) -> tuple[pd.DataFrame, pd.DataFrame]:
         "small": rng.normal(0, 0.01, rows),
     })  # fmt: skip
     return contributions, values
+
+
+def test_the_effect_charts_x_titles_are_two_lines_below_the_title_size() -> None:
+    """A feature's name and the note on a second line, each smaller than a panel title, so the
+    two panels' titles do not run into each other."""
+    table = pd.DataFrame({
+        "feature": "outflow_casa_remittance_vol_0_5_months_avg", "group": ["a", "b"],
+        "mean_contribution": [0.1, -0.1], "mean_low": [0.0, -0.2], "mean_high": [0.2, 0.0],
+        "sample_rows": [50, 40], "lift": [1.2, 0.8], "lift_low": [1.0, 0.6],
+        "lift_high": [1.4, 1.0], "support": [30, 20], "eda_rows": [30, 20],
+    })  # fmt: skip
+    fig = effect_chart(table.assign(sample_insufficient=False, insufficient=False), "events")
+    for axis in (fig.layout.xaxis, fig.layout.xaxis2):
+        assert axis.title.font.size == EFFECT_AXIS_TITLE_SIZE < charts.TITLE_SIZE
+        assert axis.title.text.count("<br>") == 1
 
 
 def _points(fig: object, axis: str = "x") -> list[float]:
@@ -141,6 +159,22 @@ def test_waterfall_adds_up_from_base_to_margin() -> None:
     assert steps[-1] == pytest.approx(contributions["a"])  # a named bar is its contribution
 
 
+def test_waterfalls_given_one_width_share_one_range_length_around_their_own_bars() -> None:
+    """Each x range has the length asked for, centred on its own bars; a width below what the
+    bars need is refused."""
+    values = pd.Series({"a": 1.0, "b": 2.0})
+    small, large = pd.Series({"a": 0.2, "b": -0.1}), pd.Series({"a": 3.0, "b": -1.0})
+    widths = [waterfall_width(c, base, values) for c, base in ((small, 0.0), (large, -2.0))]
+    assert widths[0] < widths[1]
+    ranges = [waterfall(c, base, values, width=max(widths)).layout.xaxis.range
+              for c, base in ((small, 0.0), (large, -2.0))]  # fmt: skip
+    assert [high - low for low, high in ranges] == pytest.approx([max(widths)] * 2)
+    own = waterfall(small, 0.0, values).layout.xaxis.range
+    assert sum(ranges[0]) / 2 == pytest.approx(sum(own) / 2)
+    with pytest.raises(ValueError, match="below"):
+        waterfall(large, -2.0, values, width=widths[0])
+
+
 def test_dependence_scatter_numeric_and_categorical() -> None:
     """At most 1,500 seeded points; a missing value sits in the strip on its own axis; a
     categorical's ticks are its levels by rows; `colour` draws one colour bar."""
@@ -235,12 +269,16 @@ def test_hovers_format_numbers_in_the_template_and_carry_no_text_per_point() -> 
 
 def test_the_loss_chart_draws_each_rise_with_its_spread_and_skips_a_missing_one() -> None:
     """Shuffled and dropped are one trace each, their error bars the standard deviations; a
-    cluster without a drop and refit has no second marker; a table lacking a column fails."""
+    unit without a drop and refit has no second marker; the title and the y axis are the
+    caller's; a table lacking a column fails."""
     table = pd.DataFrame({"name": ["a + 1", "c"], "shuffled": [0.1, 0.02],
                           "shuffled_sd": [0.01, 0.03], "dropped": [0.05, np.nan],
                           "dropped_sd": [0.02, np.nan]})  # fmt: skip
-    shuffled, dropped = importance_losses(table).data
+    title = "Loss when a family of features is shuffled or dropped"
+    fig = importance_losses(table, title, "Family")
+    shuffled, dropped = fig.data
     assert list(shuffled.y) == ["a + 1", "c"] and list(shuffled.error_x.array) == [0.01, 0.03]
     assert list(dropped.y) == ["a + 1"] and list(dropped.x) == [0.05]
+    assert fig.layout.title.text == title and fig.layout.yaxis.title.text == "Family"
     with pytest.raises(ValueError, match="lacks the columns"):
-        importance_losses(table.drop(columns="dropped_sd"))
+        importance_losses(table.drop(columns="dropped_sd"), title, "Family")

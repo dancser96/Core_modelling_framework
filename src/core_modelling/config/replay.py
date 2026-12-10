@@ -100,6 +100,7 @@ LOGGABLE_SETTINGS: dict[str, str] = {
     "training.selection.cluster": "training",
     "training.selection.floor_z": "training",
     "training.selection.prune": "training",
+    "training.selection.protect": "training",
     "training.categoricals.min_level_client_count": "training",
     "training.categoricals.unordered": "training",
     "training.calibration.method": "training",

@@ -139,8 +139,10 @@ def _interval_bars(
     by_level: bool,
     reference: float | None,
     y_format: str | None,
+    text_size: int | None,
 ) -> go.Figure:
-    """Bars with interval error bars: the body of `bar_with_intervals` and `lift_chart`."""
+    """Bars with interval error bars: the body of `bar_with_intervals` and `lift_chart`.
+    `text_size` fixes the support text's font size (plotly otherwise scales it per bar)."""
     data = _null_last(df, x)
     flags = _flags(data, insufficient)
     colours = [
@@ -160,10 +162,14 @@ def _interval_bars(
         bar.text = data[support].map(lambda n: "" if pd.isna(n) else f"{n:,.0f}")
         bar.textposition = "auto"  # inside the bar when it fits, so a tall bar's text is not cut
         bar.insidetextanchor = "start"  # at the base, clear of the error bar around the top
+        if text_size is not None:
+            bar.textfont = {"size": text_size}
     fig = go.Figure(bar)
     fig.update_xaxes(type="category", categoryorder="array", categoryarray=list(data[x]))
     apply_theme(fig, title, x_title, y_title, 380)
     fig.update_layout(showlegend=False)
+    if support is not None and text_size is not None:
+        fig.update_layout(uniformtext={"minsize": text_size, "mode": "show"})
     if data[x].str.len().max() > 12:  # long labels tilt
         fig.update_xaxes(tickangle=-30)
     plotted = _plotted(data, value, low, high, flags)
@@ -185,14 +191,16 @@ def bar_with_intervals(
     y_title: str = "",
     by_level: bool = False,
     y_format: str | None = None,
+    text_size: int | None = None,
 ) -> go.Figure:
     """The estimate by category as bars with interval error bars, the support as bar text;
     `by_level` gives every category its own colour (a stratum's levels); `y_format` (a d3
-    format, the task's `axis_format`) formats the y axis and the hover, None plotly's default."""
+    format, the task's `axis_format`) formats the y axis and the hover, None plotly's default;
+    `text_size` fixes the bar text's size, None lets plotly scale it per bar."""
     return _interval_bars(
         df, x, value=estimate, low=low, high=high, support=support, insufficient=insufficient,
         title=title, x_title=x_title, y_title=y_title, by_level=by_level, reference=None,
-        y_format=y_format,
+        y_format=y_format, text_size=text_size,
     )  # fmt: skip
 
 
@@ -207,13 +215,15 @@ def lift_chart(
     title: str = "",
     x_title: str = "",
     y_title: str = LIFT_TITLE,
+    text_size: int | None = None,
 ) -> go.Figure:
     """Lift by group as bars with interval error bars and a reference line at 1; `low` and
-    `high` are in lift units (the caller divides the estimate's interval by the base)."""
+    `high` are in lift units (the caller divides the estimate's interval by the base);
+    `text_size` as in `bar_with_intervals`."""
     return _interval_bars(
         df, x, value=lift, low=low, high=high, support=support, insufficient=insufficient,
         title=title, x_title=x_title, y_title=y_title, by_level=False, reference=1.0,
-        y_format=None,
+        y_format=None, text_size=text_size,
     )  # fmt: skip
 
 
