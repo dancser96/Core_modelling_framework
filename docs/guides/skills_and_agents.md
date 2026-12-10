@@ -24,15 +24,16 @@ gets them through git.
 | Skill | `new-component` | Adds a new component with its doc, config section, tests and status row |
 | Skill | `bank-parity-check` | Checks deps, imports and IO against the bank environment |
 | Skill | `delegation` | Splits a task into parallel subagent pieces, keeps research apart from design, routes each piece by the cost of a wrong answer (cheaper models only for mechanical, fully checked work), and sets the brief and report format (D-072) |
-| Skill | `brainstorming` *(vendored)* | Clarifies intent and design before the CLAUDE.md plan step; for major steps adds research, critique and a holistic review |
-| Skill | `systematic-debugging` *(vendored)* | Root cause before any fix; one hypothesis at a time |
-| Skill | `verification-before-completion` *(vendored)* | No "done" or "passing" claim without fresh command output |
+| Skill | `brainstorming` *(vendored, rewritten)* | From an unsettled idea to a design the EDS approves once: starts from the decision log and the component doc; for major steps adds research, critique and a holistic review |
+| Skill | `systematic-debugging` *(vendored, rewritten)* | The procedure behind `CLAUDE.md` §9: root cause before any fix, one hypothesis at a time |
+| Skill | `verification-before-completion` *(vendored, rewritten)* | The procedure behind `CLAUDE.md` §9: no "done" or "passing" claim without output from after the last edit; the evidence by task size |
 | Skill | `claude-md-improver` *(vendored)* | Audits CLAUDE.md and routes findings per §8 |
 | Command | `/revise-claude-md` *(vendored)* | Captures session learnings into CLAUDE.md or the right doc |
 | Command | `/brief` | Briefing for the daily Lead DS sync; refreshes the shared `worknotes/sync.md` |
 | Command | `/handover <topic>` | Writes a chat handover for one topic to `worknotes/handovers/<topic>.md` |
 | Command | `/resume <topic>` | Resumes a topic in a new chat from its handover |
 | Command | `/efficiency` | Runs `.claude/scripts/session_usage.py` and reports where the tokens went: by model, thread, context size, cache rewrites and subagent (D-072 (q)) |
+| Command | `/bank-zip` | A names scan, then the zip of the committed tree without `legacy/`, for the copy into the internal repo |
 | Subagent | `code-reviewer` | Fresh-context review for simplicity, clarity, structure |
 | Subagent | `ml-correctness-auditor` | Leakage, time separation, evaluation and calibration invariants |
 | Subagent | `compat-guardian` | Forward compatibility: config schemas, public API, artifact formats |
@@ -41,7 +42,7 @@ gets them through git.
 | Subagent | `researcher` | Gathers and checks evidence against the pinned versions, with a source for every claim; never designs. Sonnet, `high` |
 | Subagent | `doc-writer` | Writes docs from substance given in the brief, to the §8 style; never decides what is true. Opus, `high` |
 | Hook | `keep_awake.sh` | Before every tool call: keeps the Mac awake for an hour, so background agents are not stalled by idle sleep (`lessons.md` T41). Does nothing on Linux and WSL |
-| Hook | `compact_gate.py` | Before an auto-compaction: lets it through only when the main thread's last tool call wrote a handover, or at 400k tokens. After a compaction: adds that handover back. After each main-thread tool call: a context gauge, one line on crossing 250k and one after every call from 300k until a checkpoint (D-072 (p)) |
+| Hook | `compact_gate.py` | Before an auto-compaction: lets it through only when the main thread's last tool call wrote a handover, or at 400k tokens. After a compaction: adds that handover back. After each main-thread tool call: a context gauge, one line on crossing 250k and one per request from 300k until a checkpoint (D-072 (p)) |
 | Plugin | `pyright-lsp` | Live Python type checking for Claude (enabled in `.claude/settings.json`; optional local `pyright`) |
 
 Vendored items are adapted to this repo; sources, commits and local changes are in
@@ -97,7 +98,7 @@ Manage subagents with `/agents`. A new or changed file is picked up within secon
 | `config-migration` | The first `schema_version` bump |
 | `eda-report` | The EDA report format is agreed |
 | `use-case-onboarding` | Turning a business intake into a validated use-case config |
-| `release-to-bank` | The first real release (version bump, tag, zip, internal copy checklist) |
+| `release-to-bank` | The first real release (version bump, tag, zip, internal copy checklist); until then `/bank-zip` builds the zip |
 | `test-hardening` | Pre-migration push to full coverage + Sonar readiness |
 | `runtime-profiling` | Systematic runtime optimisation work starts |
 

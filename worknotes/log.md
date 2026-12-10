@@ -2,7 +2,41 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-10 — The Claude configuration audited and aligned
+- An audit of everything that loads into a session (`CLAUDE.md`, agents, skills, commands, hooks,
+  settings) and the EDS's answers to Q722–Q758, applied in one batch. Nothing committed.
+- `CLAUDE.md`: task sizes in §1 (small prompt, minor step, major step); no cap on a minor step's
+  lines; `code-reviewer` and `simplicity-review` per minor step, the specialised agents once per
+  major step; §0 reads the status table and searches the decision log by topic; §2 states
+  D-007 (c) (no bump and no migration until user testing); the deletions that wait are named;
+  nothing is published outside the repo; a §8 trigger for rule changes.
+- Agents: `ml-correctness-auditor` cites §4 by number and adds only what to look for; the three
+  other reviewers pin Opus at `high`.
+- Skills: `brainstorming`, `systematic-debugging` and `verification-before-completion` rewritten
+  for this repo; `delegation` gets the size test for a subagent piece.
+- Hooks and settings: the gauge speaks once per request and is silent after a checkpoint, says
+  once when it is off, and a session with no topic checkpoints to the gitignored `_scratch.md`;
+  edits under `legacy/` are denied, `git commit` and `git push` ask.
+- New: `/bank-zip`. Its names scan already finds the home-folder path in the committed outputs of
+  notebooks 04 and 05 (7 lines).
+- `code-reviewer` on the two changed scripts found that a hook can read the transcript before
+  its response is stored, so the first version of "once per request" (by the call's position)
+  lost the 250k line or repeated the 300k one. Now a stamp file per request decides, and the
+  call that writes the checkpoint is recognised from the hook's own input (T57). 25 made-up
+  transcript cases behave as designed.
+- Session memory: three notes brought in line with the answers to Q723, Q727 and Q745.
+- Open with the EDS (Q759–Q766): D-007 (c) against the default of Q747, the home-folder path in
+  the notebook outputs, Fable 5.2's effort in user settings, `precomputeCompactionEnabled`,
+  the `tools:` line in `claude-md-improver`, the memory notes that repeat repo rules.
+
 ### 2026-11-24 — The review of steps 2 and 3 opens: both guides in reading order, the local config
+- 2026-12-10, the closing batch (the EDS: build everything proposed except closing the
+  stage's records, which come after). Built: a search-space parameter that names columns by position is refused at config load,
+  always (stricter than the agreed "while a selection rule is on": drop and refit narrows the
+  frame with every rule off too, so the conditional form would have needed a second skip);
+  `training/` and `evaluation/` in role subfolders (a move; `check_card_inputs` now lives in
+  `core_modelling.evaluation.records.card`); 0.6.0; the local config protects `casa_bal` and
+  `product_cnt`.
 - 2026-12-10, Q718 and Q719 answered and built (`m2_3_modelling/review_iteration.md` §2.10):
   - Selection has a fourth rule, `unused` (the features the final model never splits on are
     dropped and it is fitted again; runs with `selection.prune`), and pruning's bar is 7 hits

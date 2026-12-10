@@ -2,8 +2,16 @@
   "enabledPlugins": {
     "pyright-lsp@claude-plugins-official": true
   },
+  "permissions": {
+    "deny": [
+      "Edit(/legacy/**)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)"
+    ]
+  },
   "autoCompactWindow": 300000,
-  "precomputeCompactionEnabled": false,
   "hooks": {
     "PreToolUse": [
       {

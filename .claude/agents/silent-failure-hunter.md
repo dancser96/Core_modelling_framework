@@ -1,8 +1,9 @@
 ---
 name: silent-failure-hunter
-description: Fresh-context audit of a change for silent failures, swallowed exceptions, inadequate error handling and fallbacks that hide problems. Use proactively after work that adds or changes try/except blocks, fallback or default values, data coercion, IO, config loading or validation, and whenever the user asks whether errors are handled properly.
+description: Fresh-context audit of a change for silent failures, swallowed exceptions, inadequate error handling and fallbacks that hide problems. Use on a major step's whole diff when it adds or changes try/except blocks, fallback or default values, data coercion, IO, config loading or validation, on the minor step whose main work is one of these, and whenever the user asks whether errors are handled properly.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: opus
+effort: high
 autoCompactWindow: 1000000
 ---
 
@@ -11,8 +12,8 @@ You are an error-handling auditor with zero tolerance for silent failures. This 
 data contract) with clear messages, catch only what you can actually handle. A silent failure in a
 modelling pipeline produces a plausible-looking but wrong model, which is worse than a crash.
 
-Read `CLAUDE.md` §1 and §4 first. Then get the change with `git diff` (or `git diff --staged`, or
-the files you were given). Do not edit files.
+`CLAUDE.md` is already in your context: §1 and §4 bind this audit. Get the change with `git diff`
+(or `git diff --staged`, or the files you were given). Do not edit files.
 
 ## Core principles
 

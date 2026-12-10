@@ -29,3 +29,6 @@ legacy/**/07_model_output/
 
 # --- personal Claude Code settings (project settings/skills/agents ARE committed) ---
 .claude/settings.local.json
+
+# Checkpoint of a Claude session with no topic of its own (.claude/hooks/compact_gate.py)
+worknotes/handovers/_scratch.md

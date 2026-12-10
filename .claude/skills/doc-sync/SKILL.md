@@ -10,6 +10,11 @@ worse than none. Docs describe the **current state**. History goes to the `docs/
 to `docs/decisions.md`. The rules live in `CLAUDE.md` §8 (doc map, update triggers, when to create
 a doc); this skill applies them.
 
+**Small prompt, small diff** (`CLAUDE.md` §8). After a remark round, a question round or a rename,
+sync the owner doc of each changed fact and `worknotes/log.md`, little else. The secondary docs
+(UPDATES status, architecture inventory, README map, glossary wording) are synced once, at the
+major step's end. Large builds are exempt.
+
 ## Steps
 
 1. **List what changed:** `git status`, `git diff --stat`, plus the conversation's decisions,
@@ -33,7 +38,8 @@ a doc); this skill applies them.
    concise. Mark unverified claims as unverified. Roles, not names; no bank identifiers.
 6. **Worknotes (shared with the Lead DS).** Add to `worknotes/log.md`, merging into the existing
    entry when the same topic was updated the same or a neighbouring day (each update keeps its
-   date). This happens every time, not only for big changes. Don't touch `worknotes/sync.md`:
+   date). This happens for every turn that settled something or produced a finding, not only for
+   big changes. Don't touch `worknotes/sync.md`:
    only `/brief` or the EDS's request refreshes it (D-072 (h)).
 7. **Docs guide.** If a doc was added, renamed or deleted, update `docs/README.md` (reading order,
    stage → component map).

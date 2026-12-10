@@ -5,121 +5,44 @@ description: Use when about to claim work is complete, fixed, or passing, before
 
 # Verification Before Completion
 
-## Overview
+The rule is `CLAUDE.md` §9: nothing is done, fixed or passing without output from a command run
+after the last edit. The EDS acts on such a claim without re-running anything, so a claim made
+without evidence is passed on as fact. This skill is the procedure.
 
-**Core principle:** Evidence before claims, always.
+## The evidence, by task size
 
-**Violating the letter of this rule is violating the spirit of this rule.**
+Sizes are those of `CLAUDE.md` §1 → Task sizes.
 
-## The Iron Law
+- **Small prompt or minor step:** a run, after the last edit, of the tests of the touched modules
+  and of `ruff check` on the touched files. A minor step adds `code-reviewer` and
+  `simplicity-review`.
+- **Major step or multi-module build:** the full suite once, on the main thread in the background
+  (D-072 (m)), and the specialised subagents of §10 on the whole diff.
+- **A subagent's result:** its report is a claim. The evidence is the diff, read by the main
+  thread, and the tests of its files run again.
 
-```
-NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
-```
+## Before a claim
 
-If you haven't run the verification command in this message, you cannot claim it passes.
+1. Identify the command that proves the claim.
+2. Run the whole command after the last edit.
+3. Read the full output: the exit code and the failure count.
+4. If the output confirms the claim, state the claim with the evidence. If not, state the actual
+   status with the evidence.
 
-**In this repo** the minimum evidence for a code change is a fresh run of the tests covering it
-and `ruff check` on the touched files, plus the review steps in `CLAUDE.md` §1 (subagents per §10)
-when the change is non-trivial. The full suite is the evidence only when a major step or a
-multi-module build is finished (D-072 (m)).
+## What counts
 
-## The Gate Function
+| Claim | Requires | Not sufficient |
+|---|---|---|
+| Tests pass | Test output from after the last edit: 0 failures | An earlier run, "should pass" |
+| Lint clean | `ruff check` output on the touched files: 0 errors | A partial check |
+| Bug fixed | The original symptom, tested: gone | The code changed |
+| Regression test works | It fails without the fix and passes with it | It passes once |
+| A subagent finished | The diff read, its tests run again | Its report says "success" |
+| Requirements met | The plan's items checked one by one | The tests pass |
+| A stage runs | The stage run on the synthetic data, its artifacts read | The unit tests pass |
 
-```
-BEFORE claiming any status or expressing satisfaction:
+## When to apply
 
-1. IDENTIFY: What command proves this claim?
-2. RUN: Execute the FULL command (fresh, complete)
-3. READ: Full output, check exit code, count failures
-4. VERIFY: Does output confirm the claim?
-   - If NO: State actual status with evidence
-   - If YES: State claim WITH evidence
-5. ONLY THEN: Make the claim
-
-Skip any step = lying, not verifying
-```
-
-## Common Failures
-
-| Claim | Requires | Not Sufficient |
-|-------|----------|----------------|
-| Tests pass | Test command output: 0 failures | Previous run, "should pass" |
-| Linter clean | Linter output: 0 errors | Partial check, extrapolation |
-| Build succeeds | Build command: exit 0 | Linter passing, logs look good |
-| Bug fixed | Test original symptom: passes | Code changed, assumed fixed |
-| Regression test works | Red-green cycle verified | Test passes once |
-| Agent completed | VCS diff shows changes | Agent reports "success" |
-| Requirements met | Line-by-line checklist | Tests passing |
-
-## Red Flags - STOP
-
-- Using "should", "probably", "seems to"
-- Expressing satisfaction before verification ("Great!", "Perfect!", "Done!", etc.)
-- About to commit/push/PR without verification
-- Trusting agent success reports
-- Relying on partial verification
-- Thinking "just this once"
-- Tired and wanting work over
-- **ANY wording implying success without having run verification**
-
-## Rationalization Prevention
-
-| Excuse | Reality |
-|--------|---------|
-| "Should work now" | RUN the verification |
-| "I'm confident" | Confidence ≠ evidence |
-| "Just this once" | No exceptions |
-| "Linter passed" | Linter ≠ compiler |
-| "Agent said success" | Verify independently |
-| "I'm tired" | Exhaustion ≠ excuse |
-| "Partial check is enough" | Partial proves nothing |
-| "Different words so rule doesn't apply" | Spirit over letter |
-
-## Key Patterns
-
-**Tests:**
-```
-✅ [Run test command] [See: 34/34 pass] "All tests pass"
-❌ "Should pass now" / "Looks correct"
-```
-
-**Regression tests (TDD Red-Green):**
-```
-✅ Write → Run (pass) → Revert fix → Run (MUST FAIL) → Restore → Run (pass)
-❌ "I've written a regression test" (without red-green verification)
-```
-
-**Build:**
-```
-✅ [Run build] [See: exit 0] "Build passes"
-❌ "Linter passed" (linter doesn't check compilation)
-```
-
-**Requirements:**
-```
-✅ Re-read plan → Create checklist → Verify each → Report gaps or completion
-❌ "Tests pass, phase complete"
-```
-
-**Agent delegation:**
-```
-✅ Agent reports success → Check VCS diff → Verify changes → Report actual state
-❌ Trust agent report
-```
-
-## When To Apply
-
-**ALWAYS before:**
-- ANY variation of success/completion claims
-- ANY expression of satisfaction
-- ANY positive statement about work state
-- Committing, PR creation, task completion
-- Moving to next task
-- Delegating to agents
-
-**Rule applies to:**
-- Exact phrases
-- Paraphrases and synonyms
-- Implications of success
-- ANY communication suggesting completion/correctness
+Before any statement that work is complete, correct or passing, however it is worded: in a report
+to the EDS, before a commit, when moving to the next step or delegating, and when passing on a
+subagent's result.

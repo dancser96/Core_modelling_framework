@@ -30,7 +30,7 @@ Read these in order. Skim what is clearly unaffected; read closely what is affec
    Evaluation → register → promote → deploy → Inference → Monitoring) and the cross-cutting pieces
    (config, dataset/splits, feature ledger, reporting, environment adapter, run modes, synthetic
    data). For each, say affected or not, and how.
-3. **Shapes.** Does it bake in binary, single-month, single-entity, single-source or retail
+3. **Shapes.** Does it bake in binary, single-period, single-entity, single-source or retail
    assumptions? Does it change a config schema, an artifact format or a public function? If so,
    apply `CLAUDE.md` §2 and run compat-guardian.
 4. **Invariants.** Is any `CLAUDE.md` §4 invariant touched? If so, run ml-correctness-auditor.

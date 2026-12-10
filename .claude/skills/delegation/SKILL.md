@@ -1,22 +1,25 @@
 ---
 name: delegation
 description: Split a task into parallel subagent work, route each piece to the model and effort that match the cost of a wrong answer, and brief every agent completely. Use at the start of every non-trivial task (anything with two or more independent pieces of research, review, code, tests or docs), when implementation of an approved CLAUDE.md §1 plan starts, when running the review subagents, and whenever a task needs more than a few tool calls of searching or reading. Skip it only for a single small edit.
-when_to_use: Trigger phrases include "delegate", "in parallel", "subagents", "split this up", "fan out", "orchestrate", "use a cheaper model", "use sonnet / haiku for", "run the reviews", "build these at once". Also any plan with several minor steps, any review round, any research question, any audit.
+when_to_use: Also when the user asks to delegate, parallelise or fan out work, to route a piece to a cheaper model, or to run the review agents.
 ---
 
 # Delegation
 
 Work runs in parallel by default (D-072, `CLAUDE.md` §1 workflow). The main thread's context is
-the scarce resource: it holds the plan, the EDS's decisions and the integration. Everything that
-doesn't need the whole picture goes to a subagent. Only mechanical, fully checked pieces go to a
-cheaper model; judgement stays on a strong one. A subagent starts with no context, so the brief
-is its whole job description.
+the scarce resource: it holds the plan, the EDS's decisions and the integration. A piece that
+doesn't need the whole picture goes to a subagent when it qualifies under §1 below. Only
+mechanical, fully checked pieces go to a cheaper model; judgement stays on a strong one. A
+subagent starts with no context, so the brief is its whole job description and it re-reads what
+it needs: that start-up reading is the cost a piece has to repay.
 
 ## 1. Split
 
 List the pieces before touching anything. A piece qualifies for delegation when it:
 - has one clear deliverable: a function with its tests, a doc section, a finding list, an answer;
 - can be checked: a test, `ruff`, a diff the main thread reads, a source to cite;
+- is big enough to repay a subagent's start-up reading: a handful of tool calls is quicker and
+  cheaper on the main thread;
 - owns its files, and no other parallel piece touches them. If two pieces need the same file,
   merge them or run them in sequence.
 
@@ -47,10 +50,12 @@ reads as the record, and anything touching §4 runs on a strong model.
   `high`), `researcher` (Sonnet, `high`), `doc-writer` (Opus, `high`). Pass `model` or `effort`
   on the `Agent` call only to deviate, as the tables say. They start at less than half the
   context of `general-purpose`, which is left for a piece none of them fits.
+- **The review agents pin theirs too:** `code-reviewer`, `silent-failure-hunter` and
+  `compat-guardian` (Opus, `high`); `ml-correctness-auditor` inherits the session model at
+  `xhigh`.
 - **Strong** means Opus. On a Fable session, Fable keeps the main thread and the
   `ml-correctness-auditor`; any other subagent runs on Fable only when the routing plan says why
-  (D-072 (l)). The review agents inherit the session model, so pass them `model: opus` and an
-  `effort`: what an agent runs at without one isn't documented.
+  (D-072 (l)).
 - Never set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or `CLAUDE_CODE_EFFORT_LEVEL`: they override every
   agent, the auditors included.
 
@@ -86,8 +91,8 @@ text whose substance is already settled.
 
 | Piece | Agent type | Model, effort |
 |---|---|---|
-| `code-reviewer`, `silent-failure-hunter`, `compat-guardian` | that agent | strong, high |
-| `ml-correctness-auditor` | that agent | strong, xhigh |
+| `code-reviewer`, `silent-failure-hunter`, `compat-guardian` | that agent | none (opus, high) |
+| `ml-correctness-auditor` | that agent | none (session model, xhigh) |
 | Design, the plan, choices between options, integration | main thread | session |
 
 Escalate a piece to a strong model when it turns out to need judgement, or when a cheaper attempt
@@ -135,10 +140,9 @@ Two variants:
   whole context. Subagents run no Spark and no command over about four minutes; the main thread
   runs those in one batch per wave. A hook keeps the Mac awake while agents work, and the lid
   stays open (`docs/context/lessons.md`, T41).
-- The review subagents run together, in one message, once the merged state passes its tests and
-  `ruff`. They run no tests themselves beyond those of the files under review.
-- A subagent can spawn its own subagents, three levels deep. Hand a whole minor step to one
-  orchestrating subagent when the main thread would otherwise hold many small results.
+- The review subagents that are due (step 6) run together, in one message, once the merged state
+  passes its tests and `ruff`. They run no tests themselves beyond those of the files under
+  review.
 
 ## 6. Integrate and verify
 
@@ -146,8 +150,10 @@ Two variants:
 2. Run the tests of the touched modules and `ruff check` on the touched files, and read fresh
    output (`verification-before-completion`). The full suite runs only when a major step or a
    multi-module build is finished, on the main thread in the background (D-072 (m)).
-3. Run the reviewers in parallel: `code-reviewer` always, the §10 specialists whose trigger
-   applies, and `simplicity-review` on code. Fix or explicitly justify every finding. A fix goes
+3. Run the reviewers: `code-reviewer` and `simplicity-review` on each minor step; the §10
+   specialists once per major step, on its whole diff, and earlier only on the minor step that
+   builds the piece their trigger names (`CLAUDE.md` §1 step 3). Fix or explicitly justify every
+   finding. A fix goes
    back to the builder that wrote the code (`SendMessage`); the main thread applies one itself
    only when it is a single edit that needs no further reading of the code.
 4. Read every doc diff in full against §8 before the EDS sees it: verdict first, one owner per
@@ -158,7 +164,8 @@ Two variants:
    not yet in a repo file, running agents, next step) as the last tool call, after the log line.
    Auto-compaction is let through only there, and the checkpoint is added back after it, so the
    main thread stays small across a long build without losing what matters (D-072 (p),
-   `.claude/hooks/compact_gate.py`).
+   `.claude/hooks/compact_gate.py`). A session with no topic of its own writes
+   `worknotes/handovers/_scratch.md`, which git ignores.
 
 ## 7. Report to the EDS
 
@@ -170,7 +177,7 @@ main thread changed. Then what to review first and the open risks.
 - Planning the pieces and then doing them yourself.
 - A design question sent out as research ("which sampling method should we use?").
 - A cheaper model writing what the EDS or LDS reads as the record.
-- `general-purpose` for a piece a worker agent covers, or a review agent with no `effort`.
+- `general-purpose` for a piece a worker agent covers.
 - Vague briefs ("improve the tests", "clean this up").
 - Two agents on one file.
 - Forcing every agent to one model, or letting every agent inherit Fable.

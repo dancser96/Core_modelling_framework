@@ -30,6 +30,10 @@ PRICE = {
     "haiku-5-5": (0.10, 0.50, 0.01),
     "haiku-4-5": (1.0, 5.0, 0.10),
 }
+# Haiku 5.5 costs five times as much on a request whose prompt is above 100k tokens (list
+# prices as of 2026-12-10). The prompt counts cached tokens here.
+LARGE_PROMPT_TOKENS = 100_000
+LARGE_PROMPT_FACTOR = {"haiku-5-5": 5.0}
 WRITE_5M, WRITE_1H = 1.25, 2.0
 CONTEXT_BUCKETS_K = [(0, 100), (100, 200), (200, 300), (300, 500), (500, 10**6)]
 FABLE_TARGET = "target: at most 25-30%"
@@ -64,7 +68,9 @@ class Request:
     @property
     def cost(self) -> dict[str, float]:
         """Dollars at list price by category: input, write, read, output."""
-        p_in, p_out, p_read = PRICE[self.model]
+        large = self.context > LARGE_PROMPT_TOKENS
+        factor = LARGE_PROMPT_FACTOR.get(self.model, 1.0) if large else 1.0
+        p_in, p_out, p_read = (factor * price for price in PRICE[self.model])
         return {
             "input": self.input * p_in / 1e6,
             "write": (self.cache_write_5m * WRITE_5M + self.cache_write_1h * WRITE_1H) * p_in / 1e6,
@@ -123,11 +129,15 @@ def read_thread_meta(path: Path, root: Path) -> dict:
     return {"kind": kind, "session": parts[0], **meta}
 
 
-def read_requests(root: Path) -> tuple[dict[str, Request], dict[str, dict]]:
-    """Read every transcript into one Request per message id, plus the metadata of each thread."""
+def read_requests(root: Path, since: date) -> tuple[dict[str, Request], dict[str, dict]]:
+    """Read the transcripts written to since the given day into one Request per message id, plus
+    the metadata of each thread."""
     requests: dict[str, Request] = {}
     threads: dict[str, dict] = {}
     for path in sorted(root.rglob("*.jsonl")):
+        # A transcript last written before the period holds no request inside it.
+        if date.fromtimestamp(path.stat().st_mtime) < since:
+            continue
         thread = threads[path.stem] = read_thread_meta(path, root)
         with path.open() as lines:
             # The live session's last line may still be being written: it has no newline yet.
@@ -367,7 +377,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     """Read the transcripts, filter them and print the report."""
     args = parse_args()
-    all_requests, threads = read_requests(find_transcript_dir())
+    all_requests, threads = read_requests(find_transcript_dir(), args.since)
     requests = filter_requests(list(all_requests.values()), args.since, args.until, args.session)
     if not requests:
         raise SystemExit("No requests in that period and session.")
