@@ -499,7 +499,8 @@ D-038: pooled metrics hide within-segment skill.
    (the score nearest the cut), `typical` (the sampled row nearest the sampled rows' median).
    - the **explanation sample** is the first 5,000 hashed rows (`EXPLANATION_ROWS`, flagged
      `sampled`) and the waterfall rows;
-   - the **permutation sample** is every hashed row (`choices.permutation_rows` in the meta).
+   - the **permutation sample** is every hashed row (`choices.permutation_rows` in the meta);
+     it is the larger one because the explanation sample holds too few events at a rare rate.
 
    They are the only test rows the driver holds.
 3. **Contributions** (`compute_contributions`, stored as `contributions` with `waterfall` and
@@ -937,6 +938,13 @@ def build_card(run_folder: str, tables: dict, meta: dict, resolved: UseCaseConfi
 - **The single feature's nulls:** whether the choice should rank candidates with a null as
   their lowest value, as the baseline then scores it, instead of on the rows where they are
   known.
-- **To measure:** the bootstrap's seconds per replicate on the cells at the bank's size; the
-  three model libraries importing and scoring one batch on a bank executor (spike 5's trip),
-  which the chunked driver path depends on.
+- **To measure:** the bootstrap's seconds per replicate on the cells at the bank's size (on the
+  canonical synthetic data at the default 200 replicates, Evaluation took 125 s by its laps:
+  scoring 11, tables 69, explanation 45); the three model libraries importing and scoring one
+  batch on a bank executor (spike 5's trip), which the chunked driver path depends on.
+- **The cells on the driver at bank size:** every replicate's cells are collected, about 2
+  million rows for the split cells at 201 replicates by a formula estimate, more per stratum;
+  not measured.
+- **Not measured:** a rerun on a cluster, whose partitions differ from run to run, against the
+  binning's tolerance ([score cells](#score-cells)); the binning's error on average precision
+  below a 0.05% base rate.

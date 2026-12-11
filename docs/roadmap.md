@@ -37,6 +37,12 @@ Tests are a milestone criterion, not part of a level: light at the pre-release, 
 CI / Sonar by release 1.0 (D-014).
 
 ## Phase 2 plan
+**Dates under revision.** M2.3 closed on 2026-12-10 against a plan of 11-24 and M2.4 has not
+started, so the dates from M2.4 on no longer hold. Re-dating the plan is the next planning step
+(the EDS, 2026-12-10). The response agreed for a slip of round 1a stands as its starting point:
+round 1b keeps the exit points, and M3's calibration checks (the oracle check under downsampling,
+the true-rate decision, the curves on canonical) move to round 2.
+
 Agreed 2026-11-10 (D-022). Two build rounds, each followed by a short run-through:
 1. **Round 1** (M2 + M3, 10-26 – 12-11): every component end to end, then the exit points close
    to final and calibration right.
@@ -58,16 +64,14 @@ Why this shape:
 - The run-through is mirrored before release 1.0, so the release checklist is tested once in
   December. Two deepening rounds; don't plan for more.
 
-**Calendar.** M2.2 took one week more than first planned: it ends 11-13, built to its design's
-full scope (Q418–Q419) and reviewed twice. The fortnight 11-23 – 12-06 counts as one working week
-(the EDS's leave and National Day). 12-21 – 01-01 is a slowdown, about six slower days (2–3 days'
-leave plus 01-01), for fixes, the integration designs and the pre-release's buffer.
+**Calendar.** 12-21 – 01-01 is a slowdown, about six slower days (2–3 days' leave plus 01-01),
+for fixes, the integration designs and the pre-release's buffer.
 
 | # | Milestone | Dates | Done when | Status |
 |---|---|---|---|---|
 | M0 | Design baseline | to 10-12 | Docs rebuilt from three review rounds and the LDS's notes | Done 2026-10-12 |
-| M1 | Synthetic data + local Spark harness | 10-13 – 10-21 | `synthetic/` (~100k × 24 months, traps, oracle) generated into `data/01_raw/`; Spark fixtures; the second task chosen | Done: accepted by the LDS 2026-10-21; its to-dos built in M2.1 (0.5.0), the `unstable` kind in M2.2 (0.6.0); regression chosen (D-020); its per-task spec entries for EDA and Feature Checks designed with M2.2 (D-050, 2026-11-02), Training's and Evaluation's with M2.3 |
-| M2 | Round 1a: walking skeleton, stages M2.1–M2.4 below | 10-26 – 12-04 | `run` end to end on synthetic data, binary task; `deploy` to a production-tier path and inference from it; nothing the crunch did is missing (D-037) | In progress (stages below) |
+| M1 | Synthetic data + local Spark harness | 10-13 – 10-21 | `synthetic/` (~100k × 24 months, traps, oracle) generated into `data/01_raw/`; Spark fixtures; the second task chosen | Done 2026-10-21, accepted by the LDS |
+| M2 | Round 1a: walking skeleton, stages M2.1–M2.4 below | 10-26 – 12-04 | `run` end to end on synthetic data, binary task; `deploy` to a production-tier path and inference from it; nothing the crunch did is missing (D-037) | In progress |
 | M3 | Round 1b: exit points and calibration | 12-07 – 12-11 | The LDS has reviewed the exit-point shapes; calibrated scores match the oracle's probabilities on synthetic data (D-049). Its third goal, a presentable EDA + Feature Checks report, was built in M2.2 | — |
 | M5a | Run-through 1 → pre-release (internal repo, not production) | 12-14 – 12-18 | The code runs inside the bank to a local model: a smoke run on a real mart, the reports to show, a demo | — |
 | M4 | Round 2: depth and integrations | 01-04 – 02-05 | Each item reviewed by the LDS | — |
@@ -78,9 +82,9 @@ last and M2.4's four):
 
 | Stage | Dates | Days | Goal | Status |
 |---|---|---|---|---|
-| M2.1 Foundation | 10-26 – 11-02 | 6 | One config gives the train, test and validation frames, with eligibility and split logs | Built (0.2.0), reviewed and closed by the EDS |
-| M2.2 Understanding | 11-03 – 11-13 | 9 | The traps are flagged, the EDA + Feature Checks report opens offline and reads well, the ledger shows each feature's trail | Built (0.3.0; D-134–D-138), reviewed with a codebase review and closed by the EDS on 2026-11-11; the LDS tries it with `worknotes/lds_run_guide.md`; the questions it raised: `docs/guides/eda_fc_faq.md` |
-| M2.3 Modelling | 11-16 – 11-24 | 6 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | In progress: step 1 (the spec and Foundations) built and reviewed by the EDS 2026-11-16; step 2 (Training) built 2026-11-16 and step 3 (Evaluation) built 2026-11-17 (0.4.0); an independent audit of both (2026-11-22) applied 2026-11-23 (0.5.0); both in the EDS's joint review, its last batch built 2026-12-10 (0.6.0) |
+| M2.1 Foundation | 10-26 – 11-02 | 6 | One config gives the train, test and validation frames, with eligibility and split logs | Closed by the EDS (0.2.0) |
+| M2.2 Understanding | 11-03 – 11-13 | 9 | The traps are flagged, the EDA + Feature Checks report opens offline and reads well, the ledger shows each feature's trail | Closed by the EDS 2026-11-11 (0.3.0) |
+| M2.3 Modelling | 11-16 – 11-24 | 6 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | Closed by the EDS 2026-12-10 (0.6.0) |
 | M2.4 Operations | 11-25 – 12-04 | 4 | Register, promote, deploy, score and monitor from the CLI and the notebooks | — |
 
 M3 and M4 deepen across stages rather than stage by stage.
@@ -117,22 +121,15 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
 | — | LLM-assisted modelling | — | — (Phase 3) | — |
 
 ### Work streams beside the critical path
-- **Spikes:** (1) FLAML 2.7's group split, (2) non-pickle round trips for `lgbm`, `xgboost`,
-  `catboost` and (3) Arrow `toPandas` with date columns are done (Claude ran them on 2026-11-11;
-  results in `docs/context/environment.md`). Still open, for the EDS's next trip inside:
-  (5) plotly in the bank's JupyterLab, opening time included, with a beeswarm hover on a large
-  and a tiny value (250,000 and 1.234e-05); (6) a Spark executor's Python: `core_modelling`
+- **Spikes:** spikes 1–3 are done (results in `docs/context/environment.md`) and spike 4 is
+  dropped (D-036). Still open, for the EDS's next trip inside: (5) plotly in the bank's
+  JupyterLab, opening time included, with a beeswarm hover on a large and a tiny value (250,000
+  and 1.234e-05); (6) a Spark executor's Python: `core_modelling`
   itself and all three model libraries must import there, whatever the bundle's family (beside
   T40); (7) the first import writes matplotlib's font cache into `$HOME`, on the driver and on
   each worker, which a read-only home would refuse; (8) one model from one config at two thread
   counts (`threads` in the environment file) with categorical features, since the saved models
   were byte-identical at 1 to 8 threads for every family on the development machine only.
-  Spike 4 is dropped (D-036).
-- **Learn sessions, booked by the LDS, by 11-06:** platform / MLOps (change-request steps and the
-  freeze, MLflow's availability OD-08, the registry owner OD-23, Sonar's quality gate,
-  scheduling); the feature store team (OD-26: how a use case reads from it; its design is written
-  in the slowdown). The data observability team only needs to show how a source table is pointed
-  to their framework, before a model's first deploy (D-021).
 - **The first change request** (release 1.0, the framework only, D-021): if the bank allows,
   start its first-time steps (security review of the saved formats, the deployment path) when the
   freeze lifts in January, using the pre-release as material, so only the final submission waits
@@ -158,12 +155,9 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
 | Risk | Trigger | Response |
 |---|---|---|
 | Review backlog grows | More than five items on the sync page's review list for a week | The LDS reviews designs and ML-critical code only; the EDS reviews with review guides |
-| Round 1a slips (M2.2 took nine days against four) | M2.3 not done by 11-24, or M2.4 by 12-04 | Round 1b keeps the exit points; M3's calibration checks (the oracle check under downsampling, the true-rate decision, the curves on canonical) move to round 2 |
 | Round 1b is short | Five days, 12-07 – 12-11 | The exit points first, then calibration; the slowdown's first days are the pre-release's buffer |
 | An exit point's shape changes after the pre-release | A downstream team needs a different shape | Cheap until release 1.0's first shared row (D-007); collect the changes in run-through 1 |
 | Round 2 is too full | Behind plan in its third week | Cut the nice to haves, then depth in EDA and Evaluation. The integrations, regression and tests stay (D-021, D-022) unless the CDS agrees otherwise |
-| A spike fails | Any spike result before 11-16 | A family whose round trip fails is fixed in M2.3 rather than dropped (D-037); a failed group split falls back to a client-grouped holdout (D-106) |
-| External teams not available | No session booked by 11-06 | The feature-store settings of the release example stay commented out (D-021); a flat monitoring export stands in; the integrations stay in round 2 |
 | Memory on the 8 GB Mac | An out-of-memory error in M2.3 or round 2 | The `dev` preset of about 20k clients for daily work; the WSL2 PC for comparisons |
 | The first change request is slow | Its first-time steps can't start before 1.0 is final | Release 1.0 is ready by 02-19 but reaches production later (March or after); tell the CDS early |
 
@@ -182,25 +176,12 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
   2026-12-09) — `training.md` → Selection
 - Feature Checks: run `client_constant` on time-varying features only, from the feature store's
   static/time-varying metadata once it exists (the EDS, 2026-11-04) — `feature_checks.md`
-- Synthetic data: sticky holdings and usage, 24 months, traps, oracle (M1) — `test_harness.md`.
-  The LDS's to-dos (2026-10-21: noise columns of several kinds, very-low-fill columns, each named
-  like the traps) are built in M2.1 (2026-10-25, version 0.5.0). Built 2026-10-30 (0.5.3): a
-  feature-store extract stand-in that the primary example joins, and mistake tests for every
-  source guardrail ([merges and mistake tests](components/test_harness.md#merges-and-mistake-tests)).
-  Built 2026-11-10 (0.6.0): a trap and a control for every Feature Checks finding, the `unstable`
-  kind included ([trap summary](components/test_harness.md#trap-summary))
-- Dataset: observation window, client-grouped split, OOT validation, Spark-side sampling, row
-  budget (M2 thin, M4 deep) — `dataset.md`
 - A migration hook for the model input's sidecar (`_model_input.json`), like the config's
   `migrate`, once a saved model input must outlive a framework version inside the bank; until
   then its migration is a rebuild from the sources (M5a at the earliest) — `dataset.md`
 - A saved model input does not notice new source columns (its hashes see logical names, D-131):
   compare the saved table's columns with the sources' at read and print the difference
   (candidate; seen with synthetic 0.6.0, 2026-11-10) — `dataset.md`
-- Identities before anything is kept inside the bank (by M5a, the pre-release): whether hashes
-  leave out values at their schema default, so an added optional field doesn't change every
-  digest, and a `definition.json` beside each audit-log folder so a recipe change can re-key it
-  (the EDS, Q390, 2026-10-26) — `config.md` → Open questions
 - Typed parquet schemas for every stage's tables before the 1.0 freeze (D-007): a text or list
   column that is all null is written as type `null` or `list<null>`, so a table's schema
   follows its data; fixed once in `write_parquet` for every stage (M2.4, with the 1.0 hardening;
@@ -218,38 +199,20 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
   writes to a bare path, Python then renames and removes it, which point at different places
   under a cluster master or an HDFS default filesystem), the run number's `mkdir` and the stage
   folder's rename — `evaluation.md`, `model_bundle.md`
+- Training and Evaluation at bank size, on the first runs inside the bank: the seconds and the
+  driver's memory of selection, the fold fits, the score cells and the bootstrap (each doc's
+  Open questions), and whether to persist the panel, which every Spark action recomputes —
+  `training.md`, `evaluation.md`, `dataset.md`
 - Window ablation, "does a multi-month window beat a single month?" (a nice to have in M4) —
   design in `dataset.md`
-- Target Factory: one binary rule family with lineage (M2 thin), the other rule families and
-  labels for scored months (M4) (D-091) — `target_factory.md`
 - Target Factory: a `cap` on the target rule — `target_factory.md`
 - EDA or Feature Checks suggests search bounds, and an objective for regression, from the data
   (M3/M4) — `training.md`
-- Feature ledger (M2 thin; the per-data-definition part built in M2.2, the per-run part in M2.3) — `feature_ledger.md`
-- EDA worth running first, with low-prevalence charts and pivot functions (M2 thin, M3 report
-  presentable, M4 deep) — `eda.md`
-- Feature Checks: correctness and quality, stability within the window (M2 thin, M4 deep) —
-  `feature_checks.md`
-- Training: AutoML path with all four families and their non-pickle round trips, the framework's
-  categorical encoder (M2; the drift reference is Evaluation's, D-054), the calibration chain right
-  with Platt, beta and the level factor (M2.3) and fitting at the true rate decided (M3), the
-  four selection rules (M2.3) and richer categorical handling (M4); production retraining on the same data
-  definition is the default deploy path (D-052) — `training.md`
-- Evaluation: metrics from the per-task spec with client-bootstrap intervals, pooled and per
-  period, the baselines comparison, the stratified table, the report's views, the model card
-  and `compare_runs` for two runs (M2.3); the comparison report over many runs and sweeps (M4) —
-  `evaluation.md`
-- Reporting: HTML writer, plotly, chart rules, choices block, model card (M2 thin, M4 deep) —
-  `reporting.md`
-- Lifecycle: register / promote / deploy, registry tables (M2 thin, M4) — `lifecycle.md`
+- Evaluation: the comparison report over many runs and sweeps (M4) — `evaluation.md`
 - MLflow for the registry and experiment tracking, the Phase 2 goal: M2.4's own records map
   one-to-one onto MLflow; MLflow goes in with the other integrations (M4) once the platform / MLOps
   team confirms it is available, with `production.json` kept as the pointer through major version 1
   (D-111, OD-08) — `lifecycle.md`
-- Inference: batch scoring into the master layer with the scores table and manifest shapes final
-  (M2 thin), reinference (M4) — `inference.md`
-- Monitoring: the frame in M2, deep by M4 with light content (D-040) — `monitoring.md`
-- Regression end to end (M4) — D-020
 - Guided notebooks and release examples (M2 thin, M3 guidance with the LDS as proxy user, M4 deep)
   — `run_modes.md`
 - Feature store work stream: learn how it works (alongside M2), design it in the slowdown, then
@@ -262,21 +225,11 @@ the first cut. Stage 5 (integrations and release) runs in M4 and both run-throug
 - What shapes the build (D-021): the feature store doesn't (it is limited to the model input,
   M2.1 Foundation; feedback mechanisms are Phase 3); nor does the data observability framework, which
   watches source tables; MLflow shapes the registry build if it is integrated in Phase 2
-- Config spine: YAML, two automation levels, identities and the shared-table rule are settled
-  (D-007, D-023, D-043, D-088), and so are the decision audit log (D-125), the level mapping (D-132), the
-  layout, the environment file and the model input (D-129–D-131); built in M2.1 — `config.md`
 - Config spine (M4): the replay flags the person entries that cite a superseded rule or stage
   entry; `show_decisions`' default view hides run outputs and resolved flags and filters by
   stage and by who decided — `config.md`
-- Artifact inventory: one table in `architecture.md` (artifact, owner doc, version field, writer,
-  readers, compatibility rule) at M2.1 (D-007)
-- A `dev` preset of 20k clients in `synthetic/` for daily work on the skeleton: built (M2.1,
-  2026-10-25), written to `data/01_raw/synthetic_dev/` — D-091, `test_harness.md`
-- Lossless non-pickle model formats for what is promoted, researched per model family before it is
-  offered (D-051): `lgbm`, `xgboost` and `catboost` all verified in M2 (D-037; spike 2, done
-  2026-11-11) — `training.md`
 - Retraining in production: research (M4) — OD-27, `lifecycle.md`
-- The learn sessions and the first change request: [Work streams](#work-streams-beside-the-critical-path)
+- The first change request: [Work streams](#work-streams-beside-the-critical-path)
 
 ## Phase 3 wishlist
 Long-term targets, not planned into Phase 2 (D-072). Each item names where it came from.
@@ -384,7 +337,7 @@ direction or needs people outside the team.
 | OD-26 | **Upstream:** feature store integration (D-021): how a use case reads from the feature store, alone or with other sources (point-in-time reads; how its entities and features map onto the data definition and its hash); how the work splits with the feature store team | Leaning (the EDS, 2026-10-30; an update may follow): little build outside the bank. Inside the bank the EDS adds an example notebook that loads features from the feature store, applies the format fixes and saves them as a dataset, which the environment file maps like any other source (a path or a table) and Target Factory joins to the others; the adapter then needs no `feature_store` format (refused at load today), and the outside-bank example's merge runs on a synthetic stand-in ([merges and mistake tests](components/test_harness.md#merges-and-mistake-tests)). Still to settle: (i) point in time: one row per unit per period holding the values as of that period, never today's values stamped on history (`CLAUDE.md` §4.1); (ii) production: inference reads the sources for every scored period, so the extract is refreshed by a job, not a notebook (`CLAUDE.md` §3), with the same fixes as for training (§4.9); leaning: the feature store team or an upstream job writes it as a table, read like any other, else a small framework function does the read and the fixes for both the notebook and inference; the notebook's instructions require one row per unit per period, as of that period; (iii) a saved period never changes afterwards, since the hashes see logical names, not contents (§4.10, D-079); (iv) which fixes the framework makes: the id cast, period tags and per-source key names (D-129, 2026-10-30); clashing columns are renamed in the extract. Limited to M2.1 in Phase 2; feedback into the feature store stays on the Phase 3 wishlist (D-021) | EDS after the work stream, with the feature store team | `components/environment.md` |
 | OD-27 | **Lifecycle:** retraining in production. The CDS prefers models retrained in production rather than moved there | Shape settled (D-052): the bundle carries the recipe (`recipe_hash`); production refits it on the same window and clients, only the inference month moving, and passes a check against its evaluated parent (label-free agreement on the inference month, its own test-split AUC and calibration per window month, rows and positive events per month against the parent's EDA artifact, tolerances declared beforehand, never the validation month) before it scores. Retraining is the Phase 2 default, and deploying the fitted model without a retrain is also allowed (D-033). Still open, with the platform / MLOps team in M4: whether production has the data and compute to train; determinism; what "deployed" then records | EDS + LDS, with the platform / MLOps team (M4) | `components/lifecycle.md` |
 | OD-28 | **Inference:** a rank score beside the calibrated probability? Scores are compared across products downstream (D-049); in the long run a rank or normalised score may serve that comparison better than probabilities alone | Not before release 1.0; probabilities with correct calibration until then | EDS + LDS | `components/inference.md` |
-| OD-29 | **Identities:** how the hashes stay put across releases within a major. Today every hash covers fields left at their default, so one added field moves the data-definition hash and orphans a use case's EDA and Feature Checks folder, audit log and runs when its pin is raised (D-047); one global `HASH_VERSION` also guards the bundle and the sign-off, so bumping it for that refuses every stored bundle; and the "schema change, not a data change" message of D-088 is not built | Before 1.0's first row in the bank: hash only the fields that are set, with defaults and level fills frozen within a major; a version per hash family in place of the global one; `schema_version` out of the hashed dump; the seeded draws pinned by tests. Decided by the EDS on 2026-11-24, all as proposed: the hashes and their versions in the 1.0 hardening, the pinned draws with the test hardening before the December move | EDS | `worknotes/m2_3_modelling/hashes_and_compatibility.md` until built, then `components/config.md` → Identities |
+| OD-29 | **Identities:** how the hashes stay put across releases within a major. Today every hash covers fields left at their default, so one added field moves the data-definition hash and orphans a use case's EDA and Feature Checks folder, audit log and runs when its pin is raised (D-047); one global `HASH_VERSION` also guards the bundle and the sign-off, so bumping it for that refuses every stored bundle; and the "schema change, not a data change" message of D-088 is not built | Before 1.0's first row in the bank: hash only the fields that are set, with defaults and level fills frozen within a major; a version per hash family in place of the global one, read before a hash is compared, so a reader can say "the recipe changed, not your data" and checks an audit-log entry under the version that wrote it; `schema_version` out of the hashed dump; the seeded draws pinned by tests, and the level-factor bootstrap on a hash the framework owns in place of pandas'. Decided by the EDS on 2026-11-24, all as proposed: the hashes and their versions in the 1.0 hardening, the pinned draws and the level-factor hash with the test hardening before the December move. Still open, by M5a (the pre-release): a `definition.json` beside each audit-log folder, so a recipe change can re-key it | EDS | `components/config.md` → Identities, "Across releases" |
 
 ## Chief DS topics
 

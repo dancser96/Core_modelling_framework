@@ -156,7 +156,8 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
 ### Requirements and design constraints
 1. **Plain data, never pickle** (D-051): the model in its library's lossless native format,
    everything else JSON. The formats: LightGBM text (`model.txt`), XGBoost JSON (`model.json`,
-   both XGBoost families), CatBoost `.cbm` (`model.cbm`).
+   both XGBoost families), CatBoost `.cbm` (`model.cbm`). A format used only in memory while
+   running (Spark broadcasting a model) is outside this rule.
 2. **`bundle.json` holds no time, run or person**, so the same model always has the same
    `model_hash`. The manifest and the resolved config carry those and sit outside the hash.
 3. **A loader verifies before it reads:** `model_hash` is recomputed from the two files'
@@ -337,7 +338,11 @@ Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version`
   calibration: the judged-model check, drop and refit's loss and the calibration fits
   themselves.
 - `offset` is the prior-shift offset, `logit(true rate) − logit(sampled rate)`: zero without
-  sampling and under `client_sample`, and always zero for regression (`CLAUDE.md` §4.7).
+  sampling and under `client_sample`, and always zero for regression (`CLAUDE.md` §4.7). An
+  example: at a true rate of 0.2%, keeping every positive and 5% of the negatives trains on
+  about 4% positives, so the scores come out about 20 times too high; subtracting
+  `log(20) ≈ 3.0` from every score's log-odds puts them back on the true scale and leaves the
+  ranking untouched.
 - The evidence behind the numbers (the two rates, the out-of-fold log loss of each method, the
   factor's interval) is in Training's `calibration` table, not in the bundle.
 - A score is never NaN or infinite: `score_frame` refuses one, naming the column and the
@@ -408,7 +413,8 @@ read_training_tables(read, names) -> dict[str, pd.DataFrame]     # read: the Run
 ```
 
 ### Open questions
-- Inside the bank, unverified: the model libraries on a Spark executor; the same model scoring
+- Inside the bank, unverified: CatBoost's null handling under a monotone constraint on the
+  bank's build; the model libraries on a Spark executor; the same model scoring
   identically on the bank's machines; security's view of `.cbm` and LightGBM's text model.
 - XGBoost's JSON writer under another locale (its docs warn of locale-dependent floats).
 - A probe that scores a fixed table at every load, to catch a library upgrade that changes the

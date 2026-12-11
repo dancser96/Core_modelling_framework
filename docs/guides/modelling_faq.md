@@ -3,8 +3,8 @@
 **What this is:** short answers to the questions a data scientist or a reviewer asks about the
 Modelling stage (M2.3: Training and Evaluation), and the stage's research note in full. Each
 answer gives the reason and names the doc that owns the detail; when the two disagree, the owner
-is right. **Status:** Training and Evaluation are built (major steps 2 and 3, 2026-11-16/17). The
-Expert DS's joint review of steps 2 and 3 is still open, so an answer may change with it.
+is right. **Status:** Training and Evaluation are built (major steps 2 and 3, 2026-11-16/17), and
+the Expert DS's joint review of both closed on 2026-12-10 (0.6.0); the stage is closed.
 
 **Related:** [training](../components/training.md) · [evaluation](../components/evaluation.md) ·
 [model bundle](../components/model_bundle.md) (the run folder, the bundle, the calibration's
@@ -52,9 +52,25 @@ Training writes).
 Under a trial budget, on the same machine and library versions: the same trials, configuration,
 predictions and `model_hash` (D-094 (d): a trial budget and the seeds repeat the model). CatBoost's
 run-specific metadata and LightGBM's thread-count line are left out of the saved files, so the
-hash repeats in every family. Under a time budget FLAML picks by measured seconds, and the run
-says "reproducible to the recipe, not the model". Across machines it is unverified until the
-pre-release run ([training](../components/training.md) → The search, item 12).
+hash repeats in every family. Checked end to end on the synthetic data: two Training runs of one
+config, one from the command line and one from notebook 04, wrote the same `model_hash`, feature
+signature, `recipe_hash` and per-run ledger. Under a time budget FLAML picks by measured seconds,
+and the run says "reproducible to the recipe, not the model". Across machines it is unverified
+until the pre-release run ([training](../components/training.md) → The search, item 12).
+
+**Why does Evaluation write to the audit log?**
+The validation period is outside the data-definition hash, so one run can be scored on several,
+and the audit log is the only record of which periods were looked at: the summary's earlier
+validations and the card's `validation_period_moved` read it. A rerun on the same run,
+validation period and resolved config writes no second entry; a changed config or decision
+writes one ([evaluation](../components/evaluation.md) → What Evaluation writes).
+
+**Why is `bundle/model.json` one long line?**
+It is XGBoost's own model file, written by the library as one line; it parses as JSON. The
+framework writes `bundle.json` and `manifest.json` itself, indented. The model file cannot be
+re-indented: `model_hash` is over its bytes and `load_bundle` refuses a changed file. An
+editor's format command shows it as a tree; do not save it ([model
+bundle](../components/model_bundle.md) → The hashes).
 
 ## Folds, the search and selection
 
@@ -123,7 +139,10 @@ The floor and then the cluster rule, on what the floor left, are the screen: it 
 runs before the run number is taken, so a screen that leaves no feature takes none. With the floor
 first, a cluster is represented by a member that passed it. The floor drops a feature unless its
 train concordance, or its null indicator's, reaches 0.5 + z · SE, with `floor_z: 2` and each SE on
-effective train clients: about 0.509 at 3,870 converting clients, 0.533 at 300. The nulls count
+effective train clients: about 0.509 at 3,870 converting clients, 0.533 at 300. So the bar
+differs by feature: each SE is the feature's own, from its train rows with a value and its kind
+(a categorical's carries the inflation of its cross-fitted level order,
+[EDA](../components/eda.md)), and a null indicator's from its null share. The nulls count
 because the libraries take them natively and nothing is imputed, so a feature whose being filled
 predicts the target is used by the model. Features null on the same rows share one null
 indicator, so that pattern clears at most one of them (`represented_by` names it): otherwise one
@@ -134,6 +153,25 @@ and pruning. A univariate floor also drops a feature that only works in interact
 `keep` or a name in `training.selection.protect` is measured and never dropped. Open: a feature
 non-monotone on train is judged on its best-order concordance, which sits 2.5 to 2.8 SE above 0.5 on noise
 ([training](../components/training.md) → Selection, with the table of drop chances).
+
+**Why does Training compute concordances EDA already has?**
+The rules may only read train clients. EDA's and Feature Checks' statistics are over every
+client, test labels included, and an automated rule may not read those (§4.4, D-030); the split
+is not even known when EDA runs. So the numbers the rules rank on (the concordance, its SE, the
+best-order concordance, the null indicator's) are computed again on the train split. The
+redundancy clusters are not: they are label-free and read from the ledger. The null
+indicator's SE and the null pattern have no earlier counterpart at all.
+
+**What does protecting a feature do, and are EDA's key features protected?**
+A protected feature is measured by every rule and dropped by none. Two ways protect: a `keep` in
+the audit log, and `training.selection.protect`, a config list for a feature the user or the
+business prefers in the model, without an audit-log entry. EDA's key features are not
+protected: they serve EDA's analysis and no rule reads them; name one in `protect` to hold it.
+Inside a redundancy cluster the member with the highest train concordance represents, however
+small the gap, and a weaker protected member stays beside it, so a person's preference never
+costs the model the cluster's best member. Neither way holds against an open flag or an
+exclusion; the run warns and names the feature ([training](../components/training.md) →
+Selection, item 3).
 
 **Trees ignore noise. Why select features at all, and what does pruning add?**
 Accuracy hardly suffers (0.004 to 0.008 AUC to 390 noise columns [Grinsztajn22]), but search time
@@ -162,6 +200,48 @@ is not; nothing is chosen on it ([training](../components/training.md) → Selec
 measurements, and Drop and refit). Every drop is a row of the per-run ledger, never an audit-log entry, since the next run
 recomputes its own (D-125: the audit log holds what shapes a run's input).
 
+**What are the noise columns, and why are they drawn per row?**
+Five columns of uniform random numbers, one value per train row, drawn anew in each draw from
+`training.seed`. They exist only inside the pruning fit: never stored, never a feature. They
+carry nothing about the target by construction, so the best of them shows what a useless
+column earns by chance at this row count and this target. Nothing is tied to a dataset: the
+columns are drawn for each run's train frame and the pruning model is sized from its column
+count, so another use case, or a retrain on later periods, prunes the same way and may keep
+other features. On a panel a client's label persists across its periods, so a column constant
+per client collects more gain than row noise can: in a simulation (12,000 clients × 6 periods,
+4 seeds) a pure-noise column constant per client beat the best per-row noise column in 94 of
+96 cases, at 5 to 20 times its share, and the best per-client noise column in 17 of 96, the
+expected one in six. The per-client bar is fair to a feature constant per client and too
+strict for one that changes by period, so per-row noise decides and the per-client draws are
+a measurement with a warning ([training](../components/training.md) → Selection).
+
+**What does the `unused` rule cost?**
+Nothing measurable. A feature the final model never splits on changes no score, and each one
+dropped is a column fewer to score, source, sign off and monitor. With column sampling below
+1 the refit on the narrower frame is a new draw (T53), so the fold loss moves a little either
+way. On the synthetic data the binary fold log loss was 0.098337 on the searched list and
+0.098286 on the final one; in a regression run the fold RMSE rose by 0.25% (16,569 to 16,610),
+inside one fold standard deviation ([training](../components/training.md) → Selection, item 5).
+
+**Does selection keep the right features?**
+On the synthetic data, measured against the generator's truth, it keeps the signal and some
+noise. Every driver the truth names (`onboarding_channel`, `income`, `subsegment`,
+`salary_transfer_flag`) was in the model, with 51% of the contribution share, and no planted
+trap reached it: 21 of 30 were held out by their flags, 8 unflagged controls fell at the floor,
+and the honest control score is in, as designed. A boosted model predicted the true log-odds
+with an out-of-fold R² of 0.886 from the 40 features the 5-hit bar left and 0.888 from all 124
+in force. Only 13 of those 40 carried true signal of their own; most others were second proxies
+of a trait the 13 carry, and four were unrelated to the truth (3% of the contribution share,
+one of them with 10 hits of 10). The 7-hit bar and the `unused` rule then left 29 features
+with all 13 carriers in, the four unrelated ones too, and the R² unchanged to the third
+decimal. The model's test AUC was 0.783 on these rows against 0.799 for the truth's own
+probability; the largest hidden trait, credit, is barely visible in the data (only
+`bureau_score` carries it, at a rank correlation of 0.5 with the trait), and that, not
+selection, is most of the gap. One run on one dataset. Since the floor and pruning read the same train
+labels, a column that fooled the floor usually passes pruning too (the measured rates:
+[training](../components/training.md) → Selection, "What the rule guarantees"); only unseen
+rows tell, which is Evaluation's importance on test rows.
+
 **Why are class weights refused?**
 `scale_pos_weight`, `is_unbalance`, `class_weight`, `class_weights` and `auto_class_weights` count a
 positive several times, so the model believes positives more common than they are and its
@@ -169,6 +249,24 @@ probabilities come out too high [LGBM-P][XGB-T]. The calibration undoes exactly 
 class balance, the declared sampling with its one keep fraction (§4.12); a weight would be a second
 change it does not know about. For a rare target declare `sampling: negative_downsampling`, which
 the prior-shift offset undoes.
+
+**Why is a parameter that names columns by position refused?**
+`interaction_constraints`, `feature_weights`, `ignored_features` and their like describe the
+columns by position or count, and `training.search_space` would pass them as written to every
+fit. Selection and drop and refit fit the model on fewer columns: a list made for 38 columns
+meets 37, and the library stops at the end of Training, after the whole search, or a position
+silently names another column in the kept model. Drop and refit narrows the frame even with
+every selection rule off, so the refusal at config load is unconditional. The monotone
+constraints and the categoricals are safe: the framework rebuilds them for every frame
+([training](../components/training.md) → The search, item 16).
+
+**Why are some settings refused and others only warned on?**
+A setting that gives a weak but valid run gets a warning with its advice, and the run goes on:
+a family's share of one trial (raised to two, since FLAML judges nothing on one trial), a
+search whose trial 1 is not at the starts, or one that tried a single configuration. A setting
+that gives a wrong model or a crash stays a refusal (class weights, a broken constraint, a
+metric undefined on a fold), and so does one the libraries would ignore without a word, such as
+a misspelt parameter (D-140 (c)).
 
 **Why is the out-of-fold metric called optimistic?**
 Selection, the search and the calibration were chosen or fitted on the same folds, so the fold
@@ -243,7 +341,9 @@ for the two seeded samples of the explanation views). A bootstrap replicate is t
 weighted by its client weights, so 200 replicates of every metric cost seconds. The losses and
 errors are exact per-row sums; the rank metrics, slices, curves and calibration slope carry the
 binning's tolerance. The score bins grow finer towards the top, where average precision and the
-top slices are read, and a second quantile pass cuts the tail: average precision from cells is
+top slices are read, and a second quantile pass cuts the tail. Each tenfold deeper part of the
+top gets bins ten times narrower, so a list of any size down to 0.1% of the rows is cut inside a
+bin of 1% to 10% of its own size: average precision from cells is
 within 0.0015 of the row value from a 0.05% to a 5% base rate, where bins of 0.1% read up to 61%
 too low (the grids and their counts: [evaluation](../components/evaluation.md) → Score cells).
 
@@ -291,6 +391,12 @@ when it and the mean of the per-period AUCs differ beyond their intervals, the s
 rate moved inside the window and the per-period values are the ones to read
 ([evaluation](../components/evaluation.md) → Pooled and per period, Slices).
 
+**Which slice does the summary read when the decision names no list size?**
+The first configured one. A `top_n` decision names its `decision.n`; a `probability`,
+`threshold` or `ranking` decision names none, so the summary takes the first `top_pct` listed,
+else the first `top_n`, and calls it "the first configured slice", never "the decision's". The
+order in the config therefore matters ([evaluation](../components/evaluation.md) → Slices).
+
 **The score's level drifts from period to period. Why is it not corrected?**
 Observed to expected is shown per period on test and on validation, with no correction: an
 intercept update would need labels that arrive `w` periods late, and the true rate the offset uses
@@ -331,6 +437,56 @@ declared categoricals break several of `shap`'s modes. The bar, the beeswarm, th
 dependence scatter are drawn in plotly with `shap`'s colours, one implementation for the notebook
 and the report (D-141 (f); [reporting](../components/reporting.md) → The explanation charts).
 
+**Why three importance measures, and why not the library's gain?**
+Each answers another question. The mean absolute contribution says what moves the scores; it is
+exact in all four families and additive per row, but says nothing about accuracy. Permutation
+importance says what accuracy depends on: the loss rise on unseen rows when a unit is shuffled.
+Drop and refit says what the other features cannot replace. A model can lean on a feature that
+others could replace, so the shuffled rise is usually the larger. The libraries' gain and split
+counts favour many-valued features and do not compare across families (CatBoost has no split
+counts): they are stored in the per-run ledger and shown nowhere as importance.
+
+**How do I read the loss charts, and why does none say "replaceable"?**
+Each unit has two rises, shuffled and dropped and refitted, each a mean with a standard
+deviation: the shuffled one over five reorderings of the same test rows, the dropped one over
+the K folds' paired differences. A rise is measurable when its mean less two standard deviations
+is above zero; the whiskers show one, so a whisker clear of zero is not yet measurable. The
+charts name the units the others cannot replace and never the opposite, since the refit sees
+only large rises: in the ML audit's simulation a true rise of one fold standard deviation showed
+14% of the time, and of eight independent features that nothing could replace, a "replaceable"
+sentence would have named five. Not measurable means not shown, never "not needed". On the
+synthetic data every refitted unit showed a small positive rise, 0.1% to 0.2% of the loss with
+a standard deviation of about 0.2%, so the measure seems to have a floor of about that size (not
+investigated; T53 is the likely cause).
+
+**Why a chart per family of features, and why only 20 units?**
+After the cluster rule a redundancy cluster is one feature, and a feature alone often reads
+replaceable where its family is not. On the synthetic data `salary_transfer_flag` and
+`inflow_casa_salary_vol_0_5_months_avg` each raised the loss by 0.05% when dropped alone, not
+measurable, and
+together by 0.25% ± 0.11%, measurable. A family is the final features whose association on the
+train rows reaches 0.7, by average linkage; at 0.5 the largest drivers merged into wide
+families. Every refit uses every train row; the cap of 20 units per level is on the features,
+since each unit costs K fold fits (minutes each at bank size) and the units beyond the 20th hold
+little the measure could see next to its own noise ([training](../components/training.md) →
+Drop and refit).
+
+**Why does Training not warn when the model's direction differs from EDA's?**
+A single feature's association and its effect given the other features differ often enough
+that a disagreement says little on its own, and the sign-off view already shows both directions.
+Evaluation measures it per EDA group on unseen rows, with intervals, and warns
+(`effects_against_eda`); agreement is expected, since EDA's lift holds the train labels the model
+was fitted on, so only an opposition says something ([evaluation](../components/evaluation.md)
+→ The explanation tables, item 9).
+
+**How does the contribution share read for regression, and where are the coefficients?**
+The same way: a share is a feature's mean absolute contribution over the sum, a ratio within
+one model, so the unit cancels; under a log-link objective it is a share of effects on the log
+scale. There are no coefficients: regression is fitted by the same four tree families, and the
+effects view (the mean contribution per group) is the trees' counterpart of a coefficient times
+the value. A linear family, if one comes, shows its coefficients
+([training](../components/training.md) → The predefined path).
+
 **What is the sign-off, and why must a person give it?**
 A person must be able to defend every feature in a model, so one gate after training and before
 `register` asks a person to sign off the final feature list, at every automation level; an LLM never
@@ -339,7 +495,10 @@ sign-off view is train-only (out-of-fold contributions, the model's direction be
 held and excluded features with their reasons), so it can be read right after training.
 `decide --sign-off --run r007 --reason …` records the run, the feature signature and the list; it
 covers every run of the data definition with that signature, because a person defends features,
-not hyperparameters. Rejecting a feature is an `exclude` entry and a retrain; `register`'s check is
+not hyperparameters. It is also where another model's score used as a feature is judged: the
+leakage screens catch a dishonest one, but no check asks whether an honest one belongs in the
+model. Rejecting a
+feature is an `exclude` entry and a retrain; `register`'s check is
 M2.4's ([training](../components/training.md) → The sign-off view).
 
 **What does `compare_runs` compare, and what does it refuse?**
@@ -364,7 +523,8 @@ because train scores are in sample and spread more than unseen clients' will. Ea
 
 ## The research note
 
-What the stage's research found while the design was settled, 2026-11-11 to 2026-11-13, kept whole.
+What the stage's research found while the design was settled, 2026-11-11 to 2026-11-13, kept whole,
+and the study of 2026-11-23 that sized the pruning model.
 It records findings as they stood then; where the build settled a point, the owner docs state the
 outcome. The measurements ran in throwaway scripts on the pinned versions, which were not kept.
 Spikes 1–3 (2026-11-11) settled the group split, the three round-trip formats with CatBoost as
@@ -725,6 +885,57 @@ One measurement and one read of LightGBM's docs and source.
   configurations, trial 1 at the start. The start-point measurement above passed starts in every arm
   that set ranges, so its numbers stand.
 
+### 2026-11-23: why the pruning model is sized to the frame
+
+The pruning model first ran at the search's start size (50 trees of 4 leaves, every column
+offered to every tree), at most 150 splits per fold. When the real features win all of them, no
+noise column gets a split, the best noise share is exactly 0, and every real feature without a
+split looks like noise and is dropped.
+- **It was the common case.** The best noise share was exactly 0 in 57 to 96% of the cases with
+  1,000 or more events, from 20 columns up. More events make it more likely, since the real
+  features then win every split, so large tables are the most exposed:
+
+  | Rows, rate (events) | Cases with a best noise share of exactly 0 |
+  |---|---|
+  | 10,000 at 10% (1,000) | 57% |
+  | 45,000 at 2% (900) | 22%, mostly from 200 columns |
+  | 45,000 at 10% (4,500) | 88%, from 20 columns |
+  | 150,000 at 10% (15,000) | 96% |
+
+- **The harm grew with the column count.** With weak signal spread wide (3 strong features, the
+  rest weak), a few real features were lost at 50 columns, a quarter to a half at 200 and about
+  two thirds at 400. Refitted at a realistic size (400 trees, 31 leaves, 45,000 rows at 10%),
+  the model without them lost 0.004 of AUC at 50 columns, 0.012 at 100, 0.024 at 200 and 0.028
+  at 400. With 10 strong features and the rest pure noise, nothing real was lost and all the
+  noise went. A quarter of the wrong drops came from cases where one noise column got one lucky
+  split, so a guard on a share of exactly 0 would miss them.
+- **The sizing fixes it.** Seven sizings were compared on 11 or 12 cases (45,000 rows at 10%, 50
+  to 400 columns, four signal profiles); the main ones, P counting the noise columns:
+
+  | Pruning model | Cases with a share of 0 | Real features dropped |
+  |---|---|---|
+  | 50 trees, every column offered | 10 of 11 | 626 of 1,645 |
+  | Trees for 2 splits per column, every column offered | 8 of 11 | 51 |
+  | The same, 5 columns a tree (about 3 offers each) | 4 of 11 | 76 |
+  | Twice the trees, 5 columns a tree (about 7 offers) | 3 of 11 | 4 |
+  | ⌈10 · P / 3⌉ trees, 3 columns a tree (about 10 offers) | 0 of 12 | 0 of 1,655 |
+
+  At two to three offers a weak column is still crowded out; ten offers is the first sizing at
+  which noise always gets its turn. Over all 31 cases run with it (10,000 to 150,000 rows, 2%
+  and 10% rates) the zero case did not occur and no feature had a share of 0. The price, with
+  the single-draw rule of the time, was more kept noise (about 13% of pure-noise columns,
+  against 1% at the old size), most of which the floor removes before pruning in a run.
+- An undo check (refit without the dropped features, put them back on any rise of the loss) was
+  measured in the same study and dropped the next day: two such fits differ in the fifth
+  decimal by chance (T53).
+
+**Method and limits.** Simulated frames with the pruning function of the time, no Spark and no
+synthetic-mart data: one row per client, features independent given the target, each with a set
+concordance, in four signal profiles; 10,000, 45,000 and 150,000 rows at a 10% rate and 45,000
+at 2%, 20 to 400 columns, 204 cases, one seed per case, the floor not applied. With correlated
+features dropping an unused one is partly right, so the real cost is likely below the one above
+(not measured).
+
 ### Sources
 
 "Not opened" marks a source cited from an abstract, a secondary citation or memory.
@@ -787,7 +998,8 @@ One measurement and one read of LightGBM's docs and source.
 - [LGBM-A] LightGBM, Advanced Topics, https://lightgbm.readthedocs.io/en/latest/Advanced-Topics.html
 - [LGBM-P] LightGBM, Parameters, https://lightgbm.readthedocs.io/en/latest/Parameters.html
 - [LGBM-P46] LightGBM 4.6.0, Parameters (`monotone_constraints_method`),
-  https://lightgbm.readthedocs.io/en/v4.6.0/Parameters.html
+  https://lightgbm.readthedocs.io/en/v4.6.0/Parameters.html; the report it links for the
+  `intermediate` and `advanced` methods (HAL, hal-02862802) was not opened
 - [LGBM-src] LightGBM 4.6.0, `Config::CheckParamConflict` in `src/io/config.cpp`,
   https://github.com/microsoft/LightGBM/blob/v4.6.0/src/io/config.cpp
 - [Liang24] Liang et al. 2024, an analysis of 32,111 model cards, Nature Machine Intelligence,

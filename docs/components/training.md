@@ -430,7 +430,9 @@ The encoder's codes, the four families' functions, their formats and the loader'
    `min_child_weight` bounds the sum of p(1 − p) in a leaf, not a row count: at a 2% rate a
    weight of 1 is about 50 rows. A person overrides one leaf in `training.search_space`
    ([config](config.md#the-modelling-fields)). The `dev` measurement of the build
-   reports every family's fold loss and seconds; a start can be revisited there.
+   reports every family's fold loss and seconds; a start can be revisited there. Against
+   FLAML's own ranges, on `dev` and the canonical synthetic data (2026-11-16), the bounded
+   ranges lost nothing for `lgbm` and `xgboost`.
 8. **Every ranged leaf reaches FLAML with its start** (T39): the default start or the config's
    `start`, clipped into the range. FLAML drops its own start for every parameter the space
    overrides, and with all of them overridden and none given a start it searches nothing and
@@ -749,7 +751,9 @@ can defend.
    **The cost.** Each draw is one round of K fits whose tree count grows with the columns (334
    trees at P = 100), so pruning costs twenty rounds: ten draws, per row and per client.
    Measured on the development machine: a test frame of 30,000 rows × 50 features takes 41.9 s
-   for both passes at one thread, against 2.0 s for one draw of one pass. The time at bank size
+   for both passes at one thread, against 2.0 s for one draw of one pass. On the canonical
+   synthetic data (run `r003`, 124 features in force) selection took 140 s of Training's 575 s
+   by its laps, 7 s of them the screen and the rest pruning's two passes. The time at bank size
    is unverified; each run records it in `training.json` (`timings.seconds.selection`).
 5. **The `unused` rule, step by step** (`drop_unused_features`), after the search and the
    judged-model check, which stay on the searched list, the list FLAML judged:
@@ -767,7 +771,8 @@ can defend.
    columns (on `r003`, 6 of 40, the R² against the synthetic data's truth unchanged). With
    every column offered to every tree the refit is the same model; with column sampling below
    1 it is a new draw (T53): it can leave further features without a split, which the next
-   fit drops, and the fold loss moves a little either way. The judged-model check stays on the
+   fit drops, and the fold loss moves a little either way (on a toy of 30 real and 10 noise
+   columns the test loss was unchanged on average). The judged-model check stays on the
    searched list, so `training.json`'s `judged_model` also holds `searched_features`,
    `final_features` and `final_list_loss` (the final list's first-dealing fold loss on the
    uncalibrated score), and the run prints that loss when the lists differ. The rule's row per feature has `value` the feature's gain share in the fit that
@@ -903,9 +908,15 @@ can defend.
 5. **Evidence for a person only:** nothing is chosen on it, so it is no second pruning and no
    selection outside train (§4.4). It reads the train split only and has no config switch.
    A model of one cluster writes the empty table, since dropping it would leave no feature.
+   It shows only large rises. The importance view calls a rise measurable when `loss_change`
+   less two `loss_change_sd` is above zero ([reporting](reporting.md#the-model-results-report)),
+   and at five folds a true rise of one fold SD passes that about 14% of the time (paired fold
+   differences taken as normal), so no measurable rise is no proof that the others replace the
+   unit. With the kept `colsample_bytree` below 1 the two fits also draw different columns per
+   tree, which moves the loss inside the fold SD (T53).
 6. **Its cost** is K fits of the kept model per unit, so at most 40 · K and usually far fewer,
    since a feature alone is often both its cluster and its family; the seconds are the
-   `drop_refit` lap of `training.json`'s `timings`, and the run prints them.
+   `drop_refit` lap of `training.json`'s `timings`, and the run prints them (52 s on `r003`).
 7. **Where it shows:** Evaluation's importance view draws it beside the contribution share and
    permutation importance, per level ([evaluation](evaluation.md#the-explanation-tables)).
 
@@ -1400,6 +1411,10 @@ The measurements on the pinned versions are in the stage's research note, in
 - [Kohavi95] Kohavi 1995, cross-validation and bootstrap for model selection,
   https://ijcai.org/proceedings/1995/147
 - [Kull17] Kull et al. 2017, Beta calibration, https://proceedings.mlr.press/v54/kull17a.html
+- [Kursa10] Kursa and Rudnicki 2010, Feature selection with the Boruta package,
+  https://doi.org/10.18637/jss.v036.i11 (importance pruning counts hits against the best
+  shadow column over repeated fits, as Boruta does, with plain noise columns and a fixed bar
+  in place of its shuffled copies and its test)
 - [KZ01] King and Zeng 2001, Logistic regression in rare events data,
   https://gking.harvard.edu/files/0s.pdf
 - [LGBM-P] LightGBM, Parameters, https://lightgbm.readthedocs.io/en/latest/Parameters.html
@@ -1417,6 +1432,10 @@ The measurements on the pinned versions are in the stage's research note, in
 ## Open questions
 - The floor for a feature judged non-monotone on train reads its best-order concordance, which
   sits 2.5 to 2.8 SE above 0.5 on noise; the rule's margin is the only guard today.
+- The floor's false-pass rate on noise at z = 2 has two measurements that disagree, about 4 to
+  6% (the audit) and 1.7% (the ML audit's simulation), and neither ran the current floor, with
+  the tie-corrected null SE and the null-pattern rule ([selection](#selection)). One simulation
+  of the current floor settles it.
 
 Still to measure:
 - Whether the budgets of 60 and 200 are enough. On the canonical card frame, 60 trials over the
@@ -1428,3 +1447,22 @@ Still to measure:
 - Only if someone wants `intermediate` as LightGBM's default: one run each way on `dev`.
 - Selection's seconds at bank size, from `training.json`'s `timings.seconds.selection`
   ([selection](#selection), the cost); a wide frame is not measured on real-size data.
+- Pruning's error rates on correlated features: the simulations used features independent of
+  each other (unverified for the 30-panel replica in [selection](#selection)), where a real
+  frame's are often redundant.
+- The driver's memory at bank size, read from the code and not measured: the feature matrix is
+  float64 throughout, about four matrix-size copies are alive at the fold-fit peak,
+  `encode_frame` peaks at twice its output, and the out-of-fold contributions are kept to the
+  end of the run.
+- Measured once on the canonical synthetic data (2026-12-10), not tested: two Training runs of
+  one config, from the command line and from notebook 04, wrote the same `model_hash`, feature
+  signature, `recipe_hash` and per-run ledger; the `unused` rule moved the fold loss from
+  0.098337 to 0.098286 (binary) and the fold RMSE from 16,569 to 16,610 in a regression run,
+  inside one fold standard deviation.
+- Drop and refit's own floor: every refitted unit showed a rise of 0.1 to 0.2% of the loss on
+  the canonical synthetic data, the units far outside the measurable ones included; not
+  investigated, the column draws of T53 the likely cause. It limits what the loss charts show.
+- Not checked: whether a larger trial budget repeats a smaller budget's trials first, so a
+  main run continues a quick run's search; absolute error and Huber through FLAML's search
+  (only the families' own fit is tested); the bounded ranges against FLAML's own judged
+  against the synthetic data's oracle.

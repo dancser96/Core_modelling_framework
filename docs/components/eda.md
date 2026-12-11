@@ -403,7 +403,8 @@ definitions; Feature Checks uses the ones marked FC.
 - **Intervals:** `wilson_interval(k, n)` (closed form, 95%, vectorised); `t_interval(mean, sd,
   n)`.
 - **Association** (on the snapshot's eligible rows, a seeded cap of 50,000 rows, `PAIRWISE_ROWS`,
-  for the pairwise matrix only, stated in the report; `pairwise_sample(frame)` draws it with
+  for the pairwise matrix only, stated in the report: a ρ's noise at 50,000 rows is about 0.004
+  against the 0.9 cut; `pairwise_sample(frame)` draws it with
   `PAIRWISE_SEED`, once in `run_eda`, which counts the numerics' null masks, the timings line, on
   it): `spearman_matrix(frame)` (the exact pairwise-complete Spearman: columns grouped by null mask,
   ranked once inside a group and once per group pair across groups, T28; at least 500 shared rows

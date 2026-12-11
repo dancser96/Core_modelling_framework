@@ -961,6 +961,7 @@ column read as binary and as regression has two digests.
 | target-spec hash | `task`, the target spec, the keys, the target window, the entity's target source: what one label column depends on | everything else | the label's meaning changes (the same upstream column read as binary and as regression is two labels); it keys each use case in the model input's sidecar (D-131) |
 | resolved-input hash | the config plus entries 1–n, resolved (the run's one input) | the housekeeping block; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
 | stage settings digest | per stage, the settings paths it reads ([the modelling fields](#the-modelling-fields) → "Who reads what") | every other setting | a value under its paths changes: the stage's stored artifacts are stale; Evaluation finds its run by Training's digest and the data-definition hash (D-139) |
+| sources digest | per stage, the environment file's entries for the sources the config names on its entity: the feature sources, the target source and the model input | the logical names, which the data-definition hash covers | a source is mapped elsewhere: the stage's artifacts and the runs trained on it are stale |
 | `run_id` | the run number, `r` and at least three digits (`r001`, `r007`, `r1000`; typed `r7` or `7` on the CLI and in `find_run`, it is normalised): one Training call and its Evaluation, a running number per use case | not a hash: the hashes the run was built from, the entity, who started it and when are fields of its `run.json` ([model bundle](model_bundle.md#runjson)) | every Training run; a number an audit-log entry names is never given again, also after its folder is deleted; a crashed run that wrote no entry may see its number reused (D-139) |
 | feature signature | the run's final feature list, in order ([model bundle](model_bundle.md#the-hashes)) | everything else | a feature enters or leaves; a `sign_off` covers every run of the same data definition with the same signature (D-125 (c)) |
 | `recipe_hash` | the recipe, whose keys are pinned, as [model bundle](model_bundle.md#the-hashes) lists it | the calibration's fitted numbers | the recipe changes; a production retrain keeps it (D-052) |
@@ -990,11 +991,112 @@ A worked example, one use case on two entities:
    digest covers the validation period, which decides the periods EDA and Feature Checks
    compare.
 5. A framework upgrade migrates the config at load. Hashes are computed on the migrated canonical
-   form; if the migration changes that form, the hashes change too, and the artifacts carry their
-   `hash_version`, so the due-diligence gate can say "schema change, not a data change: rerun EDA
-   or accept the old artifacts explicitly" instead of failing with a bare mismatch.
+   form; if the migration changes that form, the hashes change too. The artifacts carry their
+   `hash_version`, but no reader of the audit log or the EDA and Feature Checks artifacts reads
+   it yet, so today the gate reports the artifacts missing; the message "schema change, not a
+   data change: rerun EDA or accept the old artifacts explicitly" comes with the 1.0 hardening
+   ([across releases](#across-releases)).
 6. The same config on a laptop and inside the bank hashes identically, because the environment
    file's values are outside the config hash (D-130).
+
+### Where each hash is computed and checked
+Each is sha256 over canonical JSON of a pydantic `model_dump(mode="json")`, which holds every
+field left at its default. Inside one pinned version every hash is stable, and a mismatch
+refuses loud. Paths are under `core_modelling/`.
+
+| Hash | Computed in | Compared by; on a mismatch |
+|---|---|---|
+| config hash | `config/identities.py` | the model card, against Evaluation's meta (`evaluation/records/card.py`); refuses |
+| data-definition hash | `config/identities.py` | it names the folder `04_feature/<ddh>/`; `load_entries`, `check_upstream`, the ledger, `sign_off` and `compare_runs` refuse; `find_run` passes the run over |
+| target-spec hash | `config/identities.py` | the model input's sidecar (`dataset/model_input.py`); refuses: rebuild |
+| resolved-input hash | `config/identities.py` | `check_resolved`; refuses |
+| stage settings digest | `artifacts.py` → `settings_digest` | `check_upstream` refuses naming the changed path; `find_run` passes the run over |
+| sources digest | `artifacts.py` → `stage_identity` | `check_upstream` refuses naming the moved source; `find_run` passes the run over |
+| feature signature | `config/identities.py` | the sign-off, against the bundle's manifest (`runs.py`); refuses |
+| `recipe_hash` | `config/identities.py` | stored in the manifest and the card; nothing compares it |
+| `model_hash` | `model/bundle.py` → `_model_hash` | `build_bundle` on every load, and the card against Evaluation's meta; refuses |
+
+`HASH_VERSION` is one number for all of them. Writers store it beside every hash; only the
+bundle's manifest, the model input and the sign-off check read it back, by strict equality.
+
+### The seeded and hash-based draws
+Every Spark draw is keyed on `unit_id`, which the source read casts to text. An upstream type
+change, such as an integer id arriving as a decimal, changes that text and with it every draw.
+
+| Draw | Drawn from | Same on another machine? | Owner |
+|---|---|---|---|
+| Client split | `xxhash64` of the salt `split`, `unit_id` and `data.split.seed` | yes; one value pinned by a test under Spark 3.4.3 | [dataset](dataset.md) |
+| Train sampling | the same hash, salt `sample`, `training.seed` | yes, not pinned | [dataset](dataset.md) |
+| Client folds | the same hash, salt `fold_<dealing>`, `training.seed`; binary's converting clients dealt in its order | the plain folds yes; the dealt folds depend on which clients are in train | [dataset](dataset.md) |
+| Encoding folds of EDA and Feature Checks | `xxhash64(unit_id)`, no salt or seed | yes | [dataset](dataset.md) |
+| Evaluation's bootstrap weights | `xxhash64` of `unit_id`, the replicate and the salt `client_bootstrap` | yes, not pinned | [evaluation](evaluation.md) |
+| Evaluation's explanation and permutation samples | `xxhash64` of the keys and `training.seed`, the first rows in that order | yes, for one set of test rows | [evaluation](evaluation.md) |
+| Training's level-factor bootstrap | pandas `hash_pandas_object` of the client's text | pandas promises no stability | [training](training.md) |
+| Training's explanation sample and selection noise; the permutation shuffles; the beeswarm and dependence scatter | numpy `default_rng` by row position, seeded from `training.seed` (the training report's beeswarm and the scatter: 0) | numpy may change a stream in a minor release | [training](training.md), [evaluation](evaluation.md), [reporting](reporting.md) |
+| EDA's association row cap | pandas `sample(random_state=0)` | yes: the legacy stream is frozen | [eda](eda.md) |
+
+### What moves a hash
+- **A config field added with a default:** the config and resolved-input hashes always; the
+  data-definition and target-spec hashes and a settings digest when the field sits in their
+  parts.
+- **A field renamed:** the same, since the key's name is in the JSON.
+- **A default or a level fill changed:** every config that leaves the field unset.
+- **A migration:** the config and resolved-input hashes always, since `schema_version` is hashed;
+  the others when the migrated section dumps differently.
+- **`1` written as `1.0` in the YAML:** any hash over a field whose type keeps either form.
+- **A patch release of a model library:** the `model_hash` of a new fit, since the model file
+  embeds the library version ([model bundle](model_bundle.md#the-hashes)).
+- **Not moved:** another Python (`json` and the float text form are stable). Another pydantic
+  is unverified beyond the pinned 2.12.5.
+
+### What a moved hash breaks
+- **Data-definition hash:** the old folder is not found, so its audit log, EDA and Feature Checks
+  artifacts and ledger are orphaned, and the gate reports them missing, not a changed hash. The
+  runs still show in `list_runs`, but `find_run` passes them over and `sign_off` refuses them.
+  Bundles stay loadable.
+- **A settings or sources digest:** `check_upstream` refuses the EDA and Feature Checks
+  artifacts, and `find_run` passes the earlier runs over.
+- **Config hash:** the card refuses the earlier Evaluation.
+- **`HASH_VERSION`:** one bump makes every stored bundle, model input and sign-off check refuse
+  ("train again", "rebuild"), whatever the bump was for.
+
+### Across releases
+Today a use case pins one framework version (D-047), so no hash recipe changes inside a pin and
+every issue below appears only when a pin is raised. Configs migrate at load from their
+`schema_version` (the mechanism and its test exist; the list of migrations is empty). Every
+artifact carries a format version that is read strictly: another version is refused naming the
+fix, so no version misreads another's artifact. That is right for 0.x, which promises nothing,
+and wrong from 1.0 on (`CLAUDE.md` §2).
+
+The issues, in the order they bite:
+1. The first minor release after 1.0 that adds a field to a hashed section orphans every use
+   case's EDA and Feature Checks folder and audit log when the pin is raised. Most releases add
+   fields.
+2. One `HASH_VERSION` guards unrelated recipes. The rule above bumps it for a config change, and
+   the same number guards the feature signature, the model input and the bundle, so that bump
+   would make every stored bundle unloadable.
+3. The "schema change, not a data change" message of D-088 (the identities) is not built: no
+   reader of the audit log or the EDA and Feature Checks artifacts reads the stored
+   `hash_version`, and a hash-named folder leaves nothing to compare.
+4. A migration moves the config hash, since `schema_version` is hashed: a migrated config never
+   matches what its older form wrote.
+5. A sign-off entry is checked with today's signature code, whatever version wrote it.
+6. No reader accepts an older version of its format, which D-007 (what a version writes stays
+   readable within a major) and D-047 (a use case still loads and scores its production model
+   after raising its pin) need from the first bump after 1.0. The frozen run folder per format
+   version is [model bundle](model_bundle.md)'s requirement 7.
+7. Only the split's draw is pinned by a test. The numpy streams, the pandas hash and Spark's
+   `xxhash64` on the bank's build are unverified; a change would silently deal other folds or
+   weights.
+8. The client id's text form is part of every draw and is checked nowhere.
+
+Smaller: the settings and sources digests hash a dict that names no kind, unlike
+`identities.py`'s; the encoding folds and the training folds are two client hashes (unsalted and
+salted); Evaluation's and the level factor's bootstraps are two generators (Spark and pandas);
+only the data-definition and target-spec hashes have a golden test.
+
+The 1.0 hardening, decided: [OD-29](../roadmap.md) (issues 1 to 5 and 7). Re-keying an orphaned
+audit-log folder is an open question below.
 
 ## Design constraints
 - No bank identifiers; physical names only in the environment file (`conf/local/`, D-130).
@@ -1170,10 +1272,9 @@ evaluation leaves, the stage digests and `models_dir`. Package:
 - The log folder is keyed by the short data-definition hash, so a change of the hash recipe
   (`HASH_VERSION`) would leave an old log where no reader looks; a `definition.json` beside
   `decisions/` carrying the full hash, `hash_version` and `schema_version` would let a later
-  version find and re-key it. Related: a field added to a hashed section, even optional, changes
-  every digest; hashing only values that differ from the schema default would leave them alone,
-  at the price of a version bump for every changed default. Decide both before the December
-  pre-release, when logs and artifacts start being kept inside the bank.
+  version find and re-key it. Decide it before the December pre-release, when logs and
+  artifacts start being kept inside the bank. Hashing only the fields that are set is decided:
+  [OD-29](../roadmap.md).
 - Extension functions live in the use case's repo and are referenced by import path; the resolved
   config records the path and a source hash (D-006). The exact fields are set when a use case
   first needs one; the walking skeleton's examples need none.

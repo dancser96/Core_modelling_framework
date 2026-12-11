@@ -47,7 +47,9 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
      0 from the flag rule. Acquisition is one target whether the client never held the product
      or churned, since a churned client is a non-holder at t; build it from the flag, not the
      status column, so lineage exclusion keeps the status's churned signal. M2.1 builds the
-     flag rule (`flag_goes_up`, a 0/1 column) with lineage; the count rule (`count_goes_up`),
+     flag rule (`flag_goes_up`, a 0/1 column) with lineage; the count rule (`count_goes_up`:
+     some forward count exceeds the count at t; the oracle's loan-opening kind uses
+     month-on-month steps and is aligned when the rule is built),
      the amount rules and the thresholds on sums are separate rules by release 1.0 (M4,
      D-091);
    - regression is the second task in Phase 2 (D-020). M2.1 builds its forward-sum rule

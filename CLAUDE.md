@@ -13,14 +13,8 @@ of every live model. Where we start from and where we want to reach: `docs/conte
 - **Intermediate outputs:** every stage writes its own artifacts. EDA and Feature Checks together
   are a product within the product: a data-analysis report in its own right (plus the feature
   ledger), not just notebook output. The other reports: model performance, model card, monitoring.
-- **Coverage:** panel tasks (one row per unit per period) first: binary and regression in Phase 2
-  (D-020). Series tasks (forecasting) come later. Any domain (retail, SME, corporate) and any
-  entity (subsidiary) is handled through configuration.
-- **Model types:** AutoML (FLAML) in Phase 2; predefined model families tuned with Optuna in
-  Phase 3 (D-020); both behind one model interface.
-- **Integrations (first release):** the feature store upstream; the data observability framework
-  only gets a production model's source tables pointed to it at deploy. LLM-assisted modelling
-  comes in Phase 3 (D-021).
+- **Scope** (task types, modelling paths, integrations, per phase): `docs/context/project.md`
+  → Scope.
 - **Current state:** Phase 2. What is built, at which depth, and what was done last:
   `docs/UPDATES.md` (its status table is the owner). The crunch implementation in
   `legacy/propensity_crunch/` is reference only. Plan and open decisions: `docs/roadmap.md`.
@@ -125,15 +119,9 @@ the smaller one and say so.
 time. A piece goes to a subagent when it has one deliverable, can be checked, owns its files and
 is big enough to repay the agent's start-up reading; a piece of a handful of tool calls, or one
 that needs the whole picture, stays on the main thread. The `delegation` skill is the procedure
-(the split, which model takes which piece, the brief template, integration); in short:
-- delegate research, reviews and audits, and independent code, test or doc pieces, to subagents
-  (`researcher`, `builder`, `doc-writer` and the review agents of §10);
-- run long jobs (data generation, slow tests) in the background meanwhile;
-- give each subagent a complete brief (goal, files, constraints, what to report), since it starts
-  with no context, and give parallel agents disjoint files;
-- integrate and verify every result yourself;
-- keep on the main thread only what needs the whole picture or must happen in order;
-- run at most one memory-heavy job at a time (the dev machine's memory is the limit);
+(the split, which model takes which piece, the brief template, integration). Always:
+- integrate and verify every result yourself, and run at most one memory-heavy job at a time
+  (the dev machine's memory is the limit);
 - end every minor step with a checkpoint (`worknotes/handovers/<topic>.md`, written as the last
   tool call): the main thread's context is compacted only there, so a long build stays small
   without losing state (D-072 (p)). A session with no topic of its own (a question round, an
@@ -379,13 +367,13 @@ Each fact has **one owner doc**; every other doc links to it instead of repeatin
 | A public function is added or changed | `docs/architecture.md` → Public API |
 | A decision is made (pattern, dependency, lifecycle, naming) | `docs/decisions.md`: extend the set row it is heavily adjacent to, else a new row in the high-impact or the low-impact table; a superseding decision replaces the original row in place (same ID; no superseded rows are kept); the log holds every active decision in as few rows as reasonable. `docs/architecture.md` if structure changes |
 | A question is opened, answered or parked | `docs/roadmap.md` → Open decisions (add, update or delete the OD row, in the short-term or medium-term table); component-only questions go in that doc's Open questions |
-| Work item started / finished / blocked | `docs/UPDATES.md` status table (dated log line if major); milestone/backlog in `docs/roadmap.md` |
+| Work item started / finished / blocked | `docs/UPDATES.md` status table (and the week's entry in its log if major); milestone/backlog in `docs/roadmap.md` |
 | A new term, or a term changes meaning | `docs/glossary.md` first, then use it consistently |
 | A new bug class, trap or chart-design lesson | `docs/context/lessons.md` (next T-number); chart rules in `docs/components/reporting.md` |
 | An environment fact changes (versions, bank behaviour) | `docs/context/environment.md` + `requirements.txt` |
 | A doc is added, renamed or deleted | `docs/README.md` (reading order and/or stage → component map) + `docs/components/README.md` index |
 | A new component | New doc from the template via **new-component** + components index + stage map in `docs/README.md` + UPDATES row + roadmap backlog |
-| A new skill, agent, command or hook | §10 + `docs/guides/skills_and_agents.md` |
+| A new skill, agent, command or hook | `docs/guides/skills_and_agents.md`; §10 when this file refers to it |
 | A rule in this file changes | The agents and skills that cite its section. They point to the section by number and restate nothing, so only the detail they add needs checking |
 | Scope, goals, priorities or roles change | `docs/context/project.md` (+ `docs/roadmap.md` if phasing changes) |
 
@@ -418,6 +406,18 @@ stand without it; N-numbers are the null-value assumptions in `docs/components/e
 Several sessions number at once: right before adding a D-row or numbering questions, re-read the
 highest D-number in both tables of `docs/decisions.md` and the highest Q-number under
 `worknotes/` and `docs/`, and number from there.
+
+**Current state only.** A doc says what holds today. What a rule used to be, how it was reached
+and who reviewed what go to one place, the weekly log of `docs/UPDATES.md`; git keeps the rest.
+- A status (an `UPDATES.md` row, a roadmap cell, a decision's Status) is the state and a date,
+  never the story of its builds and reviews.
+- A decision row is the rule, one sentence of why and a pointer to the owner doc; a glossary
+  entry is a concise definition and a pointer. Mechanics, constants and measurements live in the
+  component doc only, and neither cites a Q-, R-, V- or A-number.
+- When something is built or a date passes, its backlog bullet, risk row or "by <date>" is
+  deleted, not annotated.
+- A fact is cut only after a check that its owner doc states it.
+- `/trim-docs` reviews the loaded docs against this at each stage's close.
 
 **Style.** Verdict first, concise, integrated: edit text in place, don't append "update" sections.
 Flag anything unverified. No flowcharts or ASCII diagrams: they don't wrap on small screens. Use a
@@ -474,31 +474,20 @@ numbered list for a flow, nested bullets for a tree and a narrow table for a map
 
 ## 10. Skills, subagents, commands and hooks (in this repo)
 
-| Kind | Name | Use when |
-|---|---|---|
-| Skill | `simplicity-review` | Reviewing any diff against §1 before presenting it |
-| Skill | `doc-sync` | End of every task — applies §8 |
-| Skill | `holistic-review` | Every major step (§1 workflow step 0) and before finalising a plan touching more than one stage |
-| Skill | `delegation` | Start of every non-trivial task and every review round: the split, model routing and briefs for subagents (D-072) |
-| Skill | `new-component` | Adding a new stage, lifecycle unit or versioned artifact |
-| Skill | `bank-parity-check` | New imports/deps, IO code, anything that must run inside the bank |
-| Skill | `brainstorming` | New or unsettled design, before the §1 plan (includes research + critique) |
-| Skill | `systematic-debugging` | Any bug, test failure or unexpected behaviour, before proposing a fix |
-| Skill | `verification-before-completion` | Before claiming anything is done, fixed or passing |
-| Skill | `claude-md-improver` / `/revise-claude-md` | Auditing CLAUDE.md or capturing session learnings |
-| Command | `/brief` | Before the daily Lead DS sync, or "what happened recently?" |
-| Command | `/handover <topic>` / `/resume <topic>` | Moving a long context to a new chat, per topic |
-| Command | `/efficiency` | After each major step, or "was that efficient?": where the tokens went and what could have been cheaper |
-| Command | `/bank-zip` | Before code goes into the bank: a names scan, then the zip of the committed tree without `legacy/` |
-| Subagent | `builder` | Every delegated code or test piece (Opus, `high`; `model: sonnet` for mechanical ones) |
-| Subagent | `researcher` | Every delegated research or fact-check piece (Sonnet, `high`); it never designs |
-| Subagent | `doc-writer` | Every delegated doc piece, from substance given in the brief (Opus, `high`) |
-| Subagent | `code-reviewer` | Before declaring any code change done (fresh-context review) |
-| Subagent | `silent-failure-hunter` | Changes to error handling, fallbacks, coercion, IO or validation |
-| Subagent | `ml-correctness-auditor` | Changes to targets, dataset/splits, features, training, evaluation, calibration, inference |
-| Subagent | `compat-guardian` | Changes to config schemas, public API or artifact formats |
-| Hook | `keep_awake.sh` | Automatic: keeps the Mac awake for an hour after each tool call (T41) |
-| Hook | `compact_gate.py` | Automatic: lets auto-compaction through only right after a checkpoint (or at 400k), adds the checkpoint back, and shows the main thread its context size from 250k (D-072 (p)) |
+Every skill, subagent and command is listed with its description at the start of each session;
+the inventory, with what each is for, is `docs/guides/skills_and_agents.md`. What this file
+refers to:
+
+- **Reviews of every minor step:** the `code-reviewer` subagent and the `simplicity-review` skill.
+- **Specialised subagents** (when: §1 workflow step 3): `ml-correctness-auditor` (§4),
+  `compat-guardian` (§2) and `silent-failure-hunter` (error handling, fallbacks, coercion, IO,
+  validation).
+- **Worker subagents** for delegated pieces, routed by the `delegation` skill: `builder`,
+  `researcher`, `doc-writer`.
+- **Hooks**, automatic:
+  - `keep_awake.sh` keeps the Mac awake for an hour after each tool call (T41);
+  - `compact_gate.py` lets auto-compaction through only right after a checkpoint (or at 400k),
+    adds the checkpoint back, and shows the main thread its context size from 250k (D-072 (p)).
 
 Where a built-in skill overlaps one of these, the repo's rule or skill wins: reviews use
 `code-reviewer` and `simplicity-review`, charts follow `docs/components/reporting.md`, and
@@ -520,8 +509,9 @@ ruff check . && ruff format <changed files>  # lint; format only files you touch
 
 ## 12. Repo map
 
+The docs are mapped in §8. The rest:
+
 ```
-CLAUDE.md                  this file (always loaded)
 src/core_modelling/        the package
 synthetic/src/synthetic/   dev-only synthetic data package: spec/, mechanisms/, truth/, checks/ (not core_modelling)
 conf/base/                 committed configs and examples
@@ -531,14 +521,5 @@ notebooks/                 guided interface notebooks (rules: notebooks/README.m
 tests/                     light tests (policy: tests/README.md)
 worknotes/                 sync page + log for the EDS and the Lead DS, chat handovers
 legacy/propensity_crunch/  crunch implementation — reference only
-docs/README.md             reading order + stage → component map (the docs' front door)
-docs/UPDATES.md            state + major changes (read first)
-docs/roadmap.md            phases, milestones, backlog, open decisions
-docs/glossary.md           vocabulary
-docs/context/              project.md, environment.md, lessons.md
-docs/architecture.md       target design
-docs/decisions.md          decision log
-docs/components/           one doc per component or versioned artifact
-docs/guides/               setup (WSL2 / macOS), Claude Code workflow, skills & agents, EDA + Feature Checks FAQ, Training + Evaluation FAQ
 .claude/                   project skills, subagents, commands, hooks and scripts
 ```

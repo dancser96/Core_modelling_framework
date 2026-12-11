@@ -33,6 +33,7 @@ gets them through git.
 | Command | `/handover <topic>` | Writes a chat handover for one topic to `worknotes/handovers/<topic>.md` |
 | Command | `/resume <topic>` | Resumes a topic in a new chat from its handover |
 | Command | `/efficiency` | Runs `.claude/scripts/session_usage.py` and reports where the tokens went: by model, thread, context size, cache rewrites and subagent (D-072 (q)) |
+| Command | `/trim-docs` | Reviews the docs a session loads for history and bulk, proposes the cuts as numbered questions and applies the EDS's answers (`CLAUDE.md` §8 → Current state only); at each stage's close |
 | Command | `/bank-zip` | A names scan, then the zip of the committed tree without `legacy/`, for the copy into the internal repo |
 | Subagent | `code-reviewer` | Fresh-context review for simplicity, clarity, structure |
 | Subagent | `ml-correctness-auditor` | Leakage, time separation, evaluation and calibration invariants |

@@ -558,9 +558,10 @@ EVERY_CHECK = FeatureChecks(
 
 
 class Selection(StrictModel):
-    """Automated feature selection by rule, on the train split only: one representative per
-    redundancy cluster, the floor (dropped below a train concordance of 0.5 + `floor_z` · SE;
-    null: off) and importance pruning against noise columns. The `protect` features are
+    """Automated feature selection by rule, on the train split only, in this order: the floor
+    (dropped below a train concordance of 0.5 + `floor_z` · SE; null: off), one representative
+    per redundancy cluster, importance pruning against noise columns and, after the search,
+    `unused` (a feature the final model never splits on is dropped). The `protect` features are
     measured by every rule and dropped by none, as a `keep` in the audit log is."""
 
     cluster: bool = True
