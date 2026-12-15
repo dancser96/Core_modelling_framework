@@ -1,24 +1,34 @@
 """Scoring: the calibration's arithmetic against hand computations, its refusals, `score_frame`'s
-output shape, and `score_spark` against `score_frame` in real local Spark (the one Spark test,
-run by the main thread with the other Spark tests). The bundles come from `test_bundle.py`'s
-helpers.
+output shape, and in real local Spark (run by the main thread with the other Spark tests)
+`score_rows` on Spark's workers against `score_frame`, and its two modes against each other on
+the trained card run's evaluation rows. The bundles come from `test_bundle.py`'s helpers and
+the trained run from `conftest.py`.
 """
 
+import re
 from dataclasses import replace
 from datetime import date
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import ENTITY
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 from test_bundle import IDENTITY, raw_frame, trained
 
+from core_modelling.artifacts import StageResult
+from core_modelling.dataset import build_frames
+from core_modelling.environment import EnvironmentConfig, Roots, SparkSettings, models_dir
+from core_modelling.evaluation.explanation.explain import encoding_shares
+from core_modelling.libraries import library_version
 from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import OUTPUT_COLUMNS, write_bundle
 from core_modelling.model.calibration import apply_calibration
-from core_modelling.model.scoring import _check_library_versions, score_spark
+from core_modelling.model.encoder import encode_frame
+from core_modelling.model.scoring import _check_library_versions, score_rows
+from core_modelling.sources import KEYS
 
 MARGINS = np.array([-40.0, -5.0, -1.0, -0.25, 0.0, 0.5, 2.0, 7.0, 40.0])
 MODERATE = MARGINS[1:-1]  # where the hand formulas, which form 1 − p, stay accurate
@@ -146,7 +156,7 @@ def test_an_increasing_beta_with_one_term_zero_is_kept() -> None:
 def test_an_executor_with_another_library_version_fails_loud() -> None:
     """Inside Spark a partition must score with the driver's model library: the check that
     each partition runs passes on the same version and names both versions otherwise."""
-    installed = version("lightgbm")
+    installed = library_version("lightgbm")
     _check_library_versions({"lightgbm": installed})
     with pytest.raises(RuntimeError, match=f"executor has lightgbm {installed}, the driver 0.0.1"):
         _check_library_versions({"lightgbm": "0.0.1"})
@@ -180,20 +190,22 @@ def test_score_frame_refuses_a_non_finite_score(tmp_path: Path) -> None:
         score_frame(replace(bundle, calibration=huge), raw_frame(50, seed=2))
 
 
-def test_score_spark_equals_score_frame_on_the_same_rows(
+def test_score_rows_on_the_executors_equals_score_frame_on_the_same_rows(
     spark: SparkSession, tmp_path: Path
 ) -> None:
-    """One scoring path for the driver and Spark: over several partitions, a binary and a
-    regression bundle score every row inside Spark exactly as `score_frame` does, with the kept
-    columns' own types; a `keep` naming a missing or a score column, or rows without a feature,
-    fail before Spark runs."""
+    """One scoring path for the driver and Spark's workers: over several partitions, a binary
+    and a regression bundle score every row on the workers exactly as `score_frame` does, with
+    the kept columns' own types; a `keep` naming a missing or a score column, or rows without a
+    feature, fail before Spark runs."""
+    settings = SparkSettings(python_on="executors")
+    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)), spark=settings)
     period = date(2026, 6, 30)
     frame = raw_frame(600, seed=3).assign(period=period)
     rows = spark.createDataFrame(frame).repartition(3)
     for task in ("binary", "regression"):
         folder = str(tmp_path / task)
         write_bundle(folder, "lgbm", *trained("lgbm", task), IDENTITY)
-        scored = score_spark(folder, rows, ["unit_id", "period"])
+        scored, _ = score_rows(env, spark, folder, rows, ["unit_id", "period"])
         types = [field.dataType.simpleString() for field in scored.schema]
         assert types == ["bigint", "date", "double", "double", "double"]
         found = scored.toPandas().sort_values("unit_id").set_index("unit_id")
@@ -201,8 +213,80 @@ def test_score_spark_equals_score_frame_on_the_same_rows(
         pd.testing.assert_frame_equal(found[OUTPUT_COLUMNS], expected, check_exact=True)
         assert (found["period"] == period).all()
     with pytest.raises(ValueError, match=r"keep names \['nope'\], which the rows lack"):
-        score_spark(folder, rows, ["unit_id", "nope"])
+        score_rows(env, spark, folder, rows, ["unit_id", "nope"])
     with pytest.raises(ValueError, match="the score columns are added"):
-        score_spark(folder, rows, ["unit_id", "score"])
+        score_rows(env, spark, folder, rows, ["unit_id", "score"])
     with pytest.raises(ValueError, match=r"lack the features \['age'\]"):
-        score_spark(folder, rows.drop("age"), ["unit_id"])
+        score_rows(env, spark, folder, rows.drop("age"), ["unit_id"])
+
+
+def test_score_rows_refuses_no_rows_and_on_the_driver_a_session_off_arrow(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    """Both modes refuse rows with nothing to score; the driver refuses a session that may
+    convert without Arrow, where a null double would come back from pandas as NaN."""
+    folder = str(tmp_path / "bundle")
+    write_bundle(folder, "lgbm", *trained(), IDENTITY)
+    rows = spark.createDataFrame(raw_frame(50, seed=3))
+    envs = {mode: EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)),
+                                    spark=SparkSettings(python_on=mode))
+            for mode in ("driver", "executors")}  # fmt: skip
+    for env in envs.values():
+        with pytest.raises(ValueError, match="score_rows: the frame has no rows"):
+            score_rows(env, spark, folder, rows.limit(0), ["unit_id"])
+    key = "spark.sql.execution.arrow.pyspark.fallback.enabled"
+    before = spark.conf.get(key)
+    spark.conf.set(key, "true")
+    try:
+        with pytest.raises(ValueError, match=f"{key}': 'true'"):
+            score_rows(envs["driver"], spark, folder, rows, ["unit_id"])
+    finally:
+        spark.conf.set(key, before)
+
+
+def test_both_modes_score_and_count_the_trained_runs_rows_alike(
+    spark: SparkSession,
+    trained_env: EnvironmentConfig,
+    trained_card: StageResult,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The trained card run's evaluation rows scored on the driver, in several chunks, and on
+    Spark's workers: the scores equal to the last bit, the kept columns (the target with its
+    nulls, and a text, a boolean and an integer with nulls and a double without, as a stratum
+    or a baseline would be) equal with equal Spark types, also in Spark, where a null and a NaN
+    differ, and the encoder's counts per part on the rows with a known target equal in both
+    modes and, as `encoding_shares` gives them, to `encode_frame`'s shares on the collected
+    rows."""
+    cfg, run_id = trained_card.config, trained_card.meta["run_id"]
+    folder = models_dir(trained_env, cfg, run_id, "bundle")
+    bundle = load_bundle(folder)
+    frames = build_frames(cfg, ENTITY, trained_env, spark, "evaluation", features=bundle.features)
+    third = F.col("unit_id") % 3 == 0  # the constructed columns are null on the other rows
+    rows = frames.rows.withColumns({
+        "known": F.when(F.col("target").isNotNull(), F.col("part")),
+        "stratum": F.when(third, F.lit("a")), "flag": F.when(third, F.lit(True)),
+        "number": F.when(third, F.lit(7)), "baseline": F.lit(0.5),
+    })  # fmt: skip
+    keep = [*KEYS, "part", "split", "target", "stratum", "flag", "number", "baseline"]
+    results = {}
+    for mode, budget in (("driver", 0.0005), ("executors", 1.5)):
+        settings = trained_env.spark.model_copy(update={"python_on": mode})
+        env = trained_env.model_copy(update={"spark": settings, "collect_budget_gb": budget})
+        results[mode] = score_rows(env, spark, folder, rows, keep, group="known")
+    assert int(re.search(r"chunks: (\d+)", capsys.readouterr().out).group(1)) > 1
+    (driver, driver_counts), (workers, worker_counts) = results["driver"], results["executors"]
+    assert driver.schema == workers.schema
+    found, expected = (scored.toPandas().sort_values([*KEYS, "part"], ignore_index=True)
+                       for scored in (driver, workers))  # fmt: skip
+    assert all(np.array_equal(found[name], expected[name]) for name in OUTPUT_COLUMNS)
+    pd.testing.assert_frame_equal(found[keep], expected[keep], check_exact=True)
+    assert found["target"].isna().any()
+    assert driver.exceptAll(workers).isEmpty() and workers.exceptAll(driver).isEmpty()
+    pd.testing.assert_frame_equal(driver_counts, worker_counts, check_exact=True)
+    collected = rows.toPandas()
+    known = collected.loc[collected["target"].notna()]
+    shares = [encode_frame(part, bundle.encoder)[1].assign(part=name, rows=len(part))
+              for name, part in known.groupby("part")]  # fmt: skip
+    columns = ["part", "feature", "rows", "null_share", "unseen_share"]
+    wanted = pd.concat(shares, ignore_index=True)[columns]
+    pd.testing.assert_frame_equal(encoding_shares(driver_counts), wanted, check_exact=True)

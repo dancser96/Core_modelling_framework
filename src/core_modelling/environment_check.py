@@ -1,0 +1,276 @@
+"""The environment check: the first thing a data scientist runs in a new workspace (D-144).
+
+`check_environment` looks at the running session, the package, the default file system, each
+storage root, Spark's Python workers and the libraries' versions, and returns one row per check
+with what was found and what the result decides. A check that fails is a failed row carrying the
+error's message, never an exception: reporting is this module's job, so a refused write is a
+finding, not a crash. The CLI is `python -m core_modelling check`
+(docs/components/environment.md → The environment check).
+"""
+
+import platform
+import secrets
+import socket
+import sys
+from collections.abc import Callable, Iterator
+
+import pandas as pd
+from py4j.protocol import Py4JError, Py4JJavaError
+from pyspark.errors import PythonException
+from pyspark.sql import SparkSession
+
+import core_modelling
+from core_modelling import transport
+from core_modelling.environment import EnvironmentConfig, _setting_differences, _spark_settings
+from core_modelling.libraries import library_version
+
+COLUMNS = ["check", "passed", "found", "decides"]
+SESSION, DEFAULT_FS, WORKERS = "session against the file", "default file system", "python workers"
+# The versions the framework was checked on: requirements.txt's pins, which an installed package
+# cannot read (tests/test_environment_check.py holds the two equal).
+CHECKED_VERSIONS = {
+    "pyspark": "3.5.8",
+    "numpy": "2.4.6",
+    "pandas": "2.2.3",
+    "pyarrow": "19.0.1",
+    "scikit-learn": "1.9.1",
+    "lightgbm": "4.7.0",
+    "xgboost": "3.2.0",
+    "catboost": "1.2.10",
+    "flaml": "2.7.0",
+    "shap": "0.51.0",
+    "pydantic": "2.14.1",
+    "pyyaml": "6.0.3",
+    "matplotlib": "3.11.2",
+    "scipy": "1.17.1",
+    "plotly": "7.1.0",
+    "jinja2": "3.1.6",
+}
+# The libraries a model is scored with, compared between the driver and Spark's Python workers
+MODEL_LIBRARIES = ("numpy", "pandas", "pyarrow", "scikit-learn", "lightgbm", "xgboost", "catboost")
+PROBE_ROWS = 4
+# What the workspace refuses becomes a failed row: OSError from the transport, ImportError from a
+# library that does not import, Py4JError from the JVM, PythonException from a Python worker.
+# Anything else (a TypeError, a wrong schema, an AnalysisException) is a bug here and is raised.
+REPORTED_ERRORS = (OSError, ImportError, Py4JError, PythonException)
+
+
+def check_environment(env: EnvironmentConfig, spark: SparkSession) -> pd.DataFrame:
+    """One row per check (`check`, `passed`, `found`, `decides`), in the order of `CHECKS`."""
+    rows = [row for check in CHECKS for row in check(env, spark)]
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+def _row(check: str, passed: bool, found: str, decides: str) -> dict[str, object]:
+    """One row of the check's table."""
+    return {"check": check, "passed": passed, "found": found, "decides": decides}
+
+
+def _reported(check: str, failed: str, attempt: Callable[..., dict], *args: object) -> dict:
+    """`attempt(*args)`'s row, or a failed row with the error's message and `failed` as what it
+    decides, when the workspace refuses something (`REPORTED_ERRORS`)."""
+    try:
+        return attempt(*args)
+    except REPORTED_ERRORS as error:
+        return _row(check, False, _message(error), failed)
+
+
+def _message(error: Exception) -> str:
+    """The error's message on one line, opening with the Java class when Java raised it (the
+    transport's own errors open with it already); a Python worker's error is its last line."""
+    if isinstance(error, Py4JJavaError):
+        java = error.java_exception
+        text = f"{java.getClass().getSimpleName()}: {java.getMessage()}"
+    elif isinstance(error, PythonException):
+        text = str(error).strip().splitlines()[-1] if str(error).strip() else type(error).__name__
+    elif isinstance(error, OSError):
+        text = str(error)
+    else:
+        text = f"{type(error).__name__}: {error}"
+    return " ".join(text.split())
+
+
+def _check_session(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """The running session's settings against the file's."""
+    failed = "the session could not be compared with the file"
+    return [_reported(SESSION, failed, _session_row, env, spark)]
+
+
+def _session_row(env: EnvironmentConfig, spark: SparkSession) -> dict:
+    """Every setting the session runs other than the file asks, compared as `get_spark_session`
+    compares them."""
+    differences = _setting_differences(spark, _spark_settings(env.spark))
+    if differences:
+        decides = "the session is not the one the file asks for: restart it from the file"
+        return _row(SESSION, False, "; ".join(differences), decides)
+    return _row(SESSION, True, "every setting matches", "the session is the one the file asks for")
+
+
+def _check_package(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """Where `core_modelling` was imported from, and its version."""
+    found = f"{core_modelling.__version__} from {core_modelling.__file__}"
+    return [_row("package", True, found, "the workspace runs this code")]
+
+
+def _check_default_file_system(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """The session's default file system, and so whether `roots.shared` needs a scheme."""
+    failed = "what a path without a scheme means here is unknown"
+    return [_reported(DEFAULT_FS, failed, _default_file_system_row, spark)]
+
+
+def _default_file_system_row(spark: SparkSession) -> dict:
+    """The default file system and what a path without a scheme means there."""
+    default_fs = spark._jsc.hadoopConfiguration().get("fs.defaultFS")
+    if default_fs.startswith("file:"):
+        decides = "a path without a scheme is the disk, so roots.shared needs no scheme"
+    else:
+        decides = (f"a path without a scheme is on {default_fs}, not the disk, so roots.shared "
+                   "needs its scheme (file:// or hdfs://)")  # fmt: skip
+    return _row(DEFAULT_FS, True, default_fs, decides)
+
+
+def _check_roots(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """The storage operations in `roots.data`, and in `roots.shared` when it is set: one row per
+    root and operation, in a fresh folder that the last operation, the removal, takes away."""
+    roots = {"roots.data": env.roots.data, "roots.shared": env.roots.shared}
+    rows = []
+    for label, root in roots.items():
+        if root is None:
+            continue
+        folder = f"{root.rstrip('/')}/_check-{secrets.token_hex(4)}"
+        uses = "publishing" if label == "roots.shared" or env.roots.shared is None else "local runs"
+        failed = f"{uses} under {label} cannot work until this does"
+        for operation, attempt in ROOT_OPERATIONS.items():
+            name = f"{label} {operation}"
+            rows.append(_reported(name, failed, _root_row, spark, name, folder, attempt, failed))
+    return rows
+
+
+def _root_row(
+    spark: SparkSession, name: str, folder: str, attempt: Callable[..., str], failed: str
+) -> dict:
+    """One storage operation's row: `attempt` returns "" when it saw what it should, else what
+    it saw instead."""
+    wrong = attempt(spark, folder)
+    if wrong:
+        return _row(name, False, wrong, failed)
+    return _row(name, True, f"worked in {folder}", "the framework can write here")
+
+
+def _write(spark: SparkSession, folder: str) -> str:
+    """Write a file and read it back."""
+    transport.write_bytes(spark, f"{folder}/record.txt", b"check")
+    back = transport.read_bytes(spark, f"{folder}/record.txt")
+    return "" if back == b"check" else f"wrote b'check', read back {back!r}"
+
+
+def _exclusive_create(spark: SparkSession, folder: str) -> str:
+    """Create a file twice: the second create must be refused."""
+    transport.write_bytes(spark, f"{folder}/created.txt", b"first")
+    try:
+        transport.write_bytes(spark, f"{folder}/created.txt", b"second")
+    except FileExistsError:
+        return ""
+    return "a second create of the same file was not refused"
+
+
+def _exclusive_rename(spark: SparkSession, folder: str) -> str:
+    """Rename a folder onto a free name, then onto a taken one: the second must be refused."""
+    transport.write_bytes(spark, f"{folder}/staged/part.txt", b"staged")
+    transport.write_bytes(spark, f"{folder}/taken/part.txt", b"taken")
+    transport.rename_exclusive(spark, f"{folder}/staged", f"{folder}/published")
+    try:
+        transport.rename_exclusive(spark, f"{folder}/published", f"{folder}/taken")
+    except FileExistsError:
+        return ""
+    return "a rename onto an existing name was not refused"
+
+
+def _copy(spark: SparkSession, folder: str) -> str:
+    """Copy a small tree and read its file back from the copy."""
+    transport.write_bytes(spark, f"{folder}/tree/inner/part.txt", b"tree")
+    transport.copy_tree(spark, f"{folder}/tree", f"{folder}/tree_copy")
+    back = transport.read_bytes(spark, f"{folder}/tree_copy/inner/part.txt")
+    return "" if back == b"tree" else f"copied b'tree', read back {back!r}"
+
+
+def _removal(spark: SparkSession, folder: str) -> str:
+    """Remove the check's folder: it must have been there, and be gone after."""
+    if not transport.exists(spark, folder):
+        return f"nothing was written in {folder}, so its removal could not be checked"
+    transport.remove_tree(spark, folder)
+    return f"{folder} is still there after its removal" if transport.exists(spark, folder) else ""
+
+
+def _check_workers(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """A probe on Spark's Python workers: whether `spark.python_on: executors` can score there."""
+    keep_driver = "spark.python_on: executors is not usable here; keep driver"
+    return [_reported(WORKERS, keep_driver, _workers_row, spark, keep_driver)]
+
+
+def _workers_row(spark: SparkSession, keep_driver: str) -> dict:
+    """The workers' Python and model libraries against the driver's; the host and interpreter
+    path are shown, not compared."""
+    probe = spark.range(PROBE_ROWS, numPartitions=PROBE_ROWS)
+    rows = probe.mapInPandas(_describe_workers, "host string, executable string, versions string")
+    workers = rows.distinct().toPandas()
+    driver = _describe_python()
+    seen = "; ".join(f"{w.host}: {w.executable}, {w.versions}" for w in workers.itertuples())
+    if (workers["versions"] != driver["versions"]).any():
+        found = f"driver {driver['executable']}, {driver['versions']}; workers {seen}"
+        return _row(WORKERS, False, found, keep_driver)
+    decides = "the workers run the driver's versions, so spark.python_on: executors is usable"
+    return _row(WORKERS, True, seen, decides)
+
+
+def _describe_workers(batches: Iterator[pd.DataFrame]) -> Iterator[pd.DataFrame]:
+    """Runs in Spark's Python workers: one row per batch, from `_describe_python`."""
+    for _ in batches:
+        yield pd.DataFrame([_describe_python()])
+
+
+def _describe_python() -> dict[str, str]:
+    """This process's host, interpreter, and the versions of Python and the model libraries."""
+    libraries = ", ".join(f"{name} {library_version(name)}" for name in MODEL_LIBRARIES)
+    return {
+        "host": socket.gethostname(),
+        "executable": sys.executable,
+        "versions": f"Python {platform.python_version()}, {libraries}",
+    }
+
+
+def _check_versions(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """Each library's installed version beside the version the framework was checked on."""
+    rows = []
+    for library, pin in CHECKED_VERSIONS.items():
+        other = f"the framework was checked on {library} {pin}; this one may behave differently"
+        rows.append(_reported(f"{library} version", other, _version_row, library, pin, other))
+    return rows
+
+
+def _version_row(library: str, pin: str, other: str) -> dict:
+    """The installed version of `library` against its pin."""
+    installed = library_version(library)
+    if installed != pin:
+        return _row(f"{library} version", False, f"{installed} (pin {pin})", other)
+    return _row(f"{library} version", True, installed, "the framework was checked on this version")
+
+
+# The storage operations, each run in the check's folder under one root; the removal comes last.
+ROOT_OPERATIONS = {
+    "write": _write,
+    "exclusive create": _exclusive_create,
+    "exclusive rename": _exclusive_rename,
+    "copy": _copy,
+    "removal": _removal,
+}
+# The checks in the order the table lists them: each takes the file and the session and returns
+# its rows.
+CHECKS: list[Callable[[EnvironmentConfig, SparkSession], list[dict]]] = [
+    _check_session,
+    _check_package,
+    _check_default_file_system,
+    _check_roots,
+    _check_workers,
+    _check_versions,
+]

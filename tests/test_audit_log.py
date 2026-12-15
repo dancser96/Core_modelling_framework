@@ -765,13 +765,6 @@ def test_every_op_has_its_apply_function() -> None:
     assert set(APPLY_BY_OP) == set(get_args(Op)) - {"revert"}
 
 
-def test_hdfs_log_root_is_refused_before_pathlib(cfg: UseCaseConfig) -> None:
-    """An hdfs:// data root stops at the transport boundary (T2) until M2.4."""
-    hdfs = EnvironmentConfig(schema_version=1, roots=Roots(data="hdfs://name/x"))
-    with pytest.raises(NotImplementedError, match="hdfs://name/x.*transport arrives with M2.4"):
-        resolve_config(cfg, ENTITY, hdfs)
-
-
 def test_gaps_newer_schema_and_unknown_ops_fail_loud(
     cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:

@@ -1,148 +1,404 @@
 # Environment adapter
-**Status:** built (partial; M2.1, 2026-10-26: the environment file, `load_environment`, `get_spark_session`, the sources per entity, the local paths and the compat shim; `models_dir` in M2.3 major step 1; the `hdfs dfs` transport and the tier roots in M2.4) · **Legacy:** `src/_compat.py`, `src/io.py` (`_read`), `src/inference.py` (`_put_file`, `_read_text`, `_fetch_dir`, `_is_hdfs`)
-**Related:** [`docs/context/environment.md`](../context/environment.md) · [config](config.md) (what the environment file is kept out of) ·
-[dataset](dataset.md) (the collect budget, the model input) · [lifecycle](lifecycle.md) (tier paths) ·
-[reporting](reporting.md) (theme) · [test harness](test_harness.md) (synthetic sources) · D-011, D-021, D-024, D-079,
-D-088, D-100, D-130, D-131, D-133 · OD-06, OD-26
+**Status:** built: the environment file, `load_environment`, `get_spark_session`, the sources per entity, the local paths and the compat shim (M2.1, 2026-10-26); `models_dir` (M2.3); the shared root and its paths, `spark.python_on`, `scores.*`, `spark_path`, the transport, `library_version`, `score_rows` in both modes, `check_environment` and the CLI `check` (M2.4 step 1, 2026-12-15; D-144). What register and inference put under `roots.shared`: specified, built in M2.4 steps 2 and 3 · **Legacy:** `src/_compat.py`, `src/io.py` (`_read`), `src/inference.py` (`_put_file`, `_read_text`, `_fetch_dir`, `_is_hdfs`)
+**Related:** [`docs/context/environment.md`](../context/environment.md) (versions, bank behaviour) · [config](config.md) (what the environment file is kept out of) ·
+[dataset](dataset.md) (the collect budget, the model input) · [lifecycle](lifecycle.md) (registered versions under the shared root) ·
+[inference](inference.md) (the scores under the shared root) · [model bundle](model_bundle.md) (the scoring itself) ·
+[evaluation](evaluation.md) (scores in either mode) · [reporting](reporting.md) (theme) · [test harness](test_harness.md) (synthetic sources) ·
+[`data/README.md`](../../data/README.md) (the layers) · D-011, D-021, D-024, D-079, D-088, D-100, D-130, D-131, D-133,
+D-136, D-142, D-143, D-144 · OD-06, OD-26
 
-## Purpose
-The single seam between framework logic and wherever it runs (laptop vs bank). Framework code never
-checks where it is running; it calls this module, and the **environment file** decides.
+Read it in three levels: Level 1 gives the essentials, Level 2 how the parts connect, Level 3
+every detail.
 
-## The environment file (D-130)
-`conf/local/environment.yml` (gitignored) holds the environment facts only, under its own schema:
-Spark settings, roots (data; registered and production from M2.4), the physical sources per entity
-by logical name, the collect budget, the model libraries' threads and the theme. An unknown key fails loud, so a modelling
-field can't hide there. The use-case config never holds a physical name, and there is **no merge**
-of the environment file over the config: it is loaded beside the config, by a path argument or
-the `CORE_MODELLING_ENVIRONMENT` variable, never from the working directory (T5). The hashes
-exclude it (D-088); the resolved config's housekeeping block records the values a run used. Each
-stage's json records the entries of the sources the config reads (`sources`, `sources_digest`),
-so a later stage refuses one read from a source that has since moved: another path or table is
-other data, though the data definition is the same (D-137). The
-laptop's file points at the synthetic `dev` dataset; the bank fills its own. The example, with
-placeholders, is `conf/base/environment.example.yml`:
+## Level 1: Summary
+The single seam between the framework's logic and the place it runs: a laptop, or the DS's
+**workspace** inside the bank (the notebook machine, with its own disk, on which Spark runs with
+a local master). Framework code never checks where it is running; it calls this module, and the
+**environment file** decides (`conf/local/environment.yml`, D-130).
 
-```yaml
-schema_version: 1                        # the environment file's own version; migrated at load (CLAUDE.md §2)
-spark:
-  master: "local[*]"
-  driver_memory: 2g
-  shuffle_partitions: 8                  # a laptop's; on a cluster about two to three times the executor cores
-  time_zone: UTC
-  extra: {}                              # any other spark.* setting; the named and fixed keys are refused here
-roots:
-  data: /ABSOLUTE/PATH/data              # the layers of data/README.md hang off it
-  registered: null                       # set when M2.4 builds register / promote / deploy
-  production: null
-sources:                                 # logical name → physical, per entity
-  entity_a:
-    retail_mart:              {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/mart}
-    retail_holdings:          {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/holdings}
-    retail_acquisition_input: {format: parquet, path: /ABSOLUTE/PATH/data/05_model_input/retail_acquisition/entity_a}
-collect_budget_gb: 1.5                   # the collect printout's budget (D-133)
-threads: null                            # the model libraries' threads in Training; null: every core of the machine
-theme: null
-```
+- `roots.data` is the workspace's disk. The local tier (feature folders, audit log, ledger, run
+  folders) always stays there.
+- `roots.shared` is the one place for what leaves a workspace: registered versions and scores,
+  on HDFS inside the bank. Null on a laptop, where it means `roots.data`.
+- A path without a scheme always means the workspace's disk; a path on HDFS carries `hdfs://`.
+- Every file that is not a Spark table moves through the **transport**: the Hadoop file library
+  the Spark session already holds, on the disk and on HDFS alike.
+- The Python steps of scoring run on the driver by default (`spark.python_on: driver`).
+- `python -m core_modelling check` shows, one row per check, whether a workspace can run the
+  framework.
 
-Inside the bank a source is `{format: table, table: <name>}` or a parquet path; a relative path
-is refused (T5). Credentials references, if any, also live here and never in the repo.
+To start a session: `env = load_environment(path)`, then `spark = get_spark_session(env)`; the
+notebooks' setup cell does both.
 
-## Phase 2 requirements
-1. Create or get the Spark session from the environment file's `spark` settings, with Arrow on
-   (its silent fallback off), the UI off and the app name set, through the **public**
-   `get_spark_session(env)` (D-024). `getOrCreate()` silently reuses an existing session: it
-   ignores static settings (master, memory) and overwrites runtime SQL settings, and `spark.conf`
-   then shows the requested static value while the JVM keeps the old one. So when a session
-   already exists, the function compares the requested settings with
-   `spark.sparkContext.getConf()` and the runtime conf and fails loud listing every difference,
-   detecting the session process-wide (`getActiveSession` is thread-local),
-   never keeping the old session quietly (D-100 (c); e.g. a notebook's setup cell rerun with
-   other settings). For a local master, a new session first sets `PYSPARK_PYTHON` to the
-   driver's interpreter, unless the variable is already set, so that Spark's local Python workers
-   (scoring inside Spark) import the framework and the model libraries (T40); a cluster's
-   workers are the cluster's to configure.
-2. Apply the numpy/PySpark compat shim once, before any pyspark/flaml import (T1).
-3. Transport functions that work for local paths and `hdfs://` URIs alike (`read_text`,
-   `write_text`, `put_file`, `fetch_dir_to_local`): M2.4, with the registered and production
-   roots.
-4. Path construction from the environment file's roots, by string joining, never with `pathlib`
-   (T2). `roots.data` is one entity's area: inside the bank one environment file serves one
-   entity and the root names the entity's area; on the laptop one file may serve several
-   entities under one root, which the data-definition hash keeps apart (D-136). The local
-   layout under it is root → use case → layer, with no entity segment (the layers of
-   `data/README.md`):
-   - `<use_case>/04_feature/<data_definition_hash>/`: the decision audit log under `decisions/`
-     (M2.1) and, from M2.2, `eda/`, `feature_checks/`, `ledger.parquet` and `_ledger.json`;
-   - `05_model_input`: where the environment file's source entry for `data.model_input` points
-     (D-131), e.g. `05_model_input/<use_case>/<entity>`;
-   - `<use_case>/06_models/r007/` (the run number: `r` and at least three digits): local-tier runs (M2.3, [model bundle](model_bundle.md#the-run-folder)); `<use_case>/07_model_output/`
-     (M2.4).
+## Level 2: How it fits together
 
-   The registered and production roots are `null` until M2.4; they follow the same shape
-   (OD-06 keeps the permission question).
-5. Source resolution per entity: `entities.<e>.sources` in the use-case config names logical
-   sources, and `sources.<entity>.<name>` in the environment file maps each to a parquet path or a
-   table. The example maps three for `entity_a`: `retail_mart` (the governing spine),
+### What the environment file drives
+| Part of the file | Read by |
+|---|---|
+| `spark` | `get_spark_session`; `spark.python_on` by `score_rows` |
+| `roots` | the path functions |
+| `sources` | `read_source`: Target Factory's sources and the model input |
+| `collect_budget_gb` | the collect printout (D-133); in driver mode the scoring chunk size too |
+| `threads` | Training's model libraries; `score_rows` in driver mode |
+| `scores` | inference's published columns (inference specified, M2.4 step 3; D-143) |
+| `theme` | nothing yet |
+
+Every key with its type and default: [the contract](#the-contract-of-m24-keys-paths-transport).
+The file holds environment facts only: the use-case config never holds a physical name, the two
+are never merged, and no hash includes the file (D-088).
+
+### Where each thing is stored
+| What | Where | Inside the bank |
+|---|---|---|
+| Feature folders, audit log, ledger, local runs (Evaluation's scores table included) | `roots.data` | the workspace's disk |
+| The model input | its source entry, a parquet path | an `hdfs://` path |
+| Registered versions | `roots.shared` | HDFS |
+| Scores | `roots.shared` | HDFS |
+
+No run-numbered folder or table reaches the shared root, and only a version's `decisions.json`
+(the audit log, copied whole) names a run (D-142 (c)). The local tier can stay local because inside the bank
+every Spark task runs on the workspace machine, so Spark writes a run folder's tables to the
+workspace's disk as on a laptop ([seen inside the bank](../context/environment.md#seen-inside-the-bank-2026-12-14)).
+The layers under each root: [`data/README.md`](../../data/README.md).
+
+### How a path reaches storage
+1. A path function joins the root and the parts as text: `data_path` under `roots.data`,
+   `shared_path` under `roots.shared`. Never `pathlib` (T2).
+2. Before Spark or Hadoop sees the path, `spark_path` puts `file://` in front of a path without a
+   scheme. Inside the bank the session's default file system is HDFS, where a bare path means the
+   user's HDFS home.
+3. Spark reads and writes the parquet tables. The transport reads, writes, lists, copies, renames
+   and removes every other file. Every publish rests on its two exclusive operations: a create
+   that refuses an existing file and a rename that refuses an existing name.
+4. A registered version is copied to a temporary local folder before it is loaded, since neither
+   `pathlib` nor the bundle's loaders read HDFS ([lifecycle](lifecycle.md)).
+
+### Where the Python steps run
+`spark.python_on` picks where `score_rows` scores and counts the encoder's nulls and unseen
+levels (D-144 (d)):
+- `driver`, the default everywhere: in chunks collected to the driver; nothing runs Python on
+  Spark's workers.
+- `executors`: Spark runs them on its Python workers, which must import the framework and the
+  model libraries.
+
+Both give the same scores and counts to the last bit, and the key enters no hash. Switching is
+one line of the environment file, read at the next call. Inside the bank the key moves to
+`executors` only once `check_environment`'s `python workers` row passes. The mechanics:
+[requirement 6](#requirements-and-design-constraints).
+
+### The functions in brief
+- `environment.py`: the file's schema, `load_environment`, `get_spark_session`, `read_source`,
+  `spark_path` and the path functions (`data_path` and the local tier's folders; `shared_path`,
+  `registered_dir`, `scores_dir`).
+- `transport.py`: eight functions on the session's Hadoop classes.
+- `model/scoring.py` → `score_rows`: scoring in either mode; what a score is belongs to the
+  [model bundle](model_bundle.md). `dataset/frames.py` → `count_chunks` sizes driver mode's
+  chunks ([dataset](dataset.md)).
+- `environment_check.py` → `check_environment`; `__main__.py` → the CLI `check`.
+- `libraries.py` → `library_version`.
+- `_compat.py`: the `np.NaN` shim.
+
+### How it is checked
+- `tests/test_environment.py`: loading and every refusal of the file, and a session created
+  under an overriding `PYSPARK_SUBMIT_ARGS` refused; `tests/conftest.py` gives one real local
+  session per test run (T15).
+- `tests/test_transport.py`: the transport on local folders through the real Hadoop classes.
+- `tests/test_scoring.py`: both modes score and count a trained run's rows equal to the last bit,
+  with a budget small enough to force several chunks.
+- `tests/test_environment_check.py`: every check passes on the laptop, a root that cannot be
+  written gives failed rows, and `CHECKED_VERSIONS` equals the pins of `requirements.txt`.
+- Inside the bank, `check_environment` covers what the laptop cannot: HDFS, its permissions and
+  Spark's workers. The list of what to test inside is the bank setup guide's (written in M2.4
+  step 4).
+
+## Level 3: Details
+
+### Requirements and design constraints
+1. **The session**: the public `get_spark_session(env)` (D-024) creates or gets the Spark
+   session from the file's `spark` settings, with Arrow on (its silent fallback off), the UI off
+   and the app name set. It detects a session process-wide (`getActiveSession` is
+   thread-local). For a local master, a new session first sets `PYSPARK_PYTHON` to the driver's
+   interpreter, unless the variable is already set, so that Spark's local Python workers import
+   the framework and the model libraries (T40); a cluster's workers are the cluster's to
+   configure.
+   - **Every setting of the file is compared with the session**, a session the function has just
+     created as well as a running one. Each key is read where its value holds:
+     - a setting fixed when the driver's JVM launches (`spark.driver.memory` and every
+       `spark.driver.extra*` key) from the JVM's system properties: a new session's conf repeats
+       what the builder asked, even when `PYSPARK_SUBMIT_ARGS`, `spark-defaults.conf` or an
+       earlier session of the same process decided another value (T60);
+     - a `spark.sql.*` key from the runtime conf;
+     - any other key from the SparkConf.
+   - **A session just created that differs** is stopped and refused with a `RuntimeError` naming
+     each key with both values and the value of `PYSPARK_SUBMIT_ARGS`. So changing the driver
+     memory in the file needs a kernel restart; `spark.stop()` is not enough, since the JVM
+     outlives it.
+   - **A running session that differs** is refused too, never kept quietly (D-100 (c); e.g. a
+     notebook's setup cell rerun with other settings): `getOrCreate()` would ignore its static
+     settings and overwrite its runtime SQL ones.
+   - Last, a `roots.shared` without a scheme is refused when the session's default file system
+     is not the disk ([the contract](#the-contract-of-m24-keys-paths-transport)).
+2. **The compat shim**: the `np.NaN` alias, applied once on package import, before any
+   pyspark or flaml import (T1).
+3. **Paths**: built from the roots by joining text, never with `pathlib` (T2), and never relative
+   to the working directory (T5). `roots.data` is one entity's area: inside the bank one
+   environment file serves one entity and the root names its area; on the laptop one file may
+   serve several entities under one root, which the data-definition hash keeps apart (D-136).
+   Under each root: use case, then layer, with no entity segment. `roots.shared` takes the same
+   shape, and `spark_path` goes in front of every path Spark or Hadoop sees (D-144 (b), (c)).
+   What each root accepts and the shared paths: [the contract](#the-contract-of-m24-keys-paths-transport).
+4. **The transport**: files move through the Hadoop file
+   library the session holds, reached through the session's own JVM handle, as Spark reads
+   tables. It works the same on the workspace's disk and on HDFS, so the laptop's tests check the
+   code that runs inside. An exclusive refusal raises `FileExistsError`; any other failure raises
+   `OSError` opening with the Java exception's class and message, which inside the bank names
+   the user, the access and the folder. It never closes Hadoop's file-system object, which Spark
+   shares, and changes no permission (D-079). On the disk it uses Hadoop's raw local file system,
+   so a file it writes has no `.crc` file beside it; a parquet folder Spark wrote keeps Spark's
+   own `.crc` and `_SUCCESS` files, and `copy_tree` copies them as they are. The two exclusive
+   operations are refused by the NameNode itself on HDFS, in one step. On a disk the Hadoop
+   library checks first and acts second: the laptop's tests show the refusal, not that two
+   writers cannot both pass, so a shared root that several people write to must be on HDFS.
+5. **Sources per entity**: `entities.<e>.sources` in the use-case config names logical
+   sources, and `sources.<entity>.<name>` in the environment file maps each to a parquet path or
+   a table. The example maps three for `entity_a`: `retail_mart` (the governing spine),
    `retail_holdings` (the target source) and `retail_acquisition_input` (the model input shared
-   by `cc_acquisition` and `td_acquisition`, a parquet source whose path stays local until the
-   transport of M2.4, like the audit log's). On a
-   laptop they point at the synthetic dataset in `data/01_raw/` and `data/05_model_input/`. In
-   the first release a source can also be the feature store, alone or next to other sources
-   (D-021); a `feature_store` format is refused at load until OD-26 is settled, since the
-   integration is designed after the work stream that learns it. One use case config shows the
-   three source settings (the feature store, other sources, both); outside the bank only the
-   other-sources setting runs, on synthetic data, and the two feature-store settings ship
-   commented out. In Phase 2 the feature store integration is limited to M2.1, where a use
-   case's data comes in; no later stage knows about it (D-021).
-6. The model libraries' threads: `threads`, optional, a strict positive integer (`4`, not
-   `"4"` or `4.0`) or null. Training runs its search, every fit and every predict on that many
-   threads; null means every core of the machine, which on a shared node or in a container may
-   be more than the run is given, so there it is set to the cores the run has. It is an
-   environment fact and enters no hash and no config; Training records it and the libraries'
-   versions in `training.json` ([training](training.md#the-search), item 12). The key is new
-   in 0.5.0, and the environment schema refuses unknown keys, so a use case pinned to an
-   earlier framework version refuses an environment file that sets it: set it only once every
-   use case sharing the file runs 0.5.0 or later.
-7. The report theme: `theme` in the environment file, kept for the corporate look that comes
-   after internalisation. Nothing reads it yet, so it must stay null: a value is refused at load
-   (the theme is not built yet; reports use the neutral theme).
+   by `cc_acquisition` and `td_acquisition`). On a laptop they point at the synthetic dataset in
+   `data/01_raw/` and `data/05_model_input/`; inside the bank a source is a table or a parquet
+   path, and a relative path is refused (T5). A source on HDFS is written with `hdfs://`; the
+   model input's path may carry a scheme, Spark reads and writes it
+   through `spark_path`, and its sidecar `_model_input.json` (inside the table's folder) is
+   written, found and read through the transport ([dataset](dataset.md)).
+   In the first release a source can also be the feature store (D-021); a `feature_store` format
+   is refused at load until OD-26 is settled. One use case config shows the three source
+   settings (the feature store, other sources, both); outside the bank only the other-sources
+   setting runs, on synthetic data, and the two feature-store settings ship commented out.
+6. **Where the Python steps run** (D-144 (d)): `score_rows` scores the rows where
+   `spark.python_on` says and counts the encoder's nulls and unseen levels beside
+   ([the signature](#the-contract-of-m24-keys-paths-transport)). The rows must hold `unit_id`,
+   and both modes refuse a frame with no rows (a row with nulls is scored).
+   - `driver`: the rows, pruned to the kept columns, the features, the group column and
+     `unit_id`, are persisted, counted and split into hash buckets of `unit_id`, as many as
+     `count_chunks` gives: each chunk's collect stays inside `collect_budget_gb` and the running
+     session's result limit (`spark.driver.maxResultSize`; [dataset](dataset.md#interface)). No
+     key sizes a chunk. Each chunk is collected, scored by `score_frame` on `threads` and counted;
+     the chunks' scores go back to Spark as one frame, which the caller writes once. The run
+     prints the rows and the chunk count. The chunks must hold every row, or a count check fails
+     loud. A session with Arrow off or its fallback on is refused: off Arrow, a null target would
+     come back from pandas as NaN, which a null filter keeps.
+   - **The budget sizes one chunk only.** The driver's JVM holds every row's kept columns and
+     scores until the one write, so `spark.driver_memory` must cover them.
+   - `executors`: `mapInPandas` runs `score_frame` on Spark's Python workers, and the counts take
+     a second Spark pass. The driver ships the bundle's bytes in the function's closure, never a
+     path, so a worker needs no access to the folder. Each partition refuses a model library
+     version other than the driver's, builds the bundle once from the bytes (verifying
+     `model_hash` again), writes nothing to disk and predicts on its task's CPUs
+     (`spark.task.cpus`): LightGBM and XGBoost otherwise take every core of the host, which the
+     executor's other tasks share.
+   - In both modes Evaluation codes an ordered categorical's baseline position on the driver,
+     once per distinct value, and joins it back ([evaluation](evaluation.md#baselines)), so
+     nothing in Evaluation runs Python on Spark's workers under `driver`.
+   - Scores and counts are equal in both modes to the last bit, with one exception no feature
+     has today: pandas holds an integer column as floats in a chunk or batch with a null, so an
+     integer-typed categorical's level above 2^53 can code differently from mode to mode. The
+     mode is recorded in `evaluation.json` and, once inference is built, in each batch's record
+     ([inference](inference.md)).
+7. **The model libraries' threads**: `threads`, optional, a strict positive integer (`4`,
+   not `"4"` or `4.0`) or null. Training runs its search, every fit and every predict on that many
+   threads; null means every core of the machine, which on a shared node or in a container may be
+   more than the run is given, so there it is set to the cores the run has. It enters no hash and
+   no config; Training records it and the libraries' versions in `training.json`
+   ([training](training.md#the-search), item 12). The key is new in 0.5.0 and the schema refuses
+   unknown keys, so set it only once every use case sharing the file runs 0.5.0 or later.
+8. **Library versions**: read from the imported module, never from package metadata,
+   since inside the bank a library can import with no metadata under its name
+   ([seen inside the bank](../context/environment.md#seen-inside-the-bank-2026-12-14)).
+9. **The environment check**: [below](#the-environment-check).
+10. **The report theme** (not built; the key is reserved): `theme` is kept for the corporate
+    look that comes after internalisation. Nothing reads it, so a value is refused at load
+    (built); reports use the neutral theme.
 
-## Design constraints
-- Plain functions in one module until it genuinely outgrows ~300 lines.
-- `hdfs dfs` subprocess calls in one place, failing loud (M2.4).
+Design constraints:
+- Plain functions; `environment.py` stays one module until it outgrows ~300 lines, and the
+  transport is its own module.
+- No `hdfs dfs` command anywhere: the command line checks first and acts second, so two people
+  could both pass the check, and it cannot be tested outside the bank (D-144 (a)).
 - Local-I/O helpers accept `str | Path` and coerce at the boundary (T4).
 - The adapter never derives `spark.driver.maxResultSize` from the collect budget; the printout's
-  callout names the setting (D-133).
+  callout names the setting (D-133). Driver mode reads the limit, never sets it.
 
-## Lessons from the crunch
-T1–T5 (`docs/context/lessons.md`).
+### The environment file (D-130)
+`conf/local/environment.yml` (gitignored) holds the environment facts only, under its own schema.
+An unknown key fails loud, so a modelling field can't hide there. It is loaded beside the config,
+by a path argument or the `CORE_MODELLING_ENVIRONMENT` variable, never from the working directory
+(T5). The hashes exclude it (D-088); the resolved config's housekeeping block records the values a
+run used. Each stage's json records the entries of the sources the config reads (`sources`,
+`sources_digest`), so a later stage refuses one read from a source that has since moved: another
+path or table is other data, though the data definition is the same (D-137). Credentials
+references, if any, also live here and never in the repo.
 
-## Interface
-Built: `core_modelling/_compat.py`, the `np.NaN` alias applied on package import (T1; verified
-2026-10-14: without it, `import pyspark.pandas` fails on the pinned numpy 2.3.5 + PySpark 3.4.3).
+The example, with placeholders, is `conf/base/environment.example.yml`; the laptop's file points
+at the synthetic `dev` dataset. It ends with the bank block as comments: a local master,
+`driver_memory`, and in `spark.extra` the result limit and the driver's Java option. It has no
+`spark.executor.*` key, since a local master starts no executor (D-144 (e)).
+
+### The contract of M2.4: keys, paths, transport
+Register, inference and the notebooks build on exactly these names (D-144).
+
+**The environment file's keys.** `schema_version` stays 1: the one key that goes is refused by
+name, and every new key has a default, so a file written for 0.6 loads once `roots.registered`
+is deleted from it.
+
+| Key | Type and default | Holds |
+|---|---|---|
+| `schema_version` | integer, required | `1` |
+| `spark.master` | text, `local[*]` | the master; inside the bank a local master too (D-144 (e)) |
+| `spark.driver_memory` | text, `2g` | the driver's memory, where a local master does all the work |
+| `spark.shuffle_partitions` | integer, `8` | Spark's shuffle partitions |
+| `spark.time_zone` | text, `UTC` | the session's time zone |
+| `spark.extra` | mapping, empty | any other `spark.*` setting; the named and fixed keys are refused here |
+| `spark.python_on` | `driver` or `executors`, `driver` | where scoring and the encoding shares run (D-144 (d)); enters no hash |
+| `roots.data` | absolute path, required | the workspace's disk: the local tier; a URI is refused at load |
+| `roots.shared` | absolute path or URI, null | the one shared root, in the data root's shape; null means `roots.data`. A path without a scheme is refused by `get_spark_session` when the session's default file system is not the disk, where it would mean the user's HDFS home |
+| `roots.production` | null | reserved for M3; a value is refused, as nothing reads it |
+| `roots.registered` | gone | refused by name, with "use `roots.shared`" |
+| `sources.<entity>.<name>` | `{format: parquet, path}` or `{format: table, table}` | the physical source behind a logical name; a path may be a URI |
+| `collect_budget_gb` | number above 0, `1.5` | the collect budget (D-133); in driver mode it also sizes a scoring chunk |
+| `threads` | strict positive integer or null | the model libraries' threads |
+| `scores.id_column` | text, `cif_id` | the name of the id column in the published scores table (D-143 (f)); `run_inference` refuses the name of another scores column before anything is scored, since the scores schema is Inference's |
+| `scores.source` | text or null, null | the value of the scores table's `source` column: a name from inside the bank, so it lives here only |
+| `theme` | null | reserved; a value is refused |
+
+**The paths.** All in `environment.py`, joined as text (T2).
+
+| Function | Returns |
+|---|---|
+| `shared_path(env, use_case, layer, *parts) -> str` | `<roots.shared or roots.data>/<use_case>/<layer>/<parts…>`, the use case lower-cased as in `data_path` |
+| `registered_dir(env, use_case, *parts) -> str` | `shared_path(env, use_case, "06_models", …)`: `v003` sits here |
+| `scores_dir(env, use_case, *parts) -> str` | `shared_path(env, use_case, "07_model_output", …)` |
+| `spark_path(path) -> str` | the path as Spark and Hadoop must see it: a URI unchanged, a path without a scheme with `file://` in front (D-144 (b)) |
+
+Every path handed to Spark or to the transport goes through `spark_path`; a code rule in
+`tests/test_code_rules.py` holds every `.parquet(` call in `src/` to it.
+
+**The transport** (`transport.py`). Each function takes `spark` and plain text paths, runs on
+the session's own Hadoop classes, and works on the workspace's disk and on HDFS alike.
+
+| Function | Does | Refuses |
+|---|---|---|
+| `exists(spark, path) -> bool` | whether a file or folder is there | |
+| `list_names(spark, folder) -> list[str]` | the names directly under a folder, sorted; a missing folder is empty | |
+| `read_bytes(spark, path) -> bytes` | one file's bytes | a missing file |
+| `write_bytes(spark, path, data) -> None` | creates the file, its parent folders included | an existing file (`FileExistsError`) |
+| `copy_tree(spark, source, target) -> None` | copies a folder, inside the JVM, either side the disk or HDFS; the target is a staging name of the caller's own, published by `rename_exclusive` | an existing target (`FileExistsError`) |
+| `rename_exclusive(spark, source, target) -> None` | renames a file or folder within one file system, making the target's parent folder first | an existing target of the same kind (`FileExistsError`); a folder onto a file, or a file onto a folder, is an `OSError` |
+| `remove_tree(spark, folder) -> None` | removes a folder and what is in it | |
+| `current_user(spark) -> str` | the session's Hadoop user name: "who" in a version's and a batch's record | |
+
+Any other failure raises `OSError`, and its message opens with the Java exception's class and
+message; a removal or a copy that the library reports as not done raises too. `FileExistsError`
+also covers a file that sits where a parent folder would have to be made. `read_bytes` is for
+records, not for tables. The transport never closes Hadoop's file-system object (Spark shares it) and changes
+no permission.
+
+**Scoring in either mode** (`model/scoring.py`): `score_rows(env, spark, folder, rows, keep,
+group=None) -> tuple[DataFrame, pd.DataFrame]` scores `rows` (one row per client and period,
+`unit_id` among the columns) by the bundle at `folder`. It returns:
+- the scores as a Spark frame, one row per input row: the `keep` columns with their Spark
+  types, then `OUTPUT_COLUMNS` (`margin`, `score_raw`, `score`) as doubles;
+- the encoder's counts as pandas, `group, feature, rows, nulls, unseen`, by group and then in
+  the bundle's feature order. `unseen` is a nullable integer, null where the feature's kind has
+  no unseen level (a numeric). A row whose `group` is null is scored and not counted; with
+  `group=None` every row counts as one group.
+
+The columns are checked and the bundle is read and verified once on the driver before Spark
+runs. Both results are equal to the last bit under `driver` and `executors`
+([requirement 6](#requirements-and-design-constraints)).
+
+**Library versions** (`libraries.py`): `library_version(name) -> str`, read from the imported
+module, since a library inside the bank may have no package metadata under its name.
+
+### The layout under the roots
+Under `roots.data`, the local tier (built):
+- `<use_case>/04_feature/<data_definition_hash>/`: the decision audit log under `decisions/`,
+  `eda/`, `feature_checks/`, `ledger.parquet` and `_ledger.json`;
+- `<use_case>/06_models/r007/` (the run number: `r` and at least three digits): local-tier runs,
+  Evaluation's scores table included ([model bundle](model_bundle.md#the-run-folder)).
+
+Under `roots.shared` (specified, built in M2.4 steps 2 and 3):
+- `<use_case>/06_models/v003/`: a registered version, numbered per use case and never reused
+  ([lifecycle](lifecycle.md), D-142);
+- `<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/`: one scoring batch
+  ([inference](inference.md), D-143).
+
+The model input sits wherever its source entry names (D-131): on a laptop under
+`data/05_model_input/` (the example uses `05_model_input/retail_acquisition/entity_a`, one table
+shared by two use cases), inside the bank an `hdfs://` path. It is always a
+parquet source, since its sidecar sits inside the table's folder.
+
+### The environment check
+`check_environment(env, spark) -> pd.DataFrame` (public, `environment_check.py`) returns one row
+per check with the columns `check`, `passed`, `found` and `decides`. The rows, in order:
+
+| `check` | Looks at | Decides |
+|---|---|---|
+| `session against the file` | the session's settings, compared as `get_spark_session` compares them (req. 1) | whether the session is the one the file asks for |
+| `package` | the package's version and where it was imported from | which code the workspace runs |
+| `default file system` | the session's `fs.defaultFS` | what a path without a scheme means, and so whether `roots.shared` needs a scheme |
+| `<root> write`, `exclusive create`, `exclusive rename`, `copy`, `removal` | the five storage operations through the transport, for `roots.data` and, when set, `roots.shared`, in a fresh folder `<root>/_check-<token>` that the removal takes away | whether the framework can write, and publish, under that root |
+| `python workers` | a probe through `mapInPandas`: the workers' Python and model-library versions against the driver's; host and interpreter shown, not compared | whether `spark.python_on: executors` is usable |
+| `<library> version` | one row per pin of `requirements.txt` (`CHECKED_VERSIONS`, which a test holds equal to the pins), the version read from the imported module (`libraries.py`) | whether the workspace runs the versions the framework was checked on |
+
+A check the workspace refuses (an `OSError` from the transport, an `ImportError`, a `Py4JError`,
+a `PythonException` from a worker) is a failed row carrying the error's message on one line,
+never an exception: reporting is the function's job. Any other error is a bug and is raised.
+
+The CLI: `python -m core_modelling check [--env PATH]` loads the environment file (the argument,
+else `CORE_MODELLING_ENVIRONMENT`), starts the session through `get_spark_session`, prints the
+whole table and exits 1 when any check failed, else 0. Since the session comes from
+`get_spark_session`, a session that differs from the file, or a `roots.shared` without a scheme
+on a default file system that is not the disk, stops there with its fix named, before any row.
+
+### Code and versions inside the bank
+0.x runs from a branch of the internal repo, and every zip that goes in carries its own version
+number (D-144 (f)). The package is made importable by an editable install
+(`pip install -e . --no-deps --no-build-isolation`) or, as the fallback, by putting
+`<branch>/src` on `PYTHONPATH`; nothing in the code depends on which, and `check_environment`
+prints where the package came from. Spark's workers need the import only under `executors`. The
+pins follow the versions the workspace has installed
+([`docs/context/environment.md`](../context/environment.md) → Pinned versions).
+
+### Interface
+Built: `core_modelling/_compat.py`, the `np.NaN` alias applied on package import (T1; checked
+2026-12-15: `pyspark.pandas` under the pinned PySpark 3.5.8, which `import flaml` pulls in, still
+uses `np.NaN`, absent from the pinned numpy 2.4.6).
+
+Built: `core_modelling/libraries.py`, `library_version(name: str) -> str`: the module's
+`__version__`, for a package name as in `requirements.txt` (`scikit-learn` and `pyyaml` map to
+their modules). Training, the bundle and scoring call it.
 
 Built in `core_modelling/environment.py`:
 - `EnvironmentConfig` (Pydantic, `extra="forbid"`): `spark: SparkSettings` (master,
-  driver_memory, shuffle_partitions, time_zone, extra), `roots: Roots` (data, registered,
+  driver_memory, shuffle_partitions, time_zone, extra, python_on), `roots: Roots` (data, shared,
   production), `sources: dict[str, dict[str, Source]]` (entity → logical name → `{format, path |
-  table}`), `collect_budget_gb: float`, `threads: int | None` (strict, above 0; null: every core, req. 6),
-  `theme: str | None` (null only until the theme is built; a value is refused, req. 7).
+  table}`), `collect_budget_gb: float` (above 0), `threads: int | None` (strict, above 0; null:
+  every core, req. 7), `scores: ScoreSettings` (id_column, source), `theme: str | None` (null
+  only until the theme is built; req. 10). Every key: [the contract](#the-contract-of-m24-keys-paths-transport).
 - `load_environment(path: str | None = None) -> EnvironmentConfig` (public, D-024: the
   notebooks' setup cell calls it): the argument, else `CORE_MODELLING_ENVIRONMENT`, else fail
   loud naming both.
 - `get_spark_session(env: EnvironmentConfig) -> SparkSession` (public, D-024): req. 1.
+- `find_source(env, entity: str, name: str) -> Source`: the entry, failing with the known names.
 - `read_source(spark, env, entity: str, name: str) -> DataFrame`: parquet by path or a table.
 - `data_path(env, use_case: str, layer: str, *parts: str) -> str`: `<roots.data>/<use_case>/
   <layer>/<parts…>`, in that argument order, the use case lower-cased (names differing only in
   case share one folder on every file system), joined as strings (T2).
 - `feature_dir(env, cfg, entity: str, *parts: str) -> str` (public since 0.3.0, for the helper
-  notebook `00_eda_fc_helper`): `<use_case>/04_feature/<ddh>`
-  through `data_path`, `<ddh>` the 12-character data-definition hash, so the entity enters only
-  through the hash; with parts, a folder in it: `feature_dir(env, cfg, entity, "eda")` and
-  `"feature_checks"` are the stage folders, the ledger sits in `feature_dir(env, cfg, entity)`
-  itself. One function in place of a separate `stage_dir`, so the ledger needs no parent of a
-  stage path.
+  notebook `00_eda_fc_helper`): `<use_case>/04_feature/<ddh>` through `data_path`, `<ddh>` the
+  12-character data-definition hash, so the entity enters only through the hash; with parts, a
+  folder in it: `feature_dir(env, cfg, entity, "eda")` and `"feature_checks"` are the stage
+  folders, the ledger sits in `feature_dir(env, cfg, entity)` itself. One function in place of a
+  separate `stage_dir`, so the ledger needs no parent of a stage path.
 - `audit_log_dir(env, cfg, entity: str) -> str`: `feature_dir(…, "decisions")`.
 - `models_dir(env, cfg, *parts: str) -> str`: the path of `<use_case>/06_models/` and what is
   under it, through `data_path`; the runs of every data definition of a use case sit side by
@@ -151,6 +407,13 @@ Built in `core_modelling/environment.py`:
 - `tests/conftest.py`: the `spark` fixture, one real session per test run through
   `get_spark_session` (T15), and `unit_env`, an environment on the written `unit` preset.
 
+Built: `shared_path`, `registered_dir`, `scores_dir`, `spark_path`, the transport and
+`score_rows` of [the contract](#the-contract-of-m24-keys-paths-transport), and
+`check_environment` with the CLI `check` [above](#the-environment-check).
+
+### Lessons from the crunch
+T1–T5 (`docs/context/lessons.md`).
+
 ## Open questions
-- Whether storage permissions differ per entity or domain in the registered/production tiers
-  (OD-06; the platform's, D-079).
+- Whether storage permissions differ per entity or domain under the shared root, and what
+  production's root needs in M3 (OD-06; permissions are the platform's, D-079).

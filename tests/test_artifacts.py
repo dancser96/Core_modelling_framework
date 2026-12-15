@@ -327,9 +327,9 @@ def test_read_stage_refuses_a_missing_or_extra_table(
         read_stage(folder, "eda")
 
 
-def test_a_uri_is_refused_until_the_hdfs_transport(cc_config: UseCaseConfig) -> None:
-    """Local paths only in 0.x (T2, D-136)."""
-    with pytest.raises(NotImplementedError, match="M2.4"):
+def test_a_uri_is_refused_for_a_stage_folder(cc_config: UseCaseConfig) -> None:
+    """A stage's folder is on the workspace's disk (T2, D-144)."""
+    with pytest.raises(ValueError, match="takes a path, not a URI"):
         write_stage(_result(cc_config), "hdfs://namenode/root/eda", "eda")
 
 

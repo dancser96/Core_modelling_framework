@@ -3,18 +3,21 @@ stages, and `run <config> --stages evaluation --run r007` evaluates a named run;
 <config> --entity E --reason R …` appends one decision to the audit log (D-125), e.g. `--keep
 F… --findings S…`, or the feature sign-off with `--sign-off --run r007`; `runs
 <config> --entity E` lists the use case's runs and `show-run <config> --entity E --run r007`
-shows one (D-139). Parsing only; the logic is `run`, `record_decision`, `sign_off`, `list_runs`
-and `show_run`.
+shows one (D-139); `check` runs the environment check and exits non-zero when a check failed
+(D-144). Parsing only; the logic is `run`, `record_decision`, `sign_off`, `list_runs`, `show_run`
+and `check_environment`.
 """
 
 import argparse
+import sys
 
 import yaml
 
 from core_modelling.config import load_config
 from core_modelling.config.audit_log import record_decision
 from core_modelling.config.identities import short
-from core_modelling.environment import load_environment, models_dir
+from core_modelling.environment import get_spark_session, load_environment, models_dir
+from core_modelling.environment_check import check_environment
 from core_modelling.run import DEFAULT_STAGES, STAGES, run
 from core_modelling.runs import list_runs, show_run, sign_off
 
@@ -55,7 +58,7 @@ def _add_decide(commands: argparse._SubParsersAction) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    """The parser: the subcommands `run`, `decide`, `runs` and `show-run`."""
+    """The parser: the subcommands `run`, `decide`, `runs`, `show-run` and `check`."""
     parser = argparse.ArgumentParser(prog="python -m core_modelling")
     commands = parser.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("run", help="run the stages of a use case")
@@ -76,6 +79,8 @@ def _build_parser() -> argparse.ArgumentParser:
         command.add_argument("--entity", required=True)
         command.add_argument("--env", help=ENV_HELP)
     show.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
+    check = commands.add_parser("check", help="check the workspace against the environment file")
+    check.add_argument("--env", help=ENV_HELP)
     return parser
 
 
@@ -121,8 +126,20 @@ def _decide(args: argparse.Namespace) -> None:
     print(f"entry {entry.seq}: {entry.op} by {entry.by.id}")
 
 
+def _check(args: argparse.Namespace) -> None:
+    """Print the environment check's table in full; exit 1 when any check failed. A session
+    that differs from the file, or a `roots.shared` without a scheme on a non-disk default
+    file system, stops at `get_spark_session` with its fix named, before any row."""
+    env = load_environment(args.env)
+    table = check_environment(env, get_spark_session(env))
+    print(table.to_string(index=False))  # to_string truncates no column
+    if not table["passed"].all():
+        sys.exit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Parse the arguments and run the stages, record the decision, or list or show runs."""
+    """Parse the arguments and run the stages, record the decision, list or show runs, or check
+    the environment."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":
@@ -134,6 +151,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "decide":
         _check_sign_off(parser, args)
         _decide(args)
+    elif args.command == "check":
+        _check(args)
     else:
         cfg, env = load_config(args.config), load_environment(args.env)
         if args.command == "show-run":

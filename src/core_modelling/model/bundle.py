@@ -9,21 +9,21 @@ moved from one file to the other cannot keep the hash. `bundle.json` holds no ti
 and is written in one fixed layout, so the same model always has the same hash. `build_bundle`
 recomputes the hash on the bytes it is given before it parses `bundle.json`, and the model is
 built from those same bytes: a changed file never scores. `load_bundle` is `build_bundle` on a
-folder's files; `score_spark` ships those bytes to each partition, never a path, so an executor
-writes nothing. The keys and the hashes are `docs/components/model_bundle.md`'s; the recipe hash
-and the feature signature are the identities' (`config/identities.py`). Local paths only until
-the HDFS transport (D-136).
+folder's files; on Spark's workers `score_rows` ships those bytes to each partition, never a
+path, so an executor writes nothing. The keys and the hashes are
+`docs/components/model_bundle.md`'s; the recipe hash and the feature signature are the
+identities' (`config/identities.py`). The folder is on the workspace's disk (`local_path`).
 """
 
 import hashlib
 import json
 import warnings
 from dataclasses import dataclass
-from importlib.metadata import version
 
 from core_modelling import __version__
 from core_modelling.artifacts import local_path, utc_now, write_json
 from core_modelling.config.identities import HASH_VERSION, feature_signature, recipe_hash
+from core_modelling.libraries import library_version
 from core_modelling.model.calibration import check_calibration
 from core_modelling.model.encoder import check_encoder
 from core_modelling.model.families import FAMILIES
@@ -79,7 +79,7 @@ def write_bundle(folder: str, family: str, booster: object, content: dict, ident
         "family": family,
         "model_file": model_file,
         "output_columns": OUTPUT_COLUMNS,
-        "library_version": {library: version(library)},
+        "library_version": {library: library_version(library)},
     }
     bundle_bytes = _bundle_bytes(bundle, folder)
     hashes = {"recipe_hash": recipe_hash(content["recipe"]),
@@ -266,7 +266,7 @@ def _warn_library_version(libraries: dict[str, str], folder: str) -> None:
     """Warn, never refuse, when an installed model library's version differs from the one the
     model was saved with: a native model file is built to load across versions."""
     for library, written in libraries.items():
-        installed = version(library)
+        installed = library_version(library)
         if installed != written:
             warnings.warn(
                 f"{folder}: the model was saved with {library} {written}, and {installed} is "

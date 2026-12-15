@@ -14,18 +14,18 @@ one, refused on read. The sidecar's name starts with `_` so Spark's listing skip
 with `_metadata`, which Spark reads as a parquet summary (T21). Reading checks the sidecar
 first (`read_model_input_metadata`) and refuses a mismatch naming `save_model_input`: the
 rebuild is the migration until release 1.0. Saving is the moment the configs freeze (D-125).
-The path is local until the M2.4 transport.
+The path may carry a scheme (`hdfs://`, `file://`): Spark reads and writes it through
+`spark_path`, and the sidecar goes through the transport, never `pathlib` (T2, D-144).
 """
 
 import json
 from datetime import date
-from pathlib import Path
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from core_modelling import __version__
-from core_modelling.artifacts import local_path, utc_now, write_json
+from core_modelling import __version__, transport
+from core_modelling.artifacts import json_text, utc_now
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import HASH_VERSION, target_spec_hash
 from core_modelling.dataset.eligibility import resolve_candidates
@@ -35,7 +35,7 @@ from core_modelling.dataset.panel import (
     prepare_panel,
     read_side_columns,
 )
-from core_modelling.environment import EnvironmentConfig
+from core_modelling.environment import EnvironmentConfig, get_spark_session, spark_path
 from core_modelling.periods import period_spec
 from core_modelling.sources import feature_source_names
 from core_modelling.target_factory import last_labelled_period
@@ -52,8 +52,8 @@ METADATA_FILE = "_model_input.json"  # never `_metadata…`: Spark reads that as
 
 
 def _model_input_path(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> str:
-    """Where the environment file maps `data.model_input` for `entity`: a parquet path, local
-    until the M2.4 transport (T2)."""
+    """Where the environment file maps `data.model_input` for `entity`: a parquet path, which
+    may carry a scheme (T2)."""
     name = cfg.data.model_input
     if name is None:
         raise ValueError(
@@ -69,7 +69,6 @@ def _model_input_path(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -
     source = sources[name]
     if source.format != "parquet":
         raise ValueError(f"model input {name!r} must be a parquet source, not {source.format!r}")
-    local_path(source.path)  # a URI is refused until the HDFS transport (M2.4)
     return source.path
 
 
@@ -90,7 +89,10 @@ def save_model_input(
     feature_names = feature_source_names(cfgs[0], entity)  # every config shares them
     for cfg in cfgs:  # a column clash on the read side fails here, not at every later read
         read_side_columns(table.columns, meta["targets"], cfg.use_case, feature_names)
-    table.write.mode("overwrite").partitionBy("period").parquet(path)  # the folder, whole
+    # The folder, whole, whatever the session's partition overwrite mode: a dynamic overwrite
+    # would keep the earlier sidecar and the periods this table lacks.
+    writer = table.write.mode("overwrite").option("partitionOverwriteMode", "static")
+    writer.partitionBy("period").parquet(spark_path(path))
     metadata = {
         "schema_version": MODEL_INPUT_SCHEMA_VERSION,
         "framework_version": __version__,
@@ -102,26 +104,29 @@ def save_model_input(
         "columns": table.columns,
         "log": log,
     }
-    write_json(metadata, local_path(path) / METADATA_FILE)
+    file = f"{path}/{METADATA_FILE}"
+    transport.write_bytes(spark, file, json_text(metadata, file).encode())
     print(f"model input saved: {path} ({', '.join(metadata['use_cases'])})")
     return path
 
 
-def read_model_input_metadata(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> dict:
+def read_model_input_metadata(
+    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+) -> dict:
     """The saved model input's metadata, checked in order: a missing table, another schema or
     hash version, another join definition (the feature sources, the keys, the period), a use
     case the table lacks, another target spec for it, a target source ending before the last
     labelled period's labels are known, or periods not covering the window's first to the last
     labelled period (`last_labelled_period`) fail naming `save_model_input`. A changed
-    eligibility, window, split or candidate list is derived on read and never refused."""
+    eligibility, window, split or candidate list is derived on read and never refused. The
+    sidecar is read through `spark` (the transport)."""
     path = _model_input_path(cfg, entity, env)
-    file = Path(path, METADATA_FILE)
-    if not file.is_file():
+    if not transport.exists(spark, f"{path}/{METADATA_FILE}"):
         raise ValueError(
             f"no model input at {path}: save it with save_model_input (the Target Factory "
             "notebook, or `run --stages target_factory`)"
         )
-    metadata = json.loads(file.read_text())
+    metadata = json.loads(transport.read_bytes(spark, f"{path}/{METADATA_FILE}"))
     if metadata.get("schema_version") != MODEL_INPUT_SCHEMA_VERSION:
         # A model input is shared by several use cases: name the writer, so an older pin does
         # not rebuild over a newer table (D-125).
@@ -208,13 +213,15 @@ def _check_periods(metadata: dict, cfg: UseCaseConfig, path: str) -> None:
 def saved_candidates(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[str] | None:
     """The candidate list the saved model input gives the config, for the audit log's feature
     decisions, resolved from the sidecar's columns dropped and renamed as `prepare_panel` does
-    (`read_side_columns`; no Spark); None when the config names no model input or none is saved
-    yet; a model input the environment doesn't map, or one the config can't read, fails loud."""
+    (`read_side_columns`; no Spark job, the sidecar read through `env.spark`'s session); None
+    when the config names no model input or none is saved yet; a model input the environment
+    doesn't map, or one the config can't read, fails loud."""
     if cfg.data.model_input is None:
         return None
-    if not Path(_model_input_path(cfg, entity, env), METADATA_FILE).is_file():
+    spark = get_spark_session(env)
+    if not transport.exists(spark, f"{_model_input_path(cfg, entity, env)}/{METADATA_FILE}"):
         return None
-    metadata = read_model_input_metadata(cfg, entity, env)
+    metadata = read_model_input_metadata(cfg, entity, env, spark)
     _, _, columns, lineage = read_side_columns(
         metadata["columns"], metadata["targets"], cfg.use_case, feature_source_names(cfg, entity)
     )
@@ -227,8 +234,8 @@ def read_model_input(
     """The saved model input read lazily (the sidecar's columns, `period` cast to a date) and
     prepared for the config (`prepare_panel`, whose columns it returns), with the join log it was
     saved with followed by the preparation's log, and the preparation's meta."""
-    metadata = read_model_input_metadata(cfg, entity, env)
-    saved = spark.read.parquet(_model_input_path(cfg, entity, env))
+    metadata = read_model_input_metadata(cfg, entity, env, spark)
+    saved = spark.read.parquet(spark_path(_model_input_path(cfg, entity, env)))
     # The partition column comes back as a date only while Spark's partition type inference is
     # on (its default); cast, so a session without it gives the same frames.
     panel = saved.withColumn("period", F.col("period").cast("date")).select(metadata["columns"])

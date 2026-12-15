@@ -11,7 +11,10 @@ so users can see and debug what happens under the hood.
 ## Phase 2 requirements
 1. **CLI:** `python -m core_modelling run <config>… [--stages …] [--entity …] [--run r007]` (several configs save one model input; an empty list or configs listing different entities are refused), plus
    separate `register`, `promote` and `deploy` commands. They are gated steps run by different
-   actors: the change-request process runs `deploy`. `decide` records a person's decision, the
+   actors: the change-request process runs `deploy`. Specified for M2.4: `register` and
+   `registered` ([lifecycle](lifecycle.md)), `infer` ([inference](inference.md)), `init` (a new
+   use case's folder) and `check` (the session's checks, [environment](environment.md)); `overview`
+   is not built, and `promote` and `deploy` come with M3. `decide` records a person's decision, the
    feature sign-off (D-031) included, as an entry in the decision audit log; it is the CLI form of
    `record_decision` (D-125, [config](config.md#decision-audit-log-d-125)). There is no
    automation-level override: a level changes through a config edit or an audit-log entry (D-023).
@@ -76,8 +79,9 @@ In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.p
 - CLI: `python -m core_modelling run <config>… [--stages …] [--entity …] [--run …] [--env …]`, `decide`
   ([config](config.md)) with `--keep`, `--findings` and `--sign-off --run r007`, `runs` and
   `show-run` (these three need `--entity`; requirement 1); `__main__` parses and calls.
-  `init <folder>` is planned for M2.4: it copies the shipped notebooks out of the wheel and
-  refuses to overwrite (D-137).
+  Specified for M2.4: `register`, `registered`, `infer`, `check` and `init`. `init` makes a new
+  use case's folder, with its config from the template and the shipped notebooks copied out of
+  the clone, and refuses to overwrite (D-137); each command's arguments are in its owner doc.
 - Public API of M2.2: `run_eda`, `run_feature_checks`, `StageResult` and
   `pivot_target` (the table in [architecture](../architecture.md#public-api)); the stage
   functions return a `StageResult` that the notebooks display.

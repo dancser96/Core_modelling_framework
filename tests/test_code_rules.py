@@ -1,6 +1,7 @@
 """Code rules that ruff can't check: every function, private ones included, has a docstring;
 the framework never reads a trap's name; notebooks are committed without outputs; a run folder
-is read without Training's code or FLAML."""
+is read without Training's code or FLAML; every parquet path Spark sees goes through
+`spark_path`."""
 
 import ast
 import json
@@ -95,6 +96,42 @@ def test_a_run_folder_is_read_without_training_code() -> None:
     modellers += sorted((package / "training").rglob("*.py"))
     offenders += _offenders(modellers, "core_modelling.eda", set())
     assert not offenders, "imports across the run folder's boundary:\n" + "\n".join(offenders)
+
+
+def _is_spark_path(node: ast.expr | None, names: set[str]) -> bool:
+    """Whether `node` is a `spark_path(...)` call or a name in `names`."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return isinstance(node, ast.Call) and getattr(node.func, "id", None) == "spark_path"
+
+
+def _unwrapped_parquet_calls(function: ast.FunctionDef) -> list[int]:
+    """The lines of `function`'s `.parquet(` calls whose path is neither a `spark_path(...)`
+    call nor a name the function assigns from one."""
+    nodes = list(ast.walk(function))
+    assigned = [node for node in nodes if isinstance(node, ast.Assign)]
+    wrapped = {target.id for node in assigned if _is_spark_path(node.value, set())
+               for target in node.targets if isinstance(target, ast.Name)}  # fmt: skip
+    calls = [node for node in nodes if isinstance(node, ast.Call)]
+    parquet = [call for call in calls if getattr(call.func, "attr", None) == "parquet"]
+    return [call.lineno for call in parquet
+            if not _is_spark_path(call.args[0] if call.args else None, wrapped)]  # fmt: skip
+
+
+def test_every_parquet_path_goes_through_spark_path() -> None:
+    """Every `.parquet(` call in the framework (Spark's; pandas' are `read_parquet` and
+    `to_parquet`) takes its path through `spark_path`, as the call itself or a name assigned
+    from one in the same function: inside the bank a path without a scheme is the user's HDFS
+    home (D-144 (b))."""
+    root = Path(__file__).resolve().parents[1]
+    offenders = {
+        f"{path.relative_to(root)}:{line}"
+        for path in sorted((root / "src/core_modelling").rglob("*.py"))
+        for function in ast.walk(ast.parse(path.read_text()))
+        if isinstance(function, ast.FunctionDef)
+        for line in _unwrapped_parquet_calls(function)
+    }
+    assert not offenders, "a parquet path without spark_path:\n" + "\n".join(sorted(offenders))
 
 
 def test_importing_evaluation_leaves_flaml_unimported() -> None:

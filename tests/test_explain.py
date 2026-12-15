@@ -43,7 +43,7 @@ from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import Bundle, write_bundle
 from core_modelling.model.encoder import encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
-from core_modelling.model.scoring import score_spark
+from core_modelling.model.scoring import score_rows
 from core_modelling.run_artifacts import BASE_COLUMN, CONTRIBUTION_SUFFIX
 from core_modelling.sources import KEYS
 
@@ -194,10 +194,11 @@ def test_spark_the_samples_repeat_and_the_waterfall_rows_are_marked(
     monkeypatch.setattr(explain, "PERMUTATION_ROWS", 120)
     bundle = _bundle(tmp_path)
     _, rows = _spark_rows(spark, bundle)
-    scores = score_spark(str(tmp_path / "bundle_lgbm_binary"), rows, [*KEYS, "part"])
+    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    folder = str(tmp_path / "bundle_lgbm_binary")
+    scores, _ = score_rows(env, spark, folder, rows, [*KEYS, "part"])
     test = scores.where("part = 'test'").toPandas()
     cut = float(test["score"].quantile(0.9))
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
     first, permuted, entry = collect_explanation_sample(rows, scores, cc_config, env, cut)
     second, again, _ = collect_explanation_sample(rows, scores, cc_config, env, cut)
     pd.testing.assert_frame_equal(first, second)
@@ -224,7 +225,10 @@ def test_spark_encoding_shares_equal_a_pandas_count(spark: SparkSession, tmp_pat
     rating train never had) equal a count on the collected rows."""
     bundle = _bundle(tmp_path)
     frame, rows = _spark_rows(spark, bundle)
-    shares = encoding_shares(rows, bundle).set_index(["part", "feature"])
+    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    folder = str(tmp_path / "bundle_lgbm_binary")
+    _, counts = score_rows(env, spark, folder, rows, KEYS, group="part")
+    shares = encoding_shares(counts).set_index(["part", "feature"])
     seen = {"channel": {"branch", "online", "phone"}, "rating": {"A", "B", "C"}}
     for (part, name), row in shares.iterrows():
         values = frame.loc[frame["part"] == part, name]

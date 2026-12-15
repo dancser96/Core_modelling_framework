@@ -2,6 +2,78 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-15 — Two workflow changes after step 1, and review 1's first remarks
+- `/efficiency` after step 1: the Fable share was 59% against the 25–30% ceiling, 52% of it
+  the main thread. The EDS asked for both changes proposed:
+  1. the context gauge speaks from 200k, not 250k (`NOTICE_AT` in
+     `.claude/hooks/compact_gate.py`), so a checkpoint comes earlier;
+  2. a delegated code or test piece's diff is read in full by the `code-reviewer`, whose
+     brief carries the builder's brief; the main thread reads the findings, the hunks they
+     name and the interfaces between pieces. Docs, and §4 code no auditor is due on, stay
+     with the main thread (D-072 (x), the `delegation` skill §6, `CLAUDE.md` §1 and §9).
+- Review 1, the EDS's first remarks (verbatim in `m2_4_bank_build/answers.md` → Review 1):
+  Q876 is answered (no module is rearranged until M2.4's last major step is done). Found
+  while answering Q875: Target Factory already stops on one NaN in the target column, and
+  the binary contract check lets a NaN in a ready-made target through; the EDS wants neither
+  (a NaN is no known target, and a few must not stop a run).
+- The EDS accepted the answers; the fixes are in: `_URI` is `_HAS_SCHEME`; `_java_errors`
+  returns a `Generator` (the editor's stubs deprecate `Iterator` under `@contextmanager`);
+  "empty rows" reads "a frame with no rows"; A205 is one uniqueness check of the scores
+  table's column names (step 3); a lost race for a version number fails and `register` is
+  run again, with no retry (A207, `lifecycle.md`); a NaN target as no label is a piece of
+  m2.1. The feature store's extract stays a preprocessed source, its production route open
+  (OD-26). Tests of the touched modules: 21 passed; `ruff` clean. Step 2 is not started.
+
+### 2026-12-15 — M2.4 major step 1 built: the pins, the contracts, the ground
+- The EDS approved the build plan with its defaults as written (A183–A199) and asked for
+  step 1. State per minor step: `worknotes/handovers/m2-4-s1.md`.
+- Built: the ten pins on the workspace's versions (Spark 3.5.8, numpy 2.4.6, plotly 7.1.0),
+  the `.venv` reinstalled; `libraries.py` (`library_version`, read from the module) in place
+  of `importlib.metadata.version` at its three call sites; `transport.py` (written, tests
+  written).
+- Found: the `np.NaN` alias is still needed under Spark 3.5.8 (`import pyspark.pandas` fails
+  without it on numpy 2), so `_compat.py` stays; Spark 3.5.8 no longer warns about
+  `typing.io` and warns about `is_categorical_dtype` instead (the two filters in
+  `pyproject.toml` follow); plotly 7.1.0 bundles plotly.js 4.1.1.
+- Written: the contract sections ("The contract of M2.4") in `environment.md`,
+  `lifecycle.md`, `inference.md` and `model_bundle.md`, and four Public API rows. The key
+  names of `registration.json` and `_batch.json` and a version's file names are set there.
+- Built after the contracts (the ground): the environment file's new keys (`roots.shared`,
+  `spark.python_on`, `scores.*`; `roots.registered` refused by name, a URI refused for
+  `roots.data`), `spark_path` in front of every path Spark sees, the shared path functions;
+  the model input on a path with a scheme, its sidecar through the transport; `score_rows`
+  in both modes (the driver in chunks, or Spark's workers), Evaluation rewired to it, with
+  the encoder's counts taken in the same call; `check_environment` and the CLI `check`.
+- Found, and now rules:
+  - A new Spark session's conf repeats what the builder asked, also where
+    `PYSPARK_SUBMIT_ARGS` or an earlier session of the process decided the driver's memory
+    (T60). The session check reads those settings from the JVM's system properties and covers
+    a session it just created; a changed driver memory needs a kernel restart.
+  - On the disk, Hadoop 3.3.4's two exclusive operations check first and act second; only
+    HDFS refuses in one step. A shared root several people write to must be on HDFS (in the
+    contract); the laptop's tests show the refusal, not the race.
+  - PySpark re-raises some Java exceptions as its own classes (an unknown name service is an
+    `IllegalArgumentException`), which passed the transport's error mapping until the close's
+    review; they are `OSError` now.
+  - A session in dynamic partition-overwrite mode kept the model input's old sidecar, so a
+    second save failed after replacing the data; the save pins the static mode.
+  - A parquet folder Spark wrote carries `.crc` and `_SUCCESS` files, which `copy_tree`
+    copies: step 2's `files` list must name exactly what is staged.
+- Decided while building, to veto by number in review 1: A200–A219 (plan §11). Among them:
+  a feature decision on a config that names a model input uses a Spark session (A215);
+  `score_rows` refuses empty rows, and driver mode a session off Arrow (A217).
+- The close: `code-reviewer` per piece, the ML auditor on driver mode, then
+  `compat-guardian`, `silent-failure-hunter` and `code-reviewer` on the whole diff with a
+  skeptic per finding (two important findings held and are fixed, nine nits taken, four
+  justified); the `bank-parity-check` clean; the four families train on the new pins; the
+  full suite passes (1,393); the review guide is `worknotes/m2_4_bank_build/review_1.md`.
+- Files: `requirements.txt`, `pyproject.toml`, `src/core_modelling/{libraries,transport,
+  environment,environment_check,artifacts,_compat,__main__}.py`, `dataset/{model_input,
+  frames}.py`, `model/scoring.py`, `evaluation/` (`run`, `compare`, `metrics/{scores,
+  baselines}`, `explanation/explain`, `records/meta`), their tests, the helper notebook,
+  `conf/base/environment.example.yml`, the component docs, `docs/context/environment.md`,
+  `CLAUDE.md` §5, the `bank-parity-check` skill, T1, T40 and T60.
+
 ### 2026-12-11 → 2026-12-14 — The Phase 2 plan re-drawn: M2.4 is the bank build
 - 2026-12-11, the EDS's direction: the business wants the crunch's insights refreshed within
   weeks. Three stages: (1) the next build wraps the code up for the bank, not an official

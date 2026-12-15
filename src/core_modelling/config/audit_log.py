@@ -9,8 +9,8 @@ in `replay.py`; this module stores and writes entries and holds the public funct
 `__main__`), `read_resolved_config` for a saved resolved config, `load_entries`, a log's checked
 entries, and `record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature
 Checks', Training's and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that
-already records a rerun). The log is on the local filesystem only; the HDFS
-transport comes with M2.4.
+already records a rerun). The log is on the workspace's disk (`roots.data`,
+D-144).
 """
 
 import copy

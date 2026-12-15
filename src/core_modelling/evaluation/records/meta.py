@@ -92,6 +92,7 @@ def build_result(
         "earlier_validations": _earlier_validations(opened.entries),
         "drift_reference_schema_version": DRIFT_REFERENCE_SCHEMA_VERSION,
         "warnings": _warnings(opened, tables, decided["choices"]["explanation_cut"]),
+        "python_on": env.spark.python_on,  # where scoring ran; the scores are the same in both
         "timings": {"seconds": seconds},
     }
     views = report_views(tables, meta, resolved)

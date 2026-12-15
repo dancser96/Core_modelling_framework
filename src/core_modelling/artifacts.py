@@ -13,9 +13,10 @@ sources physically are, which no hash covers) and carries the run's `new_run_tok
 ledger's sidecar records too, so `read_ledger` pairs the two exactly. The next stage reads it
 with `read_upstream`, which refuses it when its data definition, settings (named by path) or
 sources (named by source) no longer match. `local_path`, `utc_now`, `write_parquet`,
-`write_json`, `read_json` and `read_parquet` are shared with the ledger, the audit log, the runs
-and the model input. Local paths only in 0.x, so `pathlib` is used and a URI is refused (T2);
-the HDFS transport comes for every artifact at once in M2.4 (D-136).
+`json_text`, `write_json`, `read_json` and `read_parquet` are shared with the ledger, the
+audit log, the runs and the model input's sidecar. These artifacts are the local tier, on the
+workspace's disk (`roots.data`), so `pathlib` is used and a URI is refused (T2); what leaves
+the workspace goes through `transport.py` (D-144).
 """
 
 import hashlib
@@ -91,12 +92,12 @@ class StageResult:
 
 
 def local_path(folder: str) -> Path:
-    """A local folder or file as a `Path`; a URI is refused until the HDFS transport (T2,
-    D-136)."""
+    """A folder or file of the local tier as a `Path`; a URI is refused, since `pathlib` cannot
+    read one (T2)."""
     if "://" in folder:
-        raise NotImplementedError(
-            f"{folder}: local paths only until the HDFS transport arrives with M2.4 (D-136); "
-            "use a local roots.data or source path"
+        raise ValueError(
+            f"{folder}: a folder on the workspace's disk takes a path, not a URI (pathlib "
+            "cannot read one, T2, D-144)"
         )
     return Path(folder)
 
@@ -136,16 +137,21 @@ def _to_json(value: object) -> object:
     raise TypeError(f"{type(value).__name__} is not JSON-serialisable: {value!r}")
 
 
-def write_json(data: dict | list, path: Path, exclusive: bool = False) -> None:
-    """`data` as indented JSON, dates as ISO strings and numpy values as Python; a NaN or inf
-    fails loud, since strict JSON readers reject it. `exclusive` never overwrites: an existing
-    file raises `FileExistsError` (the audit log's entries)."""
+def json_text(data: dict | list, name: str) -> str:
+    """`data` as indented JSON text, dates as ISO strings and numpy values as Python; a NaN or
+    inf fails loud naming `name` (the file it is for), since strict JSON readers reject it."""
     try:
-        text = json.dumps(data, indent=2, default=_to_json, allow_nan=False)
+        return json.dumps(data, indent=2, default=_to_json, allow_nan=False)
     except ValueError as err:
         raise ValueError(
-            f"{path}: {err}; write None for a missing value, never NaN or inf"
+            f"{name}: {err}; write None for a missing value, never NaN or inf"
         ) from err
+
+
+def write_json(data: dict | list, path: Path, exclusive: bool = False) -> None:
+    """`data` as `json_text` gives it, in a file on the disk. `exclusive` never overwrites: an
+    existing file raises `FileExistsError` (the audit log's entries)."""
+    text = json_text(data, str(path))
     with open(path, "x" if exclusive else "w") as file:
         file.write(text)
 
@@ -163,7 +169,7 @@ def read_json(path: Path, fix: str) -> dict:
 
 
 def write_parquet(frame: pd.DataFrame, path: Path) -> None:
-    """One table as parquet; timestamps as microseconds, which Spark 3.4 reads (T18), and a
+    """One table as parquet; timestamps as microseconds, which Spark reads (T18), and a
     nanosecond part fails loud instead of being truncated."""
     frame.to_parquet(path, coerce_timestamps="us")
 

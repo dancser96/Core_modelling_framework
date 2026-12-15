@@ -9,7 +9,7 @@ that wrote no entry and whose folder was deleted leaves no trace. Evaluation
 finds its run with `find_run`; a person reads `list_runs` and `show_run`, which print what the
 files hold (`run.json`, each stage json's flat `summary`, the audit log) and compute nothing of
 their own, and records the feature sign-off with `sign_off`, which names the list it hashes.
-Local paths only until the HDFS transport (M2.4, D-136).
+A run folder is the local tier, on `roots.data` (`local_path`, D-144).
 """
 
 import getpass

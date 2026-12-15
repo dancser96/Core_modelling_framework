@@ -34,8 +34,8 @@ listed alongside.
 | 3 | Feature Checks | [feature_checks](components/feature_checks.md) | feature ledger, config (the audit log), reporting | built 2026-11-06 (M2.2 major step 3; M2.2 closed 2026-11-11) |
 | 4 | Training | [training](components/training.md) | model bundle, dataset, feature ledger, config | built 2026-11-16 (M2.3 major step 2; the EDS's joint review of steps 2 and 3 pending) |
 | 5 | Evaluation | [evaluation](components/evaluation.md) | model bundle, reporting, dataset | built 2026-11-17 (M2.3 major step 3; the EDS's joint review of steps 2 and 3 pending) |
-| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | model bundle, reporting (model card), environment | designing |
-| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | designing |
+| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | model bundle, reporting (model card), environment | register specified, M2.4; promote and deploy designing |
+| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | specified, M2.4 |
 | 8 | Monitoring | [monitoring](components/monitoring.md) | reporting, inference, dataset | designing |
 
 **Cross-cutting docs** (used by several stages):
@@ -46,8 +46,8 @@ listed alongside.
 | [dataset](components/dataset.md) | Observation window, train/test/validation split, sampling | Target Factory, EDA, Feature Checks, Training, Evaluation, Monitoring |
 | [feature_ledger](components/feature_ledger.md) | The per-feature trail from candidates to model | EDA, Feature Checks, Training, Evaluation |
 | [model_bundle](components/model_bundle.md) | The run folder, `run.json`, the model bundle, the hashes and the one scoring path | Training, Evaluation, lifecycle, Inference, Monitoring |
-| [reporting](components/reporting.md) | HTML reports, chart rules, model card | EDA, Feature Checks, Evaluation, lifecycle, Monitoring |
-| [environment](components/environment.md) | Spark, transport, paths, source resolution | Every stage |
+| [reporting](components/reporting.md) | HTML reports, chart rules, model card and the one-page card | EDA, Feature Checks, Evaluation, lifecycle, Monitoring |
+| [environment](components/environment.md) | Spark, the workspace and shared roots, transport, driver mode, paths, source resolution, the environment check | Every stage |
 | [run_modes](components/run_modes.md) | CLI, Python API, guided notebooks, experiment sweeps | Every stage |
 | [test_harness](components/test_harness.md) | Synthetic data and the local-Spark test harness (dev only) | Every stage, outside the bank |
 | [llm_assist](components/llm_assist.md) | The later LLM-assisted modelling branch (Phase 3) | Drives the stages through config + sweeps |

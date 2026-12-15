@@ -1,11 +1,13 @@
 # Model bundle, manifest and run record
-**Status:** built in M2.3 major step 1 (2026-11-13/14), for the EDS's review · **Legacy:** none
+**Status:** built in M2.3 major step 1 (2026-11-13/14), for the EDS's review; the M2.4 changes
+(the manifest without the run's number, raw types, the wider sign-off signature) specified
+2026-12-15, built in M2.4 step 2 · **Legacy:** none
 ported: the crunch pickled the whole `AutoML` object and named runs by a long manifest
 **Related:** [training](training.md) (writes a run) · [evaluation](evaluation.md) (reads one) ·
 [config](config.md) (the identities, the audit log's `run` and `sign_off` entries) ·
 [feature ledger](feature_ledger.md) (the per-run part) · [inference](inference.md) and
 [lifecycle](lifecycle.md) (the bundle's later readers) · [monitoring](monitoring.md) (the drift
-reference) · [test harness](test_harness.md#the-run-folders-contract) (the run folder's contract tests) · D-037, D-051, D-052, D-088, D-094, D-136, D-139
+reference) · [test harness](test_harness.md#the-run-folders-contract) (the run folder's contract tests) · D-037, D-051, D-052, D-088, D-094, D-136, D-139, D-142, D-144
 
 Read it in three levels: Level 1 gives the essentials, Level 2 how the parts connect, Level 3
 every detail.
@@ -17,19 +19,20 @@ inside it. The **bundle** is the trained model as plain data, three files and ne
 the model library's native file, `bundle.json` (the encoder, the calibration, the recipe) and
 `manifest.json`.
 
-- **Three names for people:** the data definition (its 12-character hash), the run (`r007`) and,
-  from M2.4, a model version. Every other identifier is bookkeeping, kept in `run.json`,
+- **Three names for people:** the data definition (its 12-character hash), the run (`r007`) and
+  a registered version (`v003`, specified for M2.4 step 2, [lifecycle](lifecycle.md)). A run's
+  number never leaves the workspace. Every other identifier is bookkeeping, kept in `run.json`,
   `training.json` and the manifest.
 - **One hash names the model.** `model_hash` is one SHA-256 over the model file and
   `bundle.json`. Every loader recomputes it first, refuses a difference and builds the model
   from the very bytes it verified; two runs of one resolved config give the same hash in every
   family.
 - **One scoring path.** `score_frame` turns a frame of raw feature values into `margin`,
-  `score_raw` and `score`, in pandas and, through `score_spark`, inside Spark. Training's
+  `score_raw` and `score`, in pandas and, through `score_rows`, on a Spark frame. Training's
   self-check, Evaluation and later Inference all use it.
 - **Who writes and reads.** Training writes the run folder and the bundle; Evaluation,
-  `list_runs`, `show_run`, `compare_runs` and the sign-off read them; `register` (M2.4) will
-  copy the bundle unchanged.
+  `list_runs`, `show_run`, `compare_runs` and the sign-off read them; `register` copies the
+  bundle byte for byte into a version (specified, M2.4 step 2).
 - **One contract for a run folder.** `open_run_folder` reads `run.json`, the bundle,
   `training.json`, the per-run ledger and the `analysis/` copy once and checks them against
   plain data before any Spark work, so a run a reader cannot use is refused at the start,
@@ -59,7 +62,8 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
   candidate's ledger rows (without the ledger's sidecar), EDA's `cells`, `edges`, `bins` and
   `levels` tables of the final features, and `_analysis.json`, the copy's own
   `analysis_copy_schema_version` and which versions and runs it copied
-  ([training](training.md#what-training-writes));
+  ([training](training.md#what-training-writes)); from M2.4 step 2 also EDA's and Feature
+  Checks' reports;
 - `training/`: written last, the commit marker of a trained run ([training](training.md));
 - `evaluation/`: written whole by each Evaluation ([evaluation](evaluation.md)).
 
@@ -85,12 +89,14 @@ needs neither FLAML nor Training's code (two tests in `tests/test_code_rules.py`
 2. It checks them against the contract: the keys and nested keys a later stage reads, and
    Training's tables with their columns, read from the parquet footers without a row.
 3. It refuses pieces of different runs: one run id across `run.json`, the manifest and
-   `training.json`, and `training.json`'s final features equal to the bundle's.
+   `training.json`, and `training.json`'s final features equal to the bundle's. From M2.4 step
+   2 the pieces are tied by `resolved_input_hash` and `model_hash` instead ([the contract of
+   M2.4](#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
 4. It returns a `RunFolder`; `read_training_tables` then reads the tables a reader needs from
    it, and `train_level` takes it too.
 
 Evaluation's opening (through `check_card_inputs`, before any Spark work) and `compare_runs` go
-through it; register, Inference and Monitoring will from M2.4. The contract's names are in
+through it; `register` will from M2.4 step 2, and Monitoring when it is built. The contract's names are in
 [Level 3](#the-contract-in-detail).
 
 ### How one bundle is written, loaded and scored
@@ -106,14 +112,12 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
    the manifest, and returns a `Bundle` built from those bytes: the booster, the encoder, the
    calibration and the feature list.
 6. `score_frame(bundle, frame, threads=None)` encodes the frame, predicts the margin through
-   the family's `predict` and applies the calibration. `score_spark` runs the same function per
-   partition with `mapInPandas`: the driver ships the bundle's bytes and each partition rebuilds
-   the model once, in memory, verifying the hash again; an executor writes no file, and one
-   whose model library differs in version from the driver's fails loud. A partition predicts on
-   its Spark task's CPUs (`spark.task.cpus`), since LightGBM and XGBoost otherwise take every
-   core of the host, which the executor's other tasks share. `score_spark` takes the bundle's
-   folder and reads and verifies its bytes itself, so Evaluation reads the bundle twice: once
-   to open the run, once to ship the bytes.
+   the family's `predict` and applies the calibration. `score_rows` scores a Spark frame with
+   the same function, in chunks on the driver or on Spark's Python workers as
+   `spark.python_on` says, and counts the encoder's nulls and unseen levels beside
+   ([environment](environment.md#where-the-python-steps-run)). It takes the bundle's folder and
+   reads and verifies its bytes itself, so Evaluation reads the bundle twice: once to open the
+   run, once to score.
 
 ### The functions in brief
 - `model/encoder.py`: `fit_encoder`, `encode_frame`, `select_encoder`.
@@ -125,7 +129,7 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
   `check_order_kept`.
 - `model/bundle.py`: `write_bundle`, `read_bundle_files`, `build_bundle` (the `Bundle` from the
   files' bytes, `model_hash` verified), `load_bundle`.
-- `model/scoring.py`: `score_frame`, `check_bundle`, `score_spark`.
+- `model/scoring.py`: `score_frame`, `check_bundle`, `score_rows`.
 - `config/identities.py`: `feature_signature` and `recipe_hash`, beside the config's hashes,
   so the audit log and the runs read them without loading a model library.
 - `runs.py`: `create_run`, `read_run`, `read_run_record` (`RECORD_FIX`), `find_run`,
@@ -140,7 +144,8 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
   fits give one file hash.
 - The bundle: `model_hash` repeats over two writes and moves with one changed byte; a tampered
   file is refused at load; the self-check fails loud; no time, run or person in `bundle.json`.
-- Scoring: `score_spark` equals `score_frame` on the same rows; a missing feature fails loud.
+- Scoring: `score_rows` equals `score_frame` on the same rows, and both modes score and count
+  alike; a missing feature fails loud.
 - Runs: the next number when the folder exists and after a deletion, and when a newer entry
   names a run; `run.json` cannot be written twice; a folder without `training/` lists as
   incomplete; an unreadable `run.json` is listed and passed over; an older run taken names the
@@ -159,7 +164,8 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
    both XGBoost families), CatBoost `.cbm` (`model.cbm`). A format used only in memory while
    running (Spark broadcasting a model) is outside this rule.
 2. **`bundle.json` holds no time, run or person**, so the same model always has the same
-   `model_hash`. The manifest and the resolved config carry those and sit outside the hash.
+   `model_hash`. The manifest and the resolved config carry the time and sit outside the hash;
+   the run is named by `run.json` and, until M2.4 step 2, by the manifest.
 3. **A loader verifies before it reads:** `model_hash` is recomputed from the two files'
    bytes and compared with the manifest; a difference is refused, naming the folder. The model
    is then built from those same bytes (a family's `load` takes bytes, not a path), so what
@@ -195,8 +201,10 @@ through it; register, Inference and Monitoring will from M2.4. The contract's na
    version must read it ([test harness](test_harness.md#the-run-folders-contract)).
 8. **Task-agnostic shapes:** the output columns are `margin`, `score_raw` and `score` for both
    tasks; the calibration has one shape for both.
-9. **Local paths only in M2.3;** the HDFS transport arrives in M2.4 for every artifact at once
-   (D-136). `score_spark` ships bytes, never a path, so it does not depend on it.
+9. **The run folder stays on the workspace's disk** (D-136). What leaves it, a registered
+   version, goes to the shared root through the transport (D-144) when it is registered
+   (specified, M2.4 step 2). `score_rows` reads the folder on the driver; under `executors` it
+   ships the bytes, never a path, so a worker needs no access to the folder.
 
 ### `run.json`
 | Key | Holds |
@@ -221,7 +229,8 @@ JSON (a truncated write), no JSON object, another `run_schema_version`, or a key
 missing each gives a reason; `read_run_record` raises on it with the fix (`RECORD_FIX`).
 
 `list_runs` lists one row per run folder: the fixed columns, every key of Training's and
-Evaluation's `summary`, the states (`trained`, `evaluated`, `signed_off`), then `unreadable`,
+Evaluation's `summary`, the states (`trained`, `evaluated`, `signed_off`; from M2.4 step 2
+`registered` too, read from the log's `register` entries, and a line in `show_run`), then `unreadable`,
 why this version cannot read the folder's `run.json`, or a trained run's bundle or manifest,
 empty when it can. Such a folder is listed for every entity and never breaks the listing. A
 truncated stage json does fail the listing, naming the file: the stage folder is swapped in
@@ -247,6 +256,34 @@ settings key may hold a dot (`features.order`).
 A table is checked from its parquet footer, so no row is read. `CARRIED_TABLES` names the
 four tables Evaluation stores again under `evaluation/tables/` (`training_signoff`,
 `training_trials`, `training_explanation_sample`, `training_drop_refit`).
+
+### The contract of M2.4: what changes in the bundle and the sign-off
+Specified 2026-12-15 and built in M2.4's second major step (D-142 (a), (c)); until then the
+tables of this doc describe the files as written today. A file a reader checks takes its next
+format number, so an older one is refused with the fix named (train again), never migrated
+(D-007 (c)).
+
+| File | Format | What changes |
+|---|---|---|
+| `manifest.json` | `manifest_schema_version` 2 | the identity loses `run_id`: it is `data_definition_hash`, `config_hash`, `resolved_input_hash`. A run folder's pieces are tied by `resolved_input_hash` and `model_hash`, no longer by the run's number |
+| the encoder in `bundle.json` | `schema_version` 2 | each feature carries `raw_type` beside `kind`: `text`, `number`, `boolean` or `date` (a timestamp counts as `date`), the type its column had in the train frame. Scoring compares the arriving type with it (D-143 (c)) |
+| `bundle.json` | `bundle_schema_version` 2 | loses `output_columns`, a constant nothing reads |
+| `model_card.json` | 4 | loses `run_id`, `parent_run` and `parent_metrics`; gains `product` and `activity` |
+| `_drift_reference.json` | 3 | loses `run_id`; the model is named by `model_hash` |
+| `analysis/_analysis.json` | 2 | the copy also holds EDA's and Feature Checks' `report.html` |
+
+**The feature signature** covers, per final feature and in the model's order: its name, its
+kind as the encoder has it (`numeric`, `ordered`, `unordered`), its declared level order (an ordered categorical's levels; null otherwise) and its
+monotone direction (`increasing`, `decreasing` or null, as `training.monotone` declares it). A `sign_off` entry stores those four per feature, so
+the log's reader recomputes the signature from the entry alone. A sign-off therefore covers a
+retrain that changes only hyperparameters, and stops covering a run in which a feature of the
+same name became another kind, order or direction. `hash_version` stays: the sign-offs stored
+before simply stop matching.
+
+Reports, the card and their summary lines name a model by the use case, the entity, the
+model's short hash and when it was trained, locally too. Locally a run's number is its
+folder's name, what `list_runs` shows and what `run.json`, the stage records and the audit log
+keep.
 
 ### `bundle.json`
 | Key | Holds |
@@ -397,7 +434,7 @@ LINK_BY_OBJECTIVE: dict[str, str]                                # training.obje
 uncalibrated(objective) -> dict                                  # the calibration that changes nothing
 apply_calibration(margin, calibration, task) -> tuple[np.ndarray, np.ndarray]
 score_frame(bundle, frame, threads=None) -> pd.DataFrame         # public: margin, score_raw, score
-score_spark(folder, rows, keep) -> DataFrame
+score_rows(env, spark, folder, rows, keep, group=None) -> tuple[DataFrame, pd.DataFrame]  # scores, counts
 
 models_dir(env, cfg, *parts) -> str
 create_run(env, resolved, entity, analysis) -> str               # analysis: the EDA and Feature Checks run tokens

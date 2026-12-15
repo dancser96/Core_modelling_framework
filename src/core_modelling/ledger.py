@@ -11,8 +11,8 @@ decides nothing and stores no decision: `render_decisions` derives `held`, `kept
 `verdict` from the resolved config and the audit log's entries whenever a view is drawn,
 `resolve_features` gives Training its feature set (candidates − lineage − unsupported − excluded
 − held), `cluster_members` the model's features by redundancy cluster, and `missing_analysis`
-the `STAGES` that have not run on a data definition. Local paths
-only in 0.x, through `artifacts.py` (D-136).
+the `STAGES` that have not run on a data definition. On the
+workspace's disk (`roots.data`), through `artifacts.py` (D-144).
 """
 
 import json

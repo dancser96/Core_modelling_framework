@@ -8,14 +8,14 @@ table. The first `EXPLANATION_ROWS` of them in hash order are the explanation sa
 rows, or Spark aggregates: the families' own contributions on the encoder's codes
 (`compute_contributions`, in the shape of Training's `explanation_sample`, so the importance
 view puts train out of fold beside test), the encoder's null and unseen shares per part
-(`encoding_shares`), the feature table and partial dependence with ICE. Every statistic reads
+(`encoding_shares`, from the counts taken while scoring), the feature table and partial
+dependence with ICE. Every statistic reads
 the sampled rows only (`sampled_rows`): the waterfall rows are picked by hand, so they are drawn
 but never counted. Nothing is fitted and nothing is chosen on these numbers (`CLAUDE.md` §4.4,
 §4.5); validation appears only in the shares, which are reported. The contributions are on the
 margin's scale (the log scale for Tweedie and Poisson).
 """
 
-from collections.abc import Iterator
 from functools import reduce
 from operator import and_
 
@@ -23,7 +23,6 @@ import numpy as np
 import pandas as pd
 from pyspark.sql import Column, DataFrame, Row
 from pyspark.sql import functions as F
-from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Slices
@@ -53,15 +52,6 @@ GRID_POINTS = 20  # partial dependence: quantiles of a numeric, the most frequen
 ICE_ROWS = 50  # ICE lines drawn, evenly spaced through the sample
 PDP_COLUMNS = ["feature", "curve", "row", "point", "value", "level", "score"]
 ALL_NULL = "null on every sample row"  # partial dependence's reason for a feature it leaves out
-SHARE_SCHEMA = StructType(
-    [
-        StructField("part", StringType()),
-        StructField("feature", StringType()),
-        StructField("rows", LongType()),
-        StructField("nulls", DoubleType()),
-        StructField("unseen", DoubleType()),
-    ]
-)
 
 
 def explanation_cut(slices: pd.DataFrame, curves: pd.DataFrame, cfg: UseCaseConfig) -> dict:
@@ -212,32 +202,18 @@ def compute_contributions(bundle: Bundle, sample: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([sample[front], parts, sample[rest]], axis=1)
 
 
-def encoding_shares(rows: DataFrame, bundle: Bundle) -> pd.DataFrame:
+def encoding_shares(counts: pd.DataFrame) -> pd.DataFrame:
     """Per part and feature of the bundle, the rows and the encoder's null and unseen shares
-    (an unseen level: one the encoder did not see in train; null for a numeric), in one Spark
-    pass. Each partition counts with `encode_frame` itself, so a level is told seen or unseen
-    exactly as scoring codes it. Returns `part, feature, rows, null_share, unseen_share`."""
-    encoder = bundle.encoder
-
-    def count_batches(batches: Iterator[pd.DataFrame]) -> Iterator[pd.DataFrame]:
-        """One partition's counts per part and feature, from the encoder's shares."""
-        for batch in batches:
-            for part, group in batch.groupby("part", sort=False):
-                _, shares = encode_frame(group, encoder)
-                yield pd.DataFrame(
-                    {"part": part, "feature": shares["feature"], "rows": len(group),
-                     "nulls": np.rint(shares["null_share"] * len(group)),
-                     "unseen": np.rint(shares["unseen_share"] * len(group))}
-                )  # fmt: skip
-
-    counted = rows.select("part", *bundle.features).mapInPandas(count_batches, SHARE_SCHEMA)
-    sums = [F.sum(name).alias(name) for name in ("rows", "nulls", "unseen")]
-    table = counted.groupBy("part", "feature").agg(*sums).toPandas()
-    table["null_share"] = table["nulls"] / table["rows"]
-    table["unseen_share"] = table["unseen"] / table["rows"]
-    position = table["feature"].map({name: index for index, name in enumerate(bundle.features)})
-    table = table.assign(position=position).sort_values(["part", "position"])
-    return table[["part", "feature", "rows", "null_share", "unseen_share"]].reset_index(drop=True)
+    (an unseen level: one the encoder did not see in train; null for a numeric), from the
+    counts `score_parts` takes while it scores (`score_rows`' by part, on the rows with a known
+    target), each counted by `encode_frame` itself, so a level is told seen or unseen exactly
+    as scoring codes it. Returns `part, feature, rows, null_share, unseen_share`, by part and
+    in the bundle's feature order."""
+    rows = counts["rows"]
+    table = counts.rename(columns={"group": "part"}).assign(
+        null_share=counts["nulls"] / rows, unseen_share=counts["unseen"].astype("float64") / rows
+    )
+    return table[["part", "feature", "rows", "null_share", "unseen_share"]]
 
 
 def contribution_shares(contributions: pd.DataFrame, features: list[str]) -> pd.Series:

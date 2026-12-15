@@ -2,7 +2,7 @@
 **Status:** built thin (M2.1, 2026-10-27); M2.2's frames (`snapshot`, `rows`, the kinds), the counts passes and the callout per frame built and reviewed (M2.2 m1.3, 2026-11-03, D-135); M2.3's parts (the client folds, Training's train frame, Evaluation's `rows`) built in M2.3 major step 1 (2026-11-13/14), for the EDS's review · **Legacy:** `src/io.py` (load + prune in Spark), `src/dataset.py` (labelled frames, downsampling)
 **Related:** [config](config.md) (the `data` and `time` sections, `training.folds`) · [environment](environment.md) (sources, the collect budget) ·
 [target factory](target_factory.md) · [training](training.md) · [evaluation](evaluation.md) ·
-[model bundle](model_bundle.md) (scoring inside Spark) · [feature checks](feature_checks.md) · [EDA](eda.md) ·
+[model bundle](model_bundle.md) (scoring in Spark or, in driver mode, on the driver) · [feature checks](feature_checks.md) · [EDA](eda.md) ·
 [test harness](test_harness.md) · D-030, D-049, D-052, D-054, D-082, D-083, D-088, D-091, D-098, D-106,
 D-117, D-129, D-130, D-131, D-133, D-135, D-136, D-139, D-140, D-141 · OD-17
 
@@ -18,8 +18,8 @@ collected whole: every row after the analysis filters, the modelling tags as col
 included) and **`rows`** (the Spark frame of the eligible rows of the compared periods, never
 collected, which EDA's counts passes aggregate); for Training **train** only, with its **client
 folds** (`cv_fold`, balanced on converting clients for a binary task); for Evaluation **`rows`**,
-one Spark frame of the test split's rows and every validation-period row, scored inside Spark and
-never collected (eligible rows only; the features the stage passes and the strata variables). Feature Checks
+one Spark frame of the test split's rows and every validation-period row, scored by `score_rows`
+and aggregated in Spark, never collected whole (eligible rows only; the features the stage passes and the strata variables). Feature Checks
 reads EDA's artifacts and gets no frame. The frames can be built in memory on every call or read
 from the saved **model input** that Target Factory's notebook writes, one table for one or several
 use cases (D-131). The unit of analysis is a **period** (`time.period`: month, week or day; one row
@@ -58,7 +58,7 @@ to latest:
   period is a run argument. Changing the validation period
   after the config freezes is an audit-log entry, refused when any Feature Checks run compared
   that period (D-088). A Phase 2 production retrain keeps the window and the clients; only the
-  inference period moves, since inference always runs on the latest period (D-088, D-052).
+  inference period moves, since inference scores the period it is given (D-088, D-052, [inference](inference.md)).
 - Checked at load: `first ≤ last` and `v ≥ tk + w` by period index; checked when the panel is
   built, by one function (`check_periods_covered`, `sources.py`): the spine has every period
   from the window's first to `v`, the target source to `v + w`; with a null `v`, the spine to the
@@ -122,9 +122,10 @@ checks](feature_checks.md)):
   `split`; the strata and the `carry` columns (a baseline's column, the single feature the model
   lacks) ride along for the stratified tables and the baselines and never join the feature
   list, and each must be a candidate. It carries no modelling tag: every row is eligible, so each tag would be 1 (EDA
-  refuses a tag as a stratum for the same reason). Evaluation scores it inside Spark
-  (`score_spark`, [model bundle](model_bundle.md)) and aggregates its metrics there (D-141); it
-  needs no train row.
+  refuses a tag as a stratum for the same reason). Evaluation scores it through
+  `score_rows` ([model bundle](model_bundle.md); in chunks on the driver or on Spark's workers:
+  [environment](environment.md#where-the-python-steps-run)) and aggregates its metrics in Spark
+  (D-141); it needs no train row.
 - Null targets: the share of eligible rows is logged per period, and `NULL_TARGETS`
   (`dataset/frames.py`) says per stage what happens to them. Training drops them from the train
   frame, and so does Evaluation at the validation period. Evaluation's test part keeps them: they
@@ -405,7 +406,11 @@ null (`null_in_window_share`), the columns and the join log. It is keyed by the 
 keys and period plus each use case's target-spec hash, never by the data-definition hash (D-088).
 One function, `panel.join_definition`, writes that shared definition: the sidecar spreads it, and
 both the build's check that the configs share it and the reader's check compare it.
-Its path is local until the M2.4 transport.
+The path may carry a scheme (`hdfs://`, `file://`): Spark reads and writes the table through
+`spark_path`, and the sidecar is written and read through the transport, never `pathlib` (T2,
+D-144; [environment](environment.md#the-contract-of-m24-keys-paths-transport)). The sidecar is
+therefore read through a Spark session also where no table is read: recording a feature decision
+on a config that names a model input starts or reuses one (`saved_candidates`), saved or not.
 - `save_model_input(cfgs)` writes it, for one config or a list, from the Target Factory notebook
   or `run a.yml b.yml --stages target_factory`. Saving freezes each config's data part (sources,
   keys, period, target spec, target window; D-125).
@@ -575,7 +580,7 @@ Its path is local until the M2.4 transport.
 | Feature Checks | Reads EDA's artifacts only, every eligible client, labels included in the window (D-030); stability across the window's periods; label-free PSI between named periods (the window's first and last; the window's last and the latest), never `v`; the periods compared are recorded in its stage `run` entry (D-088, D-135) |
 | Training | The train split only, after Feature Checks (D-030); the client folds, balanced on converting clients for a binary task, for the search, the selection and the calibration's out-of-fold predictions (D-106, D-140); the collect printout and declared sampling |
 | Calibration | Prior shift from the effective training rate (the sampled rate in Phase 2, D-049) to the unsampled train split's true rate (D-098); per-period base rates reported (seasonality); optional general calibration step out-of-fold inside train (D-049) |
-| Evaluation | Test (unseen clients, same periods) vs validation (OOT), scored inside Spark on one frame, never collected (D-141): for a run nothing was picked on, the gap separates overfitting from decay over time, apart from the cost of EDA and Feature Checks on every client (D-030); a sweep's winner states that its gap mixes overfitting with selection (D-083). Also: validation on test clients only (unseen clients and an unseen period) |
+| Evaluation | Test (unseen clients, same periods) vs validation (OOT), scored on one frame and aggregated in Spark, never collected whole (D-141): for a run nothing was picked on, the gap separates overfitting from decay over time, apart from the cost of EDA and Feature Checks on every client (D-030); a sweep's winner states that its gap mixes overfitting with selection (D-083). Also: validation on test clients only (unseen clients and an unseen period) |
 | Inference | Unchanged: one period at a time, from the sources, never the model input (D-131) |
 | Monitoring | Drift baselines = the drift reference Evaluation writes per run, computed on the true population, not the sample (D-054) |
 | Synthetic data | 24 months, so window + validation + inference + label maturation all fit |
@@ -606,7 +611,7 @@ Its path is local until the M2.4 transport.
      transactions is a different problem (sequence models) and outside the panel family.
   4. Only then, a Spark-native engine (e.g. XGBoost's PySpark estimator) as another entry behind
      the model interface. Unverified on the bank cluster and not built in Phase 2.
-- Scoring has no such ceiling: Evaluation and inference score inside Spark (D-141).
+- Scoring has no such ceiling: Evaluation and inference score through one path, in Spark executors or, in driver mode, on the driver in chunks (D-141, D-144; [environment](environment.md)).
 - **To tell whether sampling costs accuracy,** run a learning-curve check: train on 25 / 50 / 100%
   of the sampled rows and score the same test split. If the curve is still rising, raise the
   budget or change the sampling. The choice is made on test, never on the validation period
@@ -742,10 +747,11 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
 - `save_model_input(cfgs: UseCaseConfig | list[UseCaseConfig], entity, env, spark) -> str`
   (public, `model_input.py`): one config is the one-element list, an empty list is refused;
   the panel of `load_panel` (the sources joined plus the target columns) written to the path
-  the environment file maps for `data.model_input` (a parquet source with a local path until
-  the M2.4 transport),
-  partitioned by `period`, the folder rewritten whole so a rerun never leaves periods of an
-  earlier definition behind, with `_model_input.json` in the same folder (`schema_version`,
+  the environment file maps for `data.model_input` (a parquet source; the path may carry a
+  scheme and goes through `spark_path`), partitioned by `period`, the folder rewritten whole (the write pins Spark's static partition
+  overwrite, whatever the session's mode) so a rerun never leaves periods or the sidecar of an
+  earlier definition behind, with `_model_input.json` in the same folder, written through the
+  transport (`schema_version`,
   `framework_version`, `built_at`, `entity`, `model_input`, `use_cases` in order, the meta of
   `load_panel`, `columns`, `log`: the join log). The file's name starts with `_` so Spark's
   listing skips it, and never with `_metadata`, which Spark reads as a parquet summary (T21).
@@ -853,7 +859,13 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   cast) and an override on an unsupported column fail loud naming the column; never a pandas dtype,
   N13); `estimate_collect(frame, name, rows=None) -> dict` (the exact rows, counted unless the caller
   passes them, bytes per row from a 10,000-row sample's `memory_usage(deep=True)`, the estimate at
-  twice the product; an empty frame fails loud naming it); `collect_frame(frame, name, env,
+  twice the product; an empty frame fails loud naming it); `count_chunks(spark, env,
+  estimate_bytes) -> int` (how many chunks driver-mode scoring splits a frame into, from
+  `estimate_collect`'s estimate: the estimate over the smaller of the collect budget and the
+  running session's `spark.driver.maxResultSize` (Spark's `1g` when unset, `0` for no limit),
+  rounded up, at least 1; the limit is read, never set (D-133); a budget below one byte fails
+  loud; [environment](environment.md#requirements-and-design-constraints), req. 6);
+  `collect_frame(frame, name, env,
   rows=None) -> tuple[pd.DataFrame, dict]` (a `rows` the caller already knows saves the count, and
   a collect of another size fails loud; every collected frame
   is sorted in Spark, `orderBy("unit_id", "period")` before `toPandas()`, so pandas holds no second
@@ -878,7 +890,8 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   pd.DataFrame` (the D-088 counts per compared period; the labelled counts inside the window only);
   `estimate_cells(rows, kinds, window_periods) -> int` (both passes, `eda.bins: null`). Each returns
   a result table, never rows.
-- `model_input.py`: `read_model_input_metadata(cfg, entity, env) -> dict` (refuses, in order
+- `model_input.py`: `read_model_input_metadata(cfg, entity, env, spark) -> dict` (the
+  sidecar read through the transport on `spark`; refuses, in order
   and each naming `save_model_input`: no table or sidecar; another `schema_version`, naming the
   framework version that wrote it (a model input is shared, so a use case on an older pin is
   told to raise its pin rather than rebuild over a newer table); another `hash_version`; other feature sources, keys or period; a use case the
@@ -892,7 +905,8 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   the preparation's log, and the preparation's meta); `saved_candidates(cfg, entity, env) ->
   list[str] | None` for the audit log's feature decisions (`resolve_candidates` over the
   sidecar's columns and lineage as `read_side_columns` reads them, so the names match the
-  frames', no Spark; `None` when
+  frames'; no Spark job, the sidecar read through the transport on `get_spark_session(env)`, so
+  it starts or reuses a session; `None` when
   the config names no model input or none is saved yet; a mapping the environment lacks fails
   loud).
 - Tested on the unit preset end to end (the snapshot with the holders tagged and the lineage
@@ -903,7 +917,8 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   out and to the population's rows, an EDA-only config comparing the window and the latest
   period, `eda.bins: null` giving one bin per value and refusing a
   planted cell cap, the kinds from the Spark schema, the modelling frames split by client, the
-  model input round trip equal to the frames built in memory, the stale-input refusals, the
+  model input round trip equal to the frames built in memory, also on a `file://` path, the
+  stale-input refusals, the
   callout per frame above a tiny budget, regression with client sampling) and on hand-made
   panels for the join, every eligibility rule, the split and sampling statistics, each contract
   refusal, the lag by period index, the level pooling and its ceiling, reserved level names, a

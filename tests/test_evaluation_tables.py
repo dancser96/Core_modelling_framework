@@ -26,6 +26,7 @@ from test_bundle import IDENTITY, raw_frame, trained
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.dataset.counts import OTHER, cap_levels
+from core_modelling.environment import EnvironmentConfig, Roots
 from core_modelling.evaluation.metrics.cells import (
     POISSON_CDF,
     POISSON_MAX,
@@ -337,7 +338,9 @@ def test_score_parts_scores_every_row_and_refuses_other_features(
     rows = spark.createDataFrame(table).repartition(3)
     baselines = ["baseline_rate"]
     bundle = load_bundle(folder)
-    scores = score_parts(folder, bundle, rows, in_memory, baselines)
+    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    scores, counts = score_parts(env, spark, folder, bundle, rows, in_memory, baselines)
+    assert set(counts["group"]) == {"test", "validation"}
     strata = ["segment", "onboarding_channel"]
     assert scores.columns == ["unit_id", "period", "part", "split", "target", *OUTPUT_COLUMNS,
                               *strata, "baseline_rate"]  # fmt: skip
@@ -348,16 +351,18 @@ def test_score_parts_scores_every_row_and_refuses_other_features(
     pd.testing.assert_frame_equal(found[OUTPUT_COLUMNS], scored, check_exact=True)
     assert found[keys].equals(expected[keys])
     with pytest.raises(ValueError, match=r"the rows lack \['age'\] and hold \[\]"):
-        score_parts(folder, bundle, rows.drop("age"), in_memory, baselines)
+        score_parts(env, spark, folder, bundle, rows.drop("age"), in_memory, baselines)
     with pytest.raises(ValueError, match=r"the rows lack \[\] and hold \['cc_flag'\]"):
-        score_parts(folder, bundle, rows.withColumn("cc_flag", F.lit(1)), in_memory, baselines)
+        score_parts(
+            env, spark, folder, bundle, rows.withColumn("cc_flag", F.lit(1)), in_memory, baselines
+        )
     unnamed = rows.withColumn("baseline_score", F.lit(0.5))
     with pytest.raises(ValueError, match=r"the rows lack \[\] and hold \['baseline_score'\]"):
-        score_parts(folder, bundle, unnamed, in_memory, baselines)
+        score_parts(env, spark, folder, bundle, unnamed, in_memory, baselines)
     with pytest.raises(ValueError, match=r"the baselines \['age'\] are named like a feature"):
-        score_parts(folder, bundle, rows, in_memory, ["age"])
+        score_parts(env, spark, folder, bundle, rows, in_memory, ["age"])
     with pytest.raises(ValueError, match="is a regression model; the config's task is binary"):
-        score_parts(other, load_bundle(other), rows, in_memory, baselines)
+        score_parts(env, spark, other, load_bundle(other), rows, in_memory, baselines)
     staged = write_scores(scores, str(tmp_path / "evaluation"))
     assert re.fullmatch(r"evaluation\.scores-[0-9a-f]{12}", Path(staged).name)
     back = spark.read.parquet(staged).toPandas().sort_values(keys, ignore_index=True)

@@ -1,15 +1,17 @@
 # Evaluation
 **Status:** built 2026-11-17 (M2.3 major step 3); the audit of 2026-11-22 applied 2026-11-23;
 the EDS's joint review of Training and Evaluation is open, its first iteration applied
-2026-11-24 · **Legacy:** `src/evaluate.py`, `src/importance.py`, `src/analysis.py`
-**Related:** [model bundle](model_bundle.md) (the run folder, the bundle, `score_spark`, the
-hashes) · [training](training.md) (writes the run) · [dataset](dataset.md) (Evaluation's frames,
+2026-11-24; the M2.4 changes (the one-page card, the card's and the drift reference's records
+without the run's number, titles without run numbers) specified 2026-12-15, built in M2.4 step
+2 · **Legacy:** `src/evaluate.py`, `src/importance.py`, `src/analysis.py`
+**Related:** [model bundle](model_bundle.md) (the run folder, the bundle, `score_rows`, the
+hashes) · [environment](environment.md) (where scoring runs) · [training](training.md) (writes the run) · [dataset](dataset.md) (Evaluation's frames,
 `carry`, `eligible_rows`) · [reporting](reporting.md) (the views, the charts, the model
 card's content) · [monitoring](monitoring.md) (the drift reference's format) ·
 [config](config.md#the-modelling-fields) (every field) · [feature ledger](feature_ledger.md)
 · [lifecycle](lifecycle.md) · [modelling questions and answers](../guides/modelling_faq.md) ·
 D-009, D-030, D-032, D-035, D-036, D-038, D-050, D-054, D-083,
-D-098, D-100, D-139, D-141
+D-098, D-100, D-139, D-141, D-142
 
 Read it in three levels: Level 1 gives the essentials, Level 2 how the parts connect, Level 3
 every detail. This doc owns Evaluation's **scores table**, the **score cells**, the **metrics**
@@ -44,13 +46,16 @@ with today's evaluation settings, without training again (D-036, D-139).
   features, groups, edges and counts; `training/` gives the train level, Training's metrics and
   warnings, its in-sample scores, the sign-off, trials and explanation sample. An EDA rerun
   never changes what an older run's evaluation shows.
-- **One scoring pass.** Scores come from `score_spark`, the `score_frame` path Training's
-  self-check and Inference use ([model bundle](model_bundle.md)). They are written once and read
-  back for every later step; nothing is scored twice.
+- **One scoring pass.** Scores come from `score_rows`, the `score_frame` path of Training's
+  self-check ([model bundle](model_bundle.md)), which Inference shares: on the driver in chunks
+  by default or on Spark's workers (`spark.python_on`), equal to the last bit
+  ([environment](environment.md#where-the-python-steps-run)). The same call counts the
+  encoder's nulls and unseen levels. The scores are written once and read back for every later
+  step; nothing is scored twice.
 - **Every metric is a function of the score cells,** a Spark aggregate of the scores table's
   rows with a known target, as EDA's numbers are of its counts table (D-141 (b)). Rows reach the
-  driver only in the two seeded test samples (explanation and permutation) and in Training's
-  stored in-sample scores.
+  driver only in the two seeded test samples (explanation and permutation), in Training's
+  stored in-sample scores and, under `driver`, in the scoring chunks.
 - **The decision sets the emphasis:** the headline is `decision.metric` with AUC (regression:
   the concordance) beside it; `decision.baselines` names what the model is compared with; the
   slices come from `evaluation.slices`. All are declared before any result (`CLAUDE.md` §4.3).
@@ -74,10 +79,10 @@ with today's evaluation settings, without training again (D-036, D-139).
    recomputed, `run.json`, `training.json`, the per-run ledger, the `analysis/` copy). Read
    Training's tables the report draws (`read_training_tables` with `CARRIED_TABLES`), choose
    the single feature from the ledgers, read the train level.
-2. **Score test and validation in Spark and write the scores table.** Build the evaluation rows
+2. **Score test and validation and write the scores table.** Build the evaluation rows
    (`build_frames(…, "evaluation")` with the bundle's features and the baselines' source
    columns as `carry`), add one score column per ranking baseline, score both parts with
-   `score_spark`, the test part's null-target rows included, and stage the scores table beside
+   `score_rows`, the test part's null-target rows included, and stage the scores table beside
    `evaluation/` ([scoring and the scores table](#scoring-and-the-scores-table)).
 3. **Aggregate the scores into score cells.** On the rows with a known target, per scorer: one
    Spark aggregate over the scorer's own score bins, every sum weighted per client-bootstrap
@@ -92,8 +97,8 @@ with today's evaluation settings, without training again (D-036, D-139).
 6. **The drift reference** from every scored test row, a null target included, and the
    `analysis/` copy ([monitoring](monitoring.md) owns its format).
 7. **The explanation tables on two seeded test samples,** collected once from test rows with a
-   known target, the only test rows the driver holds: the explanation sample with the waterfall
-   rows, and the permutation sample. Then the contributions, the feature table,
+   known target, the only test rows the driver holds after scoring: the explanation sample with
+   the waterfall rows, and the permutation sample. Then the contributions, the feature table,
    permutation importance per redundancy cluster and per family of associated features,
    partial dependence and ICE, and the effects
    beside EDA's lift ([the explanation tables](#the-explanation-tables)).
@@ -182,14 +187,19 @@ with today's evaluation settings, without training again (D-036, D-139).
   differ from the bundle's (naming the difference), a baseline column named like a feature or a
   kept column, and a bundle of another task.
 - A part without a row with a known target fails loud, naming the part, when the score cells
-  are aggregated: the rows are never collected, so nothing earlier would notice a test split or
+  are aggregated: the rows are never collected whole, so nothing earlier would notice a test split or
   a validation period with no eligible row and a known target.
 
 ### Scoring and the scores table
-1. **Inside Spark** (D-141 (a)): `score_parts` calls `score_spark`, which runs `score_frame` per
-   partition with `mapInPandas` and reads the bundle's bytes itself
-   ([model bundle](model_bundle.md#how-one-bundle-is-written-loaded-and-scored)). Nothing is
-   collected.
+1. **One call** (D-141 (a)): `score_parts` calls `score_rows`, which reads the bundle's bytes
+   itself ([model bundle](model_bundle.md#how-one-bundle-is-written-loaded-and-scored)) and
+   scores where `spark.python_on` says: in chunks on the driver, or on Spark's workers
+   ([environment](environment.md#where-the-python-steps-run)). It returns the scores as a Spark
+   frame, which is never collected whole, and the encoder's counts per part on the rows with a
+   known target, which the encoding shares read ([the explanation
+   tables](#the-explanation-tables)). The counts are taken by a column `counted_part` that
+   `score_parts` adds (the part where the target is known, else null) and never stores; rows
+   already holding a column of that name are refused.
 2. **Written first** (`write_scores`): Spark writes the table beside the stage's folder as
    `evaluation.scores-<token>` (a random token); every cell reads it back. `write_stage` moves
    it into `evaluation/scores/` before the swap. Any failure before then removes it (when the
@@ -443,7 +453,11 @@ skill scores (D-141 (c)).
      qualifies, every cell reads "not available" and the warning
      `single_feature_baseline_not_chosen` says so.
   3. Its score is `train_sign` × the value clipped to ±`CLIP` as the encoder clips it, or an
-     ordered categorical's position in its declared order.
+     ordered categorical's position in its declared order. `add_baselines` codes the position
+     on the driver (`_with_positions`): each distinct value once, through `encode_frame`, joined
+     back by a broadcast join as the column `ordered_position`, which is dropped after. So
+     nothing in Evaluation runs Python on Spark's workers under `driver`. Rows already holding a
+     column named `ordered_position` are refused.
   4. A null, a NaN or an undeclared level takes the lowest score, and the report says so.
   5. It is chosen on the train rows where it is known, while its nulls score lowest on every
      row, so a mostly-null feature can win and then look weak. Any null on train (the per-run
@@ -502,7 +516,7 @@ D-038: pooled metrics hide within-segment skill.
    - the **permutation sample** is every hashed row (`choices.permutation_rows` in the meta);
      it is the larger one because the explanation sample holds too few events at a rare rate.
 
-   They are the only test rows the driver holds.
+   They are the only test rows the driver holds after scoring.
 3. **Contributions** (`compute_contributions`, stored as `contributions` with `waterfall` and
    `sampled`): the family's own contributions on the encoder's codes, in the shape of Training's
    `explanation_sample`. A row's contributions and base value must sum to its stored margin
@@ -512,9 +526,11 @@ D-038: pooled metrics hide within-segment skill.
    rows are picked by hand, so they are drawn, never counted. The waterfall view puts the
    three rows on one x scale and says how to read a bar under the link of the run's own
    objective ([reporting](reporting.md#the-model-results-report)).
-4. **The encoder's shares** (`encoding_shares`): `score_spark` returns scores only, so a Spark
-   pass runs `encode_frame` per partition and counts, per part and feature, the null and
-   unseen-level shares exactly as scoring codes them.
+4. **The encoder's shares** (`encoding_shares`): per part and feature, the null and unseen-level
+   shares (`part, feature, rows, null_share, unseen_share`) from the counts `score_rows` took
+   while scoring, on the rows with a known target. Each count comes from `encode_frame` itself,
+   so a level is told seen or unseen exactly as scoring codes it; there is no separate pass for
+   the shares.
 5. **The feature table** (`feature_table`, stored as `features`): per final feature, largest
    first, the test contribution share and rank, train's null share (the per-run ledger's: the
    frame the model was fitted on), the null and unseen shares on test and validation, and
@@ -700,6 +716,8 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
     null for binary);
   - `training` (Training's metrics), `training_warnings` (Training's warning records, as
     `training.json` holds them), `trained_at`, `training_seconds`;
+  - `python_on`: where scoring ran (`driver` or `executors`, the environment file's
+    `spark.python_on`); the scores are the same in both;
   - `timings.seconds`: the laps `open`, `scoring`, `tables`, `explanation`, `views`, `card`;
   - `earlier_validations`: `seq, time, run_id, validation_period` of each earlier Evaluation
     `run` entry in the audit log;
@@ -722,10 +740,13 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
     [monitoring](monitoring.md)).
 - `_drift_reference.json` (`DRIFT_REFERENCE_FILE`), the drift reference's sidecar, written in
   the same stage write: `drift_reference_schema_version` (2), the `model_hash` and `run_id` it
-  is the yardstick of, `framework_version` and `written_at`. Nothing reads it until Monitoring
-  is built, which must check it. The reference lives inside `evaluation/`, so a re-evaluation
-  replaces it; `register` taking a snapshot of it, so a production model's yardstick cannot
-  move under one `model_hash`, is planned for M2.4, not built.
+  is the yardstick of (from M2.4 step 2 without `run_id`, [model
+  bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)),
+  `framework_version` and `written_at`. Nothing reads it until Monitoring is built, which must
+  check it. The reference lives inside `evaluation/`, so a re-evaluation replaces it;
+  `register` copies it byte for byte into the version, so a registered model's yardstick
+  cannot move under one `model_hash` (specified, M2.4 step 2;
+  [lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
 - `scores/`: the scores table (Spark parquet).
 - `report.html`: the model results report ([reporting](reporting.md)).
 - `model_card.json` and `model_card.html`: the card. `reporting/card.py` owns
@@ -738,7 +759,11 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
   `rows_pooled` and `rows_validation_test_clients` beside it. What every score is conditional
   on and the score's column are declared constants (`CONDITIONAL_ON`, `SCORE_COLUMN`), not
   read from the run; so are the keys it copies from Training
-  ([reporting](reporting.md#the-model-card)).
+  ([reporting](reporting.md#the-model-card)). From M2.4 step 2 the card's record names no run
+  and carries `product` and `activity`, and the card's pieces are tied by their hashes
+  ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
+- `model_card_page.html`: the one-page card, rendered from `model_card.json`
+  ([reporting](reporting.md#the-one-page-card); specified, M2.4 step 2).
 - `log.json` (the frames' steps and the samples' collect) and `resolved_config.yml`.
 
 The audit log then gains a `run` entry of stage `evaluation` with the run and the scored
@@ -801,7 +826,6 @@ needs an alias or a migration; in 0.x a removed name is refused and listed under
 - A correction for a base rate that moves over time: reported per period, not corrected.
 - `shap` as an import: the libraries' own contributions equal it, and declared categoricals
   break several of its modes.
-- A chunked driver scoring path: only if the libraries fail on the bank's executors.
 - The comparison report over many runs, and sweeps: M4.
 - Calibration curves against the oracle's probabilities on canonical: M3.
 
@@ -885,8 +909,9 @@ def slice_metrics(cells: pd.DataFrame, slices: Slices, population: int,
 def bootstrap_intervals(replicate_cells: pd.DataFrame, metric: Callable, level: float,
                         replicates: int) -> dict[Hashable, tuple[float, float]]: ...
 
-def score_parts(bundle_folder: str, bundle: Bundle, rows: DataFrame, cfg,
-                baselines: list[str]) -> DataFrame: ...
+def score_parts(env, spark, bundle_folder: str, bundle: Bundle, rows: DataFrame, cfg,
+                baselines: list[str]) -> tuple[DataFrame, pd.DataFrame]: ...  # scores, counts
+def encoding_shares(counts: pd.DataFrame) -> pd.DataFrame: ...  # part, feature, rows, null_share, unseen_share
 def write_scores(scores: DataFrame, stage_folder: str) -> str: ...
 def client_weights(client: Column, replicates: int, salt: str) -> Column: ...
 def score_cells(scores: DataFrame, cfg, by: list[str], edges: dict, *, loss: str | None,
@@ -927,9 +952,8 @@ def build_card(run_folder: str, tables: dict, meta: dict, resolved: UseCaseConfi
 - **`frames.rows` is computed several times per run** (the baseline facts, the scoring, the
   samples' collect, the encoding shares). To time on a full population inside the bank before
   deciding whether to persist it.
-- **The scores table's identity.** Its rows carry no model key (`model_hash`, `run_id`) and it
+- **The scores table's identity.** Evaluation's own table carries no model key on its rows and
   has no version of its own; inside `evaluation/` the folder and `evaluation.json` give both.
-  Inference's shared scores table (D-007) is a different table and will need both on its rows.
 - **`score_edges` inside the bank:** every scorer takes two quantile passes (the grid, then the
   tail above 0.99 at a finer error); to time on a full population.
 - **A 0.99 edge on a mass point:** when one value holds nearly every row (a raw-feature
@@ -940,8 +964,9 @@ def build_card(run_folder: str, tables: dict, meta: dict, resolved: UseCaseConfi
   known.
 - **To measure:** the bootstrap's seconds per replicate on the cells at the bank's size (on the
   canonical synthetic data at the default 200 replicates, Evaluation took 125 s by its laps:
-  scoring 11, tables 69, explanation 45); the three model libraries importing and scoring one
-  batch on a bank executor (spike 5's trip), which the chunked driver path depends on.
+  scoring 11, tables 69, explanation 45); whether the three model libraries import and
+  score on a bank executor, which decides whether `spark.python_on: executors` is usable
+  (`check_environment` probes it).
 - **The cells on the driver at bank size:** every replicate's cells are collected, about 2
   million rows for the split cells at 201 replicates by a formula estimate, more per stratum;
   not measured.

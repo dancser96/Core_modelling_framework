@@ -36,7 +36,7 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import read_resolved_config
 from core_modelling.config.identities import data_definition_hash, short
 from core_modelling.config.schema import split_budget
-from core_modelling.environment import EnvironmentConfig, models_dir
+from core_modelling.environment import EnvironmentConfig, models_dir, spark_path
 from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
 from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
 from core_modelling.evaluation.metrics.tables import (
@@ -175,7 +175,7 @@ def _shared_scores(spark: SparkSession, paths: dict[str, str]) -> tuple[DataFram
     """
     on = [*KEYS, "part"]
     a, b = (
-        spark.read.parquet(paths[role])
+        spark.read.parquet(spark_path(paths[role]))
         .where(F.col("target").isNotNull())
         .select(*on, *[F.col(name).alias(f"{name}_{role}") for name in COMPARED])
         for role in RUNS

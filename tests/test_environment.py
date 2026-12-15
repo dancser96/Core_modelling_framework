@@ -1,5 +1,8 @@
 """Environment adapter: the environment file, Spark session, source reading and paths (D-130)."""
 
+import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from core_modelling.environment import (
     ENVIRONMENT_VARIABLE,
     EnvironmentConfig,
     Roots,
+    ScoreSettings,
     Source,
     SparkSettings,
     audit_log_dir,
@@ -22,6 +26,10 @@ from core_modelling.environment import (
     load_environment,
     models_dir,
     read_source,
+    registered_dir,
+    scores_dir,
+    shared_path,
+    spark_path,
 )
 from synthetic.checks.mart import snapshot_columns
 from synthetic.output import read_output
@@ -56,8 +64,33 @@ def test_example_file_loads_once_its_placeholders_are_filled(
         env.sources["entity_a"]["retail_mart"].path == f"{tmp_path}/data/01_raw/synthetic_dev/mart"
     )
     assert (env.collect_budget_gb, env.theme, env.threads) == (1.5, None, None)
+    assert env.scores == ScoreSettings(id_column="cif_id", source=None)
+    assert env.spark.python_on == "driver" and env.roots.shared is None
     monkeypatch.setenv(ENVIRONMENT_VARIABLE, path)
     assert load_environment() == env
+
+
+def test_new_keys_refuse_wrong_values(tmp_path: Path) -> None:
+    """`python_on` takes driver or executors; `roots.production` takes no value until M3;
+    `roots.data` takes no URI; the removed `roots.registered` is refused by name, also null."""
+    with pytest.raises(ValidationError, match="Input should be 'driver' or 'executors'"):
+        SparkSettings(python_on="cluster")
+    with pytest.raises(ValidationError, match="reserved for M3"):
+        Roots(data="/data", production="/production")
+    with pytest.raises(ValidationError, match="takes a path, not a URI.*roots.shared"):
+        Roots(data="hdfs://namenode/data")
+    path = _write_environment(
+        tmp_path, f"schema_version: 1\nroots: {{data: {tmp_path}, registered: null}}\n"
+    )
+    with pytest.raises(ValueError, match="roots.registered is gone.*use roots.shared"):
+        load_environment(path)
+
+
+def test_spark_path_prefixes_only_a_bare_path() -> None:
+    """A URI reaches Spark unchanged; a path without a scheme gets `file://` (D-144 (b))."""
+    assert spark_path("hdfs://namenode/shared/x") == "hdfs://namenode/shared/x"
+    assert spark_path("file:///data/x") == "file:///data/x"
+    assert spark_path("/data/x") == "file:///data/x"
 
 
 def test_load_environment_fails_loud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,6 +195,23 @@ def test_second_session_request_checks_the_settings(
         get_spark_session(other)
 
 
+def test_a_session_launched_with_other_settings_is_refused(tmp_path: Path) -> None:
+    """Driver memory decided outside the file (`PYSPARK_SUBMIT_ARGS`) fails naming both values and
+    the variable, in a process of its own: the new session's conf would repeat the file's (T60)."""
+    script = (
+        "from core_modelling.environment import EnvironmentConfig, Roots, get_spark_session\n"
+        f"env = EnvironmentConfig(schema_version=1, roots=Roots(data={str(tmp_path)!r}))\n"
+        "get_spark_session(env)\n"
+    )
+    launched = {**os.environ, "PYSPARK_SUBMIT_ARGS": "--driver-memory 1g pyspark-shell"}
+    result = subprocess.run(  # noqa: S603 - the test's own interpreter and script
+        [sys.executable, "-c", script], env=launched, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode != 0
+    assert "spark.driver.memory: running '1g', requested '2g'" in result.stderr
+    assert "'--driver-memory 1g pyspark-shell'" in result.stderr
+
+
 def _in_thread(env: EnvironmentConfig) -> SparkSession | Exception:
     """`get_spark_session(env)` run in another thread: its session or the exception it raised."""
     outcome: list[SparkSession | Exception] = []
@@ -190,13 +240,19 @@ def test_running_session_is_seen_from_another_thread(
     assert isinstance(outcome, RuntimeError) and "requested '16'" in str(outcome)
 
 
-@pytest.mark.parametrize("root", ["hdfs://namenode/data/", "/local/data"])
-def test_paths_run_root_use_case_layer(cc_config: UseCaseConfig, root: str) -> None:
+@pytest.mark.parametrize("shared", ["hdfs://namenode/shared/", None])
+def test_paths_run_root_use_case_layer(cc_config: UseCaseConfig, shared: str | None) -> None:
     """Root, use case (lower-cased), layer, with no entity segment: the entity enters through the
-    data-definition hash (D-136). String joins, so an hdfs:// root survives (pathlib would make it
-    hdfs:/, T2)."""
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=root))
-    base = root.rstrip("/")
+    data-definition hash (D-136). The shared paths fall back to `roots.data`; string joins, so an
+    hdfs:// root survives (pathlib would make it hdfs:/, T2)."""
+    env = EnvironmentConfig(schema_version=1, roots=Roots(data="/local/data/", shared=shared))
+    base = "/local/data"
+    shared_base = (shared or base).rstrip("/")
+    assert shared_path(env, "CC_Acquisition", "08_x", "a") == f"{shared_base}/cc_acquisition/08_x/a"
+    assert registered_dir(env, "CC_Acquisition", "v003") == (
+        f"{shared_base}/cc_acquisition/06_models/v003"
+    )
+    assert scores_dir(env, "CC_Acquisition") == f"{shared_base}/cc_acquisition/07_model_output"
     assert (
         data_path(env, "CC_Acquisition", "06_models", "r1") == f"{base}/cc_acquisition/06_models/r1"
     )

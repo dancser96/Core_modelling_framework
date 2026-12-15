@@ -10,7 +10,8 @@ docs/components/evaluation.md "How one run flows".
    checked, `run.json` with the run's objective, `training.json`, the per-run ledger, the run's
    own `analysis/` copy, each against the contract), then the Training tables the report draws.
 2. Build the evaluation rows with the bundle's features and the baselines' columns, add the
-   baselines' score columns, score inside Spark and write the scores table beside `evaluation/`;
+   baselines' score columns, score them where `spark.python_on` says (counting the encoder's
+   nulls and unseen levels in the same call) and write the scores table beside `evaluation/`;
    every later step reads it back, so nothing is scored twice. The test part's rows with a null
    target are scored and kept for the drift reference only.
 3. On the rows with a known target: the model's score cells (per split and pooled, and apart
@@ -53,7 +54,7 @@ from core_modelling.config.audit_log import (
 )
 from core_modelling.config.identities import short
 from core_modelling.dataset import Frames, build_frames
-from core_modelling.environment import EnvironmentConfig, models_dir
+from core_modelling.environment import EnvironmentConfig, models_dir, spark_path
 from core_modelling.evaluation.explanation.effects import (
     EFFECTS,
     effect_features,
@@ -155,15 +156,15 @@ def run_evaluation(
     request, seconds, clock = Request(cfg, entity, env), {}, time.perf_counter()
     opened = _open_run(request, run)
     seconds["open"], clock = lap(clock)
-    frames, staged, facts = _score_rows(opened, request, spark)
+    frames, staged, facts, counts = _score_rows(opened, request, spark)
     seconds["scoring"], clock = lap(clock)
     try:
-        scores = spark.read.parquet(staged)
+        scores = spark.read.parquet(spark_path(staged))
         tables, in_sample = _scorer_tables(opened, scores, facts, frames.meta["eligible_rows"])
         seconds["tables"], clock = lap(clock)
         cut = explanation_cut(tables["slices"], tables["curves"], opened.resolved)
         explained, entry, decided = _explanation_tables(
-            opened, frames.rows.where(KNOWN_TARGET), scores.where(KNOWN_TARGET), env, cut
+            opened, frames.rows.where(KNOWN_TARGET), scores.where(KNOWN_TARGET), env, cut, counts
         )
         seconds["explanation"], clock = lap(clock)
         frames.log.append(entry)
@@ -211,12 +212,12 @@ def _open_run(request: Request, run: str | None) -> Opened:
 
 def _score_rows(
     opened: Opened, request: Request, spark: SparkSession
-) -> tuple[Frames, str, dict[str, dict[str, float]]]:
+) -> tuple[Frames, str, dict[str, dict[str, float]], pd.DataFrame]:
     """Step 2: the evaluation frames with the bundle's features and the baselines' columns, the
     column baselines' facts on the rows with a known target (before `add_baselines` replaces
-    the columns), every row scored in Spark, the test part's null-target rows too, and written
-    beside `evaluation/` (`write_scores`). Returns the frames, the staged scores' path and the
-    facts."""
+    the columns), every row scored, the test part's null-target rows too, and written beside
+    `evaluation/` (`write_scores`). Returns the frames, the staged scores' path, the facts and
+    the encoder's counts per part on the rows with a known target (`score_parts`)."""
     resolved, choice, env = opened.resolved, opened.choice, request.env
     frames = build_frames(resolved, request.entity, env, spark, "evaluation",
                           features=opened.read.bundle.features,
@@ -225,8 +226,10 @@ def _score_rows(
     rows = add_baselines(frames.rows, resolved, choice)
     baselines = list(baseline_columns(resolved, choice).values())
     bundle_folder = models_dir(env, resolved, opened.run, "bundle")
-    scored = score_parts(bundle_folder, opened.read.bundle, rows, resolved, baselines)
-    return frames, write_scores(scored, models_dir(env, resolved, opened.run, "evaluation")), facts
+    scored, counts = score_parts(env, spark, bundle_folder, opened.read.bundle, rows, resolved,
+                                 baselines)  # fmt: skip
+    staged = write_scores(scored, models_dir(env, resolved, opened.run, "evaluation"))
+    return frames, staged, facts, counts
 
 
 def _scorer_tables(
@@ -294,14 +297,20 @@ def _baseline_metrics(
 
 
 def _explanation_tables(
-    opened: Opened, rows: DataFrame, scores: DataFrame, env: EnvironmentConfig, cut: dict
+    opened: Opened,
+    rows: DataFrame,
+    scores: DataFrame,
+    env: EnvironmentConfig,
+    cut: dict,
+    counts: pd.DataFrame,
 ) -> tuple[dict[str, pd.DataFrame], dict, dict]:
     """Step 5, on the rows and scores with a known target: the explanation and permutation
     samples collected at `cut` and their tables. `contributions` (the explanation sample in
     Training's `explanation_sample` shape, its waterfall rows included), then on its sampled
-    rows only (`sampled_rows`) `features`, `partial_dependence` (the effect features: EDA's key
-    features the model uses and its largest by Training's contribution share, one null on every
-    row left out) and `effects` (the mean contribution per EDA group of an effect feature beside
+    rows only (`sampled_rows`) `features` (with the encoding shares from scoring's `counts`),
+    `partial_dependence` (the effect features: EDA's key features the model uses and its
+    largest by Training's contribution share, one null on every row left out) and `effects`
+    (the mean contribution per EDA group of an effect feature beside
     EDA's lift, from the `analysis/` copy); `permutation_importance` on the permutation sample (per
     redundancy cluster of the `analysis/` ledger and per family of Training's drop and refit, at
     the decision's metric as a loss; empty with its columns when `permutation_unavailable` says
@@ -322,7 +331,7 @@ def _explanation_tables(
     kinds = analysis["ledger"].set_index("feature")["kind"]
     tables = {
         "contributions": contributions,
-        "features": feature_table(counted, encoding_shares(rows, bundle), opened.read.run_ledger),
+        "features": feature_table(counted, encoding_shares(counts), opened.read.run_ledger),
         "permutation_importance": importance,
         "partial_dependence": partial_dependence(bundle, counted,
                                                  [name for name in effects if name not in nulls]),

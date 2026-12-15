@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
-from pyspark.sql.types import NumericType
+from pyspark.sql.types import DoubleType, NumericType, StructField, StructType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import DEVIANCE_METRICS
@@ -52,6 +52,7 @@ RATE_ONLY = "not available: one rate for every row ranks nothing; it is compared
 RAW_FEATURE = "not available: a raw feature's values are no prediction"
 NOT_CHOSEN = "not available: no numeric or ordered categorical feature has a train concordance"
 UNDEFINED = "not available: undefined on this part's rows"  # a NaN no reason was declared for
+POSITION_COLUMN = "ordered_position"  # an ordered single feature's position, joined then dropped
 
 
 def choose_single_feature(
@@ -199,53 +200,62 @@ def describe_baseline_columns(rows: DataFrame, cfg: UseCaseConfig) -> dict[str, 
 
 
 def add_baselines(rows: DataFrame, cfg: UseCaseConfig, choice: dict) -> DataFrame:
-    """The evaluation rows with one score column per ranking baseline (`baseline_columns`): the
-    single feature as `_single_feature_score` gives it, a column baseline's values as
-    doubles, a null or NaN at `NULL_SCORE`. Rows already holding a column of those names (a
-    feature, stratum or carried column) are refused. The carried columns are dropped once read,
-    unless a stratum: `score_parts` refuses any column that is no key, stratum, baseline or
-    feature of the bundle."""
+    """The evaluation rows, the same rows and columns, with one score column per ranking
+    baseline (`baseline_columns`): the single feature as `_single_feature_score` gives it (an
+    ordered categorical's position joined by `_with_positions`), a column baseline's values as
+    doubles, a null or NaN at `NULL_SCORE`. Rows already holding a column of those names or
+    `POSITION_COLUMN` (a feature, stratum or carried column) are refused. The carried columns
+    are dropped once read, unless a stratum: `score_parts` refuses any column that is no key,
+    stratum, baseline or feature of the bundle."""
     added = baseline_columns(cfg, choice)
-    clashing = sorted(set(added.values()) & set(rows.columns))
+    clashing = sorted({*added.values(), POSITION_COLUMN} & set(rows.columns))
     if clashing:
         raise ValueError(
-            f"the evaluation rows hold {clashing}, the names of the baseline score columns; "
-            "rename that feature, stratum or column upstream"
+            f"the evaluation rows hold {clashing}, the names of the baseline score columns or "
+            "of the position joined for them; rename that feature, stratum or column upstream"
         )
+    single = choice["single_feature"]
+    joined = rows
+    if "single_feature" in added and single["kind"] == "ordered":
+        joined = _with_positions(rows, single["feature"], single["levels"])
     scores = {
         added[form]: (
-            _single_feature_score(choice["single_feature"])
+            _single_feature_score(single)
             if form == "single_feature"
             else F.coalesce(_known(F.col(column)), F.lit(NULL_SCORE))
         )
         for form, column in _source_columns(cfg, choice).items()
     }
     dropped = [name for name in carried_columns(cfg, choice) if name not in cfg.strata.variables]
-    return rows.select("*", *[score.alias(name) for name, score in scores.items()]).drop(*dropped)
+    named = [score.alias(name) for name, score in scores.items()]
+    return joined.select(*rows.columns, *named).drop(*dropped)
 
 
-def _ordered_position(column: Column, levels: list[str]) -> Column:
-    """An ordered categorical's position in `levels` as the encoder codes it (`encode_frame`:
-    the value's level text, so a level held as the double 3.0 is `3`), NaN for a null or an
-    undeclared level; a pandas UDF, since the level text is Python's (`level_text`)."""
-    entry = {"name": "value", "kind": "ordered", "levels": list(levels)}
+def _with_positions(rows: DataFrame, feature: str, levels: list[str]) -> DataFrame:
+    """`rows` with `POSITION_COLUMN`: the ordered categorical `feature`'s position in `levels`
+    as the encoder codes it (`encode_frame`: the value's level text, so a level held as the
+    double 3.0 is `3`), null for a null or an undeclared level. Each distinct value is coded
+    once on the driver, as Arrow hands it to pandas, and joined back on the value by a
+    broadcast join, so nothing runs Python on Spark's workers; the values are distinct keys, so
+    no row is repeated, and a null never matches one, so it stays null."""
+    entry = {"name": feature, "kind": "ordered", "levels": list(levels)}
     encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": [entry]}
-
-    def position(values: pd.Series) -> pd.Series:
-        """One batch's positions."""
-        return encode_frame(values.to_frame("value"), encoder)[0]["value"]
-
-    return F.pandas_udf(position, "double")(column)
+    values = rows.select(feature).where(F.col(feature).isNotNull()).distinct().toPandas()
+    codes, _ = encode_frame(values, encoder)
+    schema = StructType([rows.schema[feature], StructField(POSITION_COLUMN, DoubleType())])
+    found = values.assign(**{POSITION_COLUMN: codes[feature]})
+    lookup = rows.sparkSession.createDataFrame(found, schema)  # a NaN position arrives null
+    return rows.join(F.broadcast(lookup), on=feature, how="left")
 
 
 def _single_feature_score(choice: dict) -> Column:
     """The single feature as a score in train's direction: `sign ·` a numeric's value clipped
     to ±`CLIP` as the encoder clips it, or an ordered categorical's position in its declared
-    order (`_ordered_position`). A null, a NaN and an undeclared level take `NULL_SCORE`, below
-    every value."""
+    order (`POSITION_COLUMN`, which `_with_positions` adds). A null, a NaN and an undeclared
+    level take `NULL_SCORE`, below every value."""
     column = F.col(choice["feature"])
     if choice["kind"] == "ordered":
-        value = _known(_ordered_position(column, choice["levels"]))
+        value = _known(F.col(POSITION_COLUMN))
     else:
         # `greatest` and `least` skip a null, so the clip alone would score a null at ±CLIP
         known = _known(column)

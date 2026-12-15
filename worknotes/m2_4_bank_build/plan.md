@@ -1,13 +1,11 @@
 # M2.4, the bank build: the build plan
-_Written 2026-12-14 for the EDS's approval · from the settled design: `docs/decisions.md` D-142
+_Written 2026-12-14, approved by the EDS on 2026-12-15 with its defaults as written · from the settled design: `docs/decisions.md` D-142
 (register), D-143 (inference and the scores), D-144 (the bank environment), [answers](answers.md)
 (Q789–Q874) and [questions](questions.md) (where each part stands, what is built without a
-question, the cells) · nothing is specified in the component docs or coded before the EDS
-approves this plan (`CLAUDE.md` §1 step 1) · the plan's own defaults, A183–A199, are in §11, to
-veto by number · checked on 2026-12-14 by a fresh-context review against the settled design,
+question, the cells) · the plan's own defaults, A183–A219, are in §11 · checked on 2026-12-14 by a fresh-context review against the settled design,
 the code it names and its own file ownership; its findings are applied_
 
-**Where it stands (2026-12-14): the design is closed; this plan is waiting for approval.** Four
+**Where it stands (2026-12-15): approved; step 1 is being built.** Four
 major steps, each ending in the EDS's review with a review guide: the spec and the ground; the
 records and register; inference; for users and the move. Thirty-two minor steps, each ending in
 a review subagent. Each major step is a batch with its own chat: it owns its files, and what the
@@ -18,7 +16,7 @@ the rest (§7).
 
 | Major step | State | Chat (handover) | Review 1 | Review 2 | Closed |
 |---|---|---|---|---|---|
-| 1 The spec and the ground | — | `m2-4-s1` | | | |
+| 1 The spec and the ground | building since 2026-12-15 | `m2-4-s1` | | | |
 | 2 The records and register | — | `m2-4-s2` | | | |
 | 3 Inference | — | `m2-4-s3` | | | |
 | 4 For users and the move | — | `m2-4-s4` | | | |
@@ -336,16 +334,24 @@ sequence, since several share files: builder B m2.1 then m2.6; builder A m2.2, t
 (which needs m2.1's fields), then m2.3 (which needs m2.2's bundle and m2.6's files); m2.5 runs
 beside both.
 
-**m2.1 *free* The config's last fields and the target rule** · `builder` (B) · Opus · high
-- Owns: `config/schema.py`, `tasks.py`, `conf/base/TEMPLATE.yml`, the two example configs and
+**m2.1 *free* The config's last fields and the target rule** · `builder` (B) · Opus · high;
+`ml-correctness-auditor` on this step
+- Owns: `config/schema.py`, `tasks.py`, `target_factory.py`, `conf/base/TEMPLATE.yml`, the two example configs and
   the two under `tests/conf/` (all five hold an `inference:` section today),
   `tests/test_config_schema.py`, `tests/test_target_factory.py`.
 - Builds: `product` and `activity`, optional text at the top level, in the config hash and not
   in the data-definition hash; the `inference` section removed; `_flag_goes_down(value:
   Column, forward: WindowSpec) -> Column` in the binary task's `target_rules`: 1 when the flag
   is 1 at t and 0 in some period t+1 … t+w, else 0, with `flag_goes_up`'s null rules.
+- Builds, from review 1 (Q875): **a NaN target is no label, like a null.** The NaN becomes
+  null once per route, where the target column is read (Target Factory before the rule; a
+  ready-made target where the dataset reads it), so every `target is not null` filter
+  holds. `_check_flag_column` and `_check_amount_column` no longer stop on a NaN, the
+  target summary prints how many were read as no label with a pointer upstream, an
+  infinite amount stays an error, and no known target at all stays the existing error.
 - Tests: the mirror cases on a constructed frame (goes down, stays up, null at t, no forward
-  flag known, no row in the window); a config with `inference:` is refused by name; `product`
+  flag known, no row in the window); a few NaN targets among known ones pass and count as no
+  label on both tasks and both routes, and a target that is all NaN fails; a config with `inference:` is refused by name; `product`
   moves the config hash and leaves the data-definition hash.
 
 **m2.2 *free* The run's documents without its number** · `builder` (A) · Opus · xhigh
@@ -416,7 +422,8 @@ beside both.
 
 **m2.7 The JSON removals** · the builder that owns each file · Opus · high (after review 1 of
 step 1, or on its defaults)
-- Builds: the removals of m1.3's list as the EDS left it. Its size is known when m1.3 is done.
+- Builds: the removals of m1.3's list as the EDS left it: A200–A203 (§11), a few lines each
+  in files m2.2 and m2.4 already own.
 
 **m2.8 The version store** · `builder` · Opus · xhigh (after C1)
 - Owns: `src/core_modelling/lifecycle/` (`__init__.py`, `versions.py`),
@@ -440,7 +447,7 @@ step 1, or on its defaults)
     `register`, and the framework never deletes it (Q801).
 - Tests, with the shared root on a second local folder: a published version verifies when read
   back; one changed byte in any file is refused at open; a number taken between the choice
-  and the rename gives the next number; a number the log names is not reused after its folder
+  and the rename fails naming it, and the next call takes the next number; a number the log names is not reused after its folder
   is removed; a fetched version is byte for byte the published one.
 
 **m2.9 `register`** · `builder` · Opus · xhigh, the diff read in full by the main thread
@@ -517,7 +524,8 @@ step 1, or on its defaults)
 - Builds: `new_batch_id() -> str` (the UTC time and a short token);
   `scores_table(scored: DataFrame, version: RegisteredVersion, env, refreshed: date) ->
   DataFrame`, the twelve columns in D-143 (f)'s order with the id column under
-  `scores.id_column`; `publish_batch(env, spark, use_case: str, period: date, batch_id: str,
+  `scores.id_column` (the table's column names must be unique, one check here before
+  anything is scored, which also covers a clashing id column, A205); `publish_batch(env, spark, use_case: str, period: date, batch_id: str,
   table: DataFrame, record: dict) -> str`: one Spark write into a temporary folder beside the
   table, `_batch.json` inside it, the rows read back and counted, then `rename_exclusive`
   into `period=<date>/scoring_batch_id=<id>/`; `read_scores(env, spark, use_cases: list[str],
@@ -760,6 +768,74 @@ reachable is the overlap of each review with the next build.
 - **A199.** m3.1 splits the join of the feature sources and the eligibility out of
   `dataset/panel.py`, so that scoring reuses them instead of writing them again. It is the
   one change steps 3 and 4 make to a built stage's file, and it moves no output.
+- **A200–A203, from the JSON review (m1.3, 2026-12-15; built in m2.7).** The review found
+  sixteen JSON files, no fact without an owner, and four removals; the owner table is in
+  `docs/architecture.md` → Artifact inventory.
+  - **A200.** `bundle.json` loses `output_columns`: a constant nothing reads.
+  - **A201.** The EDA and Feature Checks run tokens are owned by `run.json` (`analysis`);
+    `training.json` and `_ledger_run.json` lose their copies, `_analysis.json` keeps its own.
+  - **A202.** One "when it was trained": the manifest's `written_at`. `evaluation.json`'s
+    `trained_at` is `training.json`'s time today, the card's is the manifest's; both take the
+    manifest's, as do the titles and `registration.json`.
+  - **A203.** The card loses `parent_metrics` with `parent_run` (back with M3's production
+    retrain). Nothing else is removed: the unread keys of the local stage records stay.
+- **A204–A219, taken while step 1 was built (2026-12-15)**, each where the spec or the code
+  needed an answer the plan did not give:
+  - **A204.** `register` refuses a run trained by another minor framework version; a use case
+    that moves to another minor version trains again and registers under it. So
+    `registration.json`'s `framework_version` is also the version that trained.
+  - **A205.** `_batch.json` records `id_column`. No name check of its own: `scores_table`
+    checks once that the table's column names are unique, before anything is scored, which
+    covers a `scores.id_column` that is another scores column's name (review 1).
+  - **A206.** The decision tables printed in reports show an entry's number and operation,
+    never a run's number, so "no file of a version names a run, except `decisions.json`"
+    holds for the copied reports too, and m2.2's byte search covers them.
+  - **A207.** A lost race for a version number (two people registering one use case in the
+    same seconds) fails naming the number, and `register` is run again. No rewrite and no
+    retry is built: the EDS, review 1, "incredibly unlikely to happen in the short-medium
+    term".
+  - **A208.** The card's registered parts: `sign_off` = `signed_by`, `signed_at`, `reason`,
+    `entry`; `lifecycle` = `state`, `model_version`, `registered_at`, `registered_by`.
+  - **A209.** The one-page card's performance block shows the declared metric and the task's
+    first headline metric (AUC for a binary task only).
+  - **A210.** Target Factory's `occurrences` counts each rule's own event: the 0→1 changes
+    under `flag_goes_up` (as built), the 1→0 changes under `flag_goes_down`.
+  - **A211.** One environment file serves one framework minor version: 0.6 refuses the new
+    keys, 0.7 refuses `roots.registered`. `roots.data` with a scheme is refused at load, since
+    the local tier is read with `pathlib`.
+  - **A212.** Staging folders are `_staging-<token>` (versions) and `_staging-<batch id>`
+    (scores): names Spark, Hive and Impala skip.
+  - **A213.** `hash_version` does not move for the wider feature signature, against
+    `compat-guardian`'s advice at the format check: a bump would refuse every stored record
+    of every hash, where A186 only lets the stored sign-offs stop matching.
+  - **A214.** `score_rows` counts the encoder's null and unseen levels per `group`, and a row
+    whose group is null is scored and not counted. Evaluation passes `part` where the target
+    is known, so its encoding shares stay on the rows they were counted on before.
+  - **A215.** A feature decision on a config that names a model input starts or reuses a
+    Spark session: `saved_candidates(cfg, entity, env)` keeps its signature and gets the
+    session from `get_spark_session(env)`, since `record_decision` holds none and only a
+    session reads a sidecar on HDFS.
+  - **A216.** The session check also covers a session just created, and reads the settings
+    fixed when the driver's JVM launches (`spark.driver.memory`, `spark.driver.extra*`) from
+    the JVM's system properties (T60). So a driver memory decided outside the file is refused
+    naming `PYSPARK_SUBMIT_ARGS`, and a changed driver memory needs a kernel restart, where
+    `spark.stop()` and a new session used to pass with the old memory.
+  - **A217.** `score_rows` refuses a frame with no rows in both modes (a row with nulls is
+    scored), and driver mode refuses a session
+    with Arrow off or its fallback on (off Arrow a null target comes back as NaN and would
+    enter every metric).
+  - **A218.** `local_path` refuses a URI with a `ValueError` (it was `NotImplementedError`,
+    "until M2.4"): the local tier lives on the workspace's disk for good. The audit log's
+    test of an `hdfs://` data root is dropped: the environment file refuses that root at load,
+    which `tests/test_environment.py` holds.
+  - **A219.** The environment check lists every pin of `requirements.txt` (pyyaml and jinja2
+    too), and a test holds `CHECKED_VERSIONS` equal to the pins.
+  - Smaller, in the contract tables: `registered_by` and `scored_by` are the session's Hadoop
+    user, while `run.json`'s `started_by` stays the operating system's; versions sort by
+    number and batches by the time in the id; D-052's link from a refit to its parent is
+    named by the parent's `model_hash`, since a run's number does not travel into a version;
+    "the four reports" of D-142 (d) are EDA's, Feature Checks', the model results report and
+    the card.
 
 **Risks.**
 1. **The transport meets a real NameNode only inside.** Both exclusive operations ran there on
@@ -773,7 +849,7 @@ reachable is the overlap of each review with the next build.
    opened in a browser in m1.1.
 4. **`xgboost`'s package name inside is unverified.** The build does not depend on it
    (`library_version` reads the module); `check_environment` prints what it finds.
-5. **The size of the JSON removals** is unknown until m1.3.
+5. **The JSON removals** turned out small (A200–A203): four, in files step 2 already edits.
 6. **Two chats in one tree:** a collision in a file two steps edit (§3, rule 2) and memory on
    the 8 GB machine (rule 5).
 7. **The window.** Thirty-two minor steps and four reviews in the roadmap's nine days; M2.3's

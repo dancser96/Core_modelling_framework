@@ -120,8 +120,10 @@ time. A piece goes to a subagent when it has one deliverable, can be checked, ow
 is big enough to repay the agent's start-up reading; a piece of a handful of tool calls, or one
 that needs the whole picture, stays on the main thread. The `delegation` skill is the procedure
 (the split, which model takes which piece, the brief template, integration). Always:
-- integrate and verify every result yourself, and run at most one memory-heavy job at a time
-  (the dev machine's memory is the limit);
+- integrate and verify every result yourself: the tests, `ruff` and the interfaces between
+  pieces on the main thread, a delegated code piece's diff through the `code-reviewer`'s
+  findings (`delegation` §6, D-072 (x));
+- run at most one memory-heavy job at a time (the dev machine's memory is the limit);
 - end every minor step with a checkpoint (`worknotes/handovers/<topic>.md`, written as the last
   tool call): the main thread's context is compacted only there, so a long build stays small
   without losing state (D-072 (p)). A session with no topic of its own (a question round, an
@@ -287,12 +289,12 @@ sets.
 
 - **Code flows one way:** zip → copied into an internal repo. **Real data never exists outside the
   bank**: develop and test only on synthetic data with local Spark.
-- `requirements.txt` holds the bank-parity pins (Python 3.11, PySpark 3.4.3, Java 11). Don't upgrade
+- `requirements.txt` holds the bank-parity pins (Python 3.11, PySpark 3.5.8, Java 11). Don't upgrade
   or add packages without asking.
 - Also in the devcontainer, and usable (pin on first use): scipy, statsmodels, seaborn, plotly,
   jinja2. Optuna is installed on top, like FLAML. Versions are in `docs/context/environment.md`.
 - **Known traps** (full list: `docs/context/lessons.md`):
-  - PySpark 3.4 + numpy 2 needs the `np.NaN` compat shim *before* importing pyspark/flaml.
+  - PySpark 3.5 + numpy 2 needs the `np.NaN` compat shim *before* importing pyspark/flaml.
   - Never pass `hdfs://` URIs through `pathlib`. `pathlib` and `pickle` cannot read HDFS.
   - Prune columns and rows (and sample) in Spark before `toPandas()`.
   - No cwd-relative paths — roots come from config.
@@ -461,7 +463,8 @@ numbered list for a flow, nested bullets for a tree and a narrow table for a map
   - Match the altitude to the phase: directions first, details when that component is designed.
 - **Verify, don't assume.** Check library behaviour against the pinned version. Say when something is
   opinion or unverified. Nothing is done, fixed or passing without output from a command run
-  after the last edit, and a subagent's report is a claim until its diff and output are seen. A
+  after the last edit, and a subagent's report is a claim until its output is seen and its diff
+  is read in full, by the main thread or, for a delegated code piece, by the `code-reviewer`. A
   bug gets its root cause before a fix: read the whole error, reproduce it, check
   `docs/context/lessons.md`, one hypothesis at a time; after three failed fixes, stop and
   question the design with the EDS.
@@ -488,7 +491,7 @@ refers to:
 - **Hooks**, automatic:
   - `keep_awake.sh` keeps the Mac awake for an hour after each tool call (T41);
   - `compact_gate.py` lets auto-compaction through only right after a checkpoint (or at 400k),
-    adds the checkpoint back, and shows the main thread its context size from 250k (D-072 (p)).
+    adds the checkpoint back, and shows the main thread its context size from 200k (D-072 (p)).
 
 Where a built-in skill overlaps one of these, the repo's rule or skill wins: reviews use
 `code-reviewer` and `simplicity-review`, charts follow `docs/components/reporting.md`, and

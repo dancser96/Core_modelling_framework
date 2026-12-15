@@ -21,9 +21,11 @@ the Spark schema (`detect_kinds`) and the unsupported columns are dropped before
 collected. The meta
 also carries the D-088 population counts (only the frames hold the panel) and each column's
 source. `collect_frame` prints every collect's size and, above the collect budget, the callout
-worded for the frame; it never stops.
+worded for the frame; it never stops. `count_chunks` sizes driver-mode scoring's chunks from
+the same estimate.
 """
 
+import math
 from dataclasses import dataclass
 
 import pandas as pd
@@ -494,6 +496,24 @@ def estimate_collect(frame: DataFrame, name: str, rows: int | None = None) -> di
     bytes_per_row = sample.memory_usage(deep=True).sum() / len(sample)
     estimate = int(2 * rows * bytes_per_row)
     return {"rows": rows, "columns": len(frame.columns), "estimate_bytes": estimate}
+
+
+def count_chunks(spark: SparkSession, env: EnvironmentConfig, estimate_bytes: int) -> int:
+    """How many chunks keep each collect of a frame estimated at `estimate_bytes`
+    (`estimate_collect`'s) inside the collect budget and the session's result limit: the
+    estimate over the smaller, rounded up, at least 1. The limit is the running session's
+    `spark.driver.maxResultSize` (Spark's `1g` when unset, `0` for none), parsed by Spark's own
+    rule; it is read, never set (D-133). A budget below one byte fails loud."""
+    text = spark.sparkContext.getConf().get("spark.driver.maxResultSize", "1g")
+    # `_jvm` is private PySpark, kept for Spark's own size parser on the pinned 3.5
+    limit = spark._jvm.org.apache.spark.network.util.JavaUtils.byteStringAsBytes(text)
+    budget = int(env.collect_budget_gb * GB)
+    if budget <= 0:
+        raise ValueError(
+            f"collect_budget_gb is {env.collect_budget_gb}: a chunk needs a budget of some bytes"
+        )
+    cap = budget if limit == 0 else min(budget, limit)
+    return max(1, math.ceil(estimate_bytes / cap))
 
 
 def collect_frame(

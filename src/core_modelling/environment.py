@@ -4,9 +4,10 @@ Framework code never checks where it runs; it asks this module, and the environm
 (`conf/local/environment.yml`, gitignored; the example is `conf/base/environment.example.yml`,
 D-130). The file has its own schema, so a modelling setting can't hide in it: the Spark settings,
 the storage roots, the physical source behind every logical name per entity, the collect budget,
-the model libraries' thread count and the report theme. From it come the Spark session, source
-reading and path construction. The `hdfs dfs` transport and the registered / production roots
-arrive with M2.4 (docs/components/environment.md).
+the model libraries' thread count, the scores table's names and the report theme. From it come
+the Spark session, source reading and path construction. `roots.data` is the workspace's disk;
+`roots.shared` holds what leaves the workspace (registered versions, published scores), and files
+move there through `transport.py` (D-144); `roots.production` is reserved for M3.
 
 The adapter keeps its own `extra="forbid"` base instead of importing `config.schema.StrictModel`:
 its schema must not build on the config schema, so an environment fact can never be validated as
@@ -39,7 +40,9 @@ from core_modelling.config.schema import UseCaseConfig
 ENVIRONMENT_VARIABLE = "CORE_MODELLING_ENVIRONMENT"
 ENVIRONMENT_SCHEMA_VERSION = 1
 ENVIRONMENT_MIGRATIONS: dict[int, Callable[[dict], dict]] = {}
-_URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# A path that opens with any scheme (`hdfs://`, `file://`, `s3a://`…); without one it is the
+# workspace's disk (D-144 (b)).
+_HAS_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 # Spark keys the file sets through a named field, and the ones the framework fixes.
 NAMED_SPARK_KEYS = {
     "spark.master": "master",
@@ -53,12 +56,14 @@ FIXED_SPARK_KEYS = {
     "spark.sql.execution.arrow.pyspark.fallback.enabled",
     "spark.ui.enabled",
 }
+# Settings fixed when the driver's JVM launches, by key prefix (T60)
+LAUNCH_KEYS = ("spark.driver.memory", "spark.driver.extra")
 
 
 def _check_absolute(path: str) -> str:
     """`path` unchanged when absolute or a URI; a relative one would resolve against the working
     directory (T5)."""
-    if not (path.startswith("/") or _URI.match(path)):
+    if not (path.startswith("/") or _HAS_SCHEME.match(path)):
         raise ValueError(f"{path!r} must be absolute or a URI (scheme://...), not relative")
     return path
 
@@ -75,6 +80,8 @@ class SparkSettings(BaseModel):
     shuffle_partitions: int = 8
     time_zone: str = "UTC"
     extra: dict[str, str] = {}
+    # Where scoring and the encoding shares run (D-144 (d)): not a Spark key, enters no hash.
+    python_on: Literal["driver", "executors"] = "driver"
 
     @field_validator("extra")
     @classmethod
@@ -91,12 +98,45 @@ class SparkSettings(BaseModel):
 
 
 class Roots(BaseModel):
-    """Storage roots: `data` carries the layers of data/README.md; the tiers come with M2.4."""
+    """Storage roots, each carrying the layers of data/README.md: `data` the workspace's disk,
+    `shared` what leaves it (null: `data`), `production` reserved for M3."""
 
     model_config = ConfigDict(extra="forbid")
     data: AbsolutePath
-    registered: AbsolutePath | None = None
+    shared: AbsolutePath | None = None
     production: AbsolutePath | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_registered(cls, data: object) -> object:
+        """Refuse the removed `registered` key by name, also with a null value."""
+        if isinstance(data, dict) and "registered" in data:
+            raise ValueError(
+                "roots.registered is gone: registered versions live under roots.shared "
+                "(<shared>/<use_case>/06_models); delete the key and use roots.shared"
+            )
+        return data
+
+    @field_validator("data")
+    @classmethod
+    def _check_data_on_disk(cls, value: str) -> str:
+        """Refuse a URI: the local tier is read with pathlib, which cannot read one (T2)."""
+        if _HAS_SCHEME.match(value):
+            raise ValueError(
+                f"roots.data {value!r}: the data root is the workspace's disk and takes a path, "
+                "not a URI; put what is shared under roots.shared"
+            )
+        return value
+
+    @field_validator("production")
+    @classmethod
+    def _check_production_null(cls, value: str | None) -> str | None:
+        """Refuse a production root: nothing reads it, so a value would be ignored."""
+        if value is not None:
+            raise ValueError(
+                f"roots.production {value!r}: reserved for M3; nothing reads it, leave it null"
+            )
+        return value
 
 
 class Source(BaseModel):
@@ -118,6 +158,15 @@ class Source(BaseModel):
         return self
 
 
+class ScoreSettings(BaseModel):
+    """The published scores table's names from inside the bank: the id column and the value of
+    its `source` column. Inference owns the scores schema (docs/components/inference.md)."""
+
+    model_config = ConfigDict(extra="forbid")
+    id_column: str = "cif_id"
+    source: str | None = None
+
+
 class EnvironmentConfig(BaseModel):
     """The environment file (D-130): where the framework runs, never what the model is."""
 
@@ -126,11 +175,12 @@ class EnvironmentConfig(BaseModel):
     spark: SparkSettings = SparkSettings()
     roots: Roots
     sources: dict[str, dict[str, Source]] = {}  # entity → logical name → physical source
-    collect_budget_gb: float = 1.5
+    collect_budget_gb: Annotated[float, Field(gt=0)] = 1.5
     # The model libraries' threads in Training's search, fits and predicts; None: the machine's
     # cores, which on a shared node or in a container may be more than the run is given. Strict:
     # `true` or "4" would otherwise be taken as a count
     threads: Annotated[int, Field(strict=True, gt=0)] | None = None
+    scores: ScoreSettings = ScoreSettings()
     theme: str | None = None
 
     @field_validator("theme")
@@ -183,38 +233,76 @@ def _spark_settings(spark: SparkSettings) -> dict[str, str]:
 
 
 def _running_value(session: SparkSession, key: str) -> str | None:
-    """The running session's value of `key`: a `spark.sql.*` key from the runtime conf, any other
-    from the JVM's SparkConf (the runtime conf echoes a later getOrCreate's static values)."""
+    """The running session's value of `key`. A setting fixed when the driver's JVM launched is
+    read from the JVM's system properties: the session's conf repeats what the builder asked,
+    also where `PYSPARK_SUBMIT_ARGS` or an earlier session of the process decided another value
+    (T60). A `spark.sql.*` key comes from the runtime conf, any other from the SparkConf."""
+    if key.startswith(LAUNCH_KEYS):
+        launched = session._jvm.java.lang.System.getProperty(key)
+        if launched is not None:
+            return launched
     if key.startswith("spark.sql."):
         return session.conf.get(key, None)
     return session.sparkContext.getConf().get(key)
 
 
+def _setting_differences(session: SparkSession, settings: dict[str, str]) -> list[str]:
+    """One line per setting the session runs with another value than `settings` asks."""
+    running = {key: _running_value(session, key) for key in settings}
+    return [
+        f"{key}: running {running[key]!r}, requested {value!r}"
+        for key, value in settings.items()
+        if running[key] != value
+    ]
+
+
 def get_spark_session(env: EnvironmentConfig) -> SparkSession:
     """The Spark session with `env.spark`'s settings: created when none is active, else the active
-    one once every setting matches; a difference fails loud, never reuses quietly (D-100 (c))."""
+    one. Either way every setting must match the file's: a difference fails loud, never reuses
+    quietly (D-100 (c)), and a session just created that differs is stopped first."""
     settings = _spark_settings(env.spark)
-    # getActiveSession() is thread-local; the one process-wide handle in PySpark 3.4 is this
+    # getActiveSession() is thread-local; the one process-wide handle in PySpark 3.5 is this
     # private attribute, set at creation and cleared by stop().
     session = SparkSession._instantiatedSession
-    if session is None:
+    created = session is None
+    if created:
         if env.spark.master.startswith("local"):
-            # PySpark 3.4 starts a local master's Python workers with `python3` from the PATH
+            # PySpark 3.5 starts a local master's Python workers with `python3` from the PATH
             # unless this variable names one (T40). They must be the driver's interpreter, or
             # scoring inside Spark cannot import the model libraries. A cluster decides its own.
             os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
-        return SparkSession.builder.config(map=settings).getOrCreate()
-    differences = [
-        f"{key}: running {_running_value(session, key)!r}, requested {value!r}"
-        for key, value in settings.items()
-        if _running_value(session, key) != value
-    ]
+        session = SparkSession.builder.config(map=settings).getOrCreate()
+    differences = _setting_differences(session, settings)
+    if differences and created:
+        session.stop()
+        submit_args = os.environ.get("PYSPARK_SUBMIT_ARGS")
+        raise RuntimeError(
+            "the driver's JVM was launched with other settings than the environment file asks. "
+            "They are decided where it launches (PYSPARK_SUBMIT_ARGS, here "
+            f"{submit_args!r}; spark-defaults.conf; an earlier session of this process): change "
+            "them there or in the file, and restart the kernel:\n  " + "\n  ".join(differences)
+        )
     if differences:
         raise RuntimeError(
-            "a Spark session is already running with other settings; stop it (spark.stop()) or "
-            "restart the kernel before changing them:\n  " + "\n  ".join(differences)
+            "a Spark session is already running with other settings; stop it (spark.stop()) "
+            "or restart the kernel before changing them:\n  " + "\n  ".join(differences)
         )
+    _check_shared_file_system(session, env.roots.shared)
     return session
+
+
+def _check_shared_file_system(session: SparkSession, shared: str | None) -> None:
+    """Refuse a `roots.shared` without a scheme when the session's default file system is not
+    the disk: there a bare path means the user's HDFS home, so the file must say which (D-144)."""
+    if shared is None or _HAS_SCHEME.match(shared):
+        return
+    default_fs = session._jsc.hadoopConfiguration().get("fs.defaultFS")
+    if not default_fs.startswith("file:"):
+        raise ValueError(
+            f"roots.shared {shared!r} has no scheme, and the session's default file system is "
+            f"{default_fs!r}: write file://{shared} for the workspace's disk or "
+            f"hdfs://<namenode>{shared} for HDFS"
+        )
 
 
 def find_source(env: EnvironmentConfig, entity: str, name: str) -> Source:
@@ -233,16 +321,43 @@ def read_source(spark: SparkSession, env: EnvironmentConfig, entity: str, name: 
     """The logical source `name` of `entity` as a Spark DataFrame, as the environment maps it."""
     source = find_source(env, entity, name)
     if source.format == "parquet":
-        return spark.read.parquet(source.path)
+        return spark.read.parquet(spark_path(source.path))
     return spark.table(source.table)
+
+
+def spark_path(path: str) -> str:
+    """`path` as Spark and Hadoop must see it: a URI unchanged, a path without a scheme with
+    `file://` in front, since inside the bank a bare path is the user's HDFS home (D-144 (b))."""
+    return path if _HAS_SCHEME.match(path) else f"file://{_check_absolute(path)}"
 
 
 def data_path(env: EnvironmentConfig, use_case: str, layer: str, *parts: str) -> str:
     """`<roots.data>/<use_case>/<layer>/<parts…>`, the arguments in that order: no entity segment,
     since the root is one entity's area (D-136). The use case is lower-cased, so names differing
-    only in case share one folder on every file system; joined as strings so an `hdfs://` root
-    survives (T2)."""
-    return "/".join([env.roots.data.rstrip("/"), use_case.lower(), layer, *parts])
+    only in case share one folder on every file system; joined as text, like `shared_path`."""
+    return _join_path(env.roots.data, use_case, layer, parts)
+
+
+def shared_path(env: EnvironmentConfig, use_case: str, layer: str, *parts: str) -> str:
+    """`<roots.shared>/<use_case>/<layer>/<parts…>`, in `data_path`'s shape; `roots.data` when
+    `roots.shared` is null."""
+    return _join_path(env.roots.shared or env.roots.data, use_case, layer, parts)
+
+
+def _join_path(root: str, use_case: str, layer: str, parts: tuple[str, ...]) -> str:
+    """`root/use_case/layer/parts…` joined as text, so that an `hdfs://` root survives (T2), the
+    use case lower-cased."""
+    return "/".join([root.rstrip("/"), use_case.lower(), layer, *parts])
+
+
+def registered_dir(env: EnvironmentConfig, use_case: str, *parts: str) -> str:
+    """`<shared>/<use_case>/06_models`, where the registered versions (`v003`, …) sit."""
+    return shared_path(env, use_case, "06_models", *parts)
+
+
+def scores_dir(env: EnvironmentConfig, use_case: str, *parts: str) -> str:
+    """`<shared>/<use_case>/07_model_output`, where the scoring batches sit."""
+    return shared_path(env, use_case, "07_model_output", *parts)
 
 
 def feature_dir(env: EnvironmentConfig, cfg: UseCaseConfig, entity: str, *parts: str) -> str:

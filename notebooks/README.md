@@ -87,7 +87,7 @@ row, the effects against EDA, the waterfalls, every effect with partial dependen
 (the search, thresholds, validation on test clients only); the model card; `compare_runs`,
 differences on test only, validation reported and never chosen on; the feature sign-off as
 `sign_off` and `exclude` call text, not run; what must be true before the run is taken further).
-Planned, created as their stages are built: `06_register_promote`, `07_inference`, `08_monitoring`. No notebook deploys: the change-request process runs `deploy`
+Specified for M2.4, created with their steps: `00_environment_check` (shows `check_environment`'s table: what the session can and cannot do inside the bank), `06_register` (what the gate would refuse and why, the registration, the versions, the one-page card of a fetched copy) and `07_inference` (the plan, the run, the batch's record in short, the scores' distribution per use case, a reinference). Planned, created as their stages are built: `promote` (M3) and `08_monitoring`. No notebook deploys: the change-request process runs `deploy`
 (D-033). The feature sign-off is recorded after training and before register, at every automation
 level. At the `assisted` level the review's `keep` / `exclude` entries precede training; at
 `autonomous` the held features (open flags) stay out of training until the sign-off (D-031,

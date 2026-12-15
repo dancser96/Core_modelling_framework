@@ -9,7 +9,8 @@ or upstream source column as a candidate, each window is checked for labels on i
 configs differing in a shared field are refused naming the use cases and the field. Source
 columns named `target`, `split`, `eligible` are read as `source_<name>`; an upstream target
 column in the panel, even one named `target`, is the label and never a column of the prepared
-panel; `read_side_columns` plans the drops and renames without Spark.
+panel; `read_side_columns` plans the drops and renames without Spark. A model input on a
+`file://` path is saved and read back through `spark_path` and the transport.
 Eligibility runs on a hand-made keyed panel: a define reused by a filter and dropped, an
 analysis filter dropping rows, a modelling filter tagging them, a null condition counting as
 false, and the references a condition may not make (§4.9; the keys, the target, another
@@ -27,6 +28,7 @@ from pyspark.sql import functions as F
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Eligibility
 from core_modelling.dataset.eligibility import apply_eligibility, modelling_tags, resolve_candidates
+from core_modelling.dataset.model_input import METADATA_FILE, read_model_input, save_model_input
 from core_modelling.dataset.panel import (
     DROP_REASONS,
     build_panel,
@@ -666,6 +668,28 @@ def test_build_panel_prepares_the_one_config(
     cfg.features.excluded = ["target"]
     with pytest.raises(ValueError, match=r"excluded names \['target'\], the framework's own"):
         build_panel(cfg, "entity_a", env, spark)
+
+
+def test_model_input_on_a_file_uri_is_saved_and_read_back(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    variant: Callable[..., UseCaseConfig],
+    sources: dict[str, DataFrame],
+    tmp_path: Path,
+) -> None:
+    """A model input whose source path is written `file://…` (T2): the save returns that path
+    and leaves the sidecar inside the table's folder, and the read gives `build_panel`'s rows
+    and candidates."""
+    env = write_sources(sources)
+    uri = f"file://{tmp_path}/model_input"
+    env.sources["entity_a"]["model_input"] = Source(format="parquet", path=uri)
+    cfg = _config(variant, model_input="model_input")
+    assert save_model_input(cfg, "entity_a", env, spark) == uri
+    assert (tmp_path / "model_input" / METADATA_FILE).is_file()
+    panel, _, meta = read_model_input(cfg, "entity_a", env, spark)
+    built, _, built_meta = build_panel(cfg, "entity_a", env, spark)
+    assert sorted(panel.collect()) == sorted(built.collect())
+    assert meta["candidates"] == built_meta["candidates"]
 
 
 def _eligibility(analysis: list[dict] = (), modelling: list[dict] = ()) -> Eligibility:

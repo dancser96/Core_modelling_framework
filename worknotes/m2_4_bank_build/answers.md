@@ -1423,3 +1423,68 @@ workspace). Three things the output adds:
    bundle's round trip (4 passed, 14 min 48 s). The eleven canonical-size synthetic checks
    were not run, and the laptop's `xgboost` has its metadata, so outcome 2 is not reproduced
    outside.
+
+## Review 1 (2026-12-15): the EDS's remarks on step 1, verbatim
+Answered in chat on 2026-12-15. The EDS: "Only adding extra remarks to the points I have
+something to add, otherwise accepted as-is for fixes". Each outcome is below its remark.
+
+- **A217.** "Does this mean that a full dataframe will be refused if there is one empty row, or
+  just the row will get Null value?"
+  **Outcome:** neither; "empty rows" meant a frame with no rows at all, and a row with nulls
+  is scored. Reworded in the message (`NO_ROWS`), the docstrings and the docs.
+- **A205.** "“scores.id_column that clashes with a scores column” this sounds like such a
+  low-probability scenario, is this check really needed? If yes, group similar edge-case naming
+  checks together as much as possible to implement in a process-light and code-light manner"
+  **Outcome:** no check of its own. Step 3's `scores_table` checks once that the table's
+  column names are unique, before anything is scored (in driver mode Spark's own refusal
+  would come at the write, after the scoring).
+- **A207.** "What does this mean"
+  The answer: two people register one use case at once, both prepare the same number, the
+  exclusive rename lets one through, and the other was to rewrite its files with the next
+  number and try again. The EDS: "This is incredibly unlikely to happen in the short-medium
+  term".
+  **Outcome:** no rewrite and no retry is built. The second registration fails naming the
+  number and is run again (`lifecycle.md` → Publishing, the plan's m2.8 and A207).
+- **A210.** "Does flag_go_up also only do 0 -> 1? If yes, why, and if no, why does
+  flag_goes_down only cover 1 -> 0?"
+  **Outcome:** yes, the two mirror each other: a holder cannot acquire and a non-holder
+  cannot leave. A210 reworded: `occurrences` counts each rule's own event.
+- **Q875.** "Similarly to A217, what do you mean by “loud fail”? If all targets are NaN, they
+  should fail, yes, and generally NaN shouldn’t be a “known” target, but I don’t want a lot
+  failure just because there are a few NaNs in a multimillion row dataset"
+  **Outcome:** a NaN target is no label, like a null; a few never stop a run, and no known
+  target at all fails. Found while answering: Target Factory stops today on one NaN
+  (`_check_flag_column`, `_check_amount_column`), and `_check_flag_target` lets a NaN in a
+  ready-made target through as known. Built in step 2 (m2.1, with the ML auditor).
+- **Q876.** "No rearrangement until the last M2.4 major step finishes"
+  **Outcome:** settled. `environment.py` stays one module, and no module is split or moved,
+  until M2.4's last major step is done.
+- "“A path without a scheme always means the workspace's disk; a path on HDFS carries hdfs://”
+  does this mean you do a literal check whether it starts with “hdfs”? If yes, could be an
+  issue, because feature store might not get loaded like that (it is loaded similarly as this
+  one will be, through Nexus)"
+  The answer: the check is a pattern for any `scheme://`, not "hdfs", and a table source
+  never meets it. Asked back as **Q877**: how is the feature store read inside? The EDS: it
+  is imported as a client class of the feature store's own Python package (the import path
+  is not repeated here), "but on a second thought, FS extraction has to be preprocessed (for
+  now) anyways, which will require an additional example notebook (created in bank already).
+  I don’t know yet how this will transfer to production".
+  **Outcome:** nothing to build: the preprocessed extract is a source like any other (a path
+  or a table), as OD-26 leans. The production route stays open in OD-26.
+- "@contextmanager is deprecated according to VSCode"
+  **Outcome:** the editor's stubs deprecate the annotation `-> Iterator[None]` under the
+  decorator, not the decorator; `_java_errors` returns `Generator[None, None, None]` now.
+- "What is _URI?"
+  **Outcome:** the pattern "opens with a scheme"; renamed `_HAS_SCHEME`, with a comment.
+- "Conceptually, what do we need to “count” in scoring.py and why do we need many functions for
+  that?"
+  **Outcome:** explained, no change: per feature and group, the scored rows with a null and
+  with a level the encoder never saw; one function counts, one runs it on Spark's workers,
+  one orders the result for both modes.
+- "Why should “PYSPARK_SUBMIT_ARGS="--driver-memory 1g pyspark-shell"” be refused?"
+  **Outcome:** explained, no change: it is refused only where it contradicts the environment
+  file's driver memory; the review guide's line says so now.
+
+The EDS also asked for the two workflow changes proposed after step 1's `/efficiency` (the
+context gauge from 200k; the `code-reviewer` as the full reader of a delegated code diff), and
+that step 2 is not started yet.

@@ -326,8 +326,8 @@ old names are in [Retired names](#retired-names).
 - **Score / raw score:** `score_raw` is the uncalibrated prediction (`sigmoid(margin)` for binary);
   `score` is the calibrated one with the prior-shift offset applied. Both tasks use these two
   columns and `margin` (`docs/components/model_bundle.md`).
-- **Refit:** one more fit of the same recipe, linked to its evaluated parent by `parent_run_id`
-  (planned) (D-052). In Phase 2 it is the production retrain on the same data definition; refits
+- **Refit:** one more fit of the same recipe, linked to its evaluated parent
+  (the link is M3's) (D-052). In Phase 2 it is the production retrain on the same data definition; refits
   on moved or extended data come later (`docs/components/lifecycle.md`).
 - **Per-task spec:** the plain dict, one entry per task, that holds every task-specific hook
   (target builder, ranking statistic, metrics, baselines, calibration, output columns…) (D-050).
@@ -340,10 +340,21 @@ old names are in [Retired names](#retired-names).
 
 ## Lifecycle
 
-- **Local / registered / production:** the three model tiers.
-- **Sandpit:** the local and registered (HDFS) tiers. Anything saved there may be in any format,
-  pickle included; what is promoted to production is never pickle, so `register` always writes the
-  lossless plain-data model too, which `promote` takes (D-051).
+- **Local / registered / production:** the three model tiers. The local tier lives in the
+  workspace, the registered tier in the shared root (`docs/components/environment.md`).
+- **Workspace:** the data scientist's notebook machine inside the bank, on which Spark runs with a
+  local master; the local tier (the stage artifacts and the runs) lives on its disk, `roots.data`.
+  On a laptop, the laptop (`docs/components/environment.md`).
+- **Shared root:** the root (`roots.shared`) that holds the registered tier and the scores, so
+  sessions and use cases can read each other's versions (`docs/components/environment.md`).
+- **Sandpit:** everywhere a data scientist may write: the workspace and the shared root. What is
+  promoted to production is never pickle (D-051, D-142).
+- **Transport:** the functions that read, write, list, copy, rename and remove files through the
+  Hadoop file library the Spark session holds, on the workspace's disk and on HDFS alike; no
+  `hdfs dfs` command is called (`docs/components/environment.md`, D-144).
+- **Driver mode:** scoring on the session's driver in chunks, the default
+  (`spark.python_on: driver`), so no Python runs on Spark's workers; `executors` scores inside
+  Spark, with equal scores (`docs/components/environment.md`, D-144).
 - **Register:** local → registered, producing an immutable, hashed version of a model key. A
   registered model is any model a person has defended (the feature sign-off, D-031) and wants to
   keep; `promote` picks the production candidate among them (D-033).
@@ -358,8 +369,9 @@ old names are in [Retired names](#retired-names).
   period; a failure keeps the current production model (D-052; `docs/components/lifecycle.md`).
 - **CR (change request):** the process for production changes: pre-agreed windows, platform and
   security approval.
-- **Model version:** one registered model of a model key. A retrain in the sandpit creates a new
-  version; what a production retrain records is open (OD-27).
+- **Model version:** one registered model of a use case, `v001`, numbered per use case and never
+  given again (`docs/components/lifecycle.md`, D-142); what a production retrain records is open
+  (OD-27).
 - **Run / run number / `run_id`:** one Training call and its Evaluation, in one run folder,
   `<use_case>/06_models/r007/`. The `run_id` is the run number, `r` and at least three digits,
   running per use case and never given again once an audit-log entry names it (D-088, D-139;
@@ -382,16 +394,18 @@ old names are in [Retired names](#retired-names).
   not the fitted numbers (`docs/components/model_bundle.md`, "The hashes"). A [refit](#stages-and-modelling)
   is one more fit of the same recipe.
 - **Code version:** framework version + use-case repo commit, recorded with every model.
-- **Scoring batch / `scoring_batch_id`** (planned): one inference run.
-- **Manifest:** two senses, always named by kind.
-  - **Bundle manifest:** the model bundle's `manifest.json`, holding `model_hash`, `recipe_hash`,
-    the feature signature and the run the bundle belongs to (`docs/components/model_bundle.md`).
-  - **Inference manifest** (planned): the record that links a scoring batch to the models that produced it
-    (`docs/components/inference.md`).
+- **Scoring batch / `scoring_batch_id`** (specified, M2.4): one call of Inference, published whole
+  or not at all (`docs/components/inference.md`, D-143).
+- **Bundle manifest:** the model bundle's `manifest.json`, holding `model_hash`, `recipe_hash`,
+  the feature signature and the run the bundle belongs to (`docs/components/model_bundle.md`).
+- **The batch's record** (`_batch.json`, specified, M2.4): what links a scoring batch to the
+  versions that produced it (`docs/components/inference.md`).
+- **Reinference** (`from_batch`): the use cases and versions of a stored batch, scored again on the
+  same period, which reproduces it (`docs/components/inference.md`).
 - **Scores table (master layer):** the framework's own scores output: long format, fully traceable
-  to model, run and config, shared by every pinned version (D-007). **Consumable tables** in a
+  to version, model and config, shared by every pinned version (D-007). **Consumable tables** in a
   consumer platform's format are built from it outside the framework (D-016).
-- **Exit point:** an output another team builds on: the scores table and manifest, the model
+- **Exit point:** an output another team builds on: the scores table and the batch's record, the model
   bundle, registry records, monitoring tables, the model card. Their shapes come close to final
   before their contents deepen (D-022).
 - **Model card:** the generated, versioned record of a model's facts: `model_card.json`, written

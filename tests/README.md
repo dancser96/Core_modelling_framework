@@ -11,8 +11,8 @@
     weights; zero when the class balance is unchanged); calibration fitted out-of-fold inside train;
   - lineage exclusion; unseen categorical levels handled;
   - the due-diligence gate and the feature sign-off before register; batch-write completeness;
-  - `register` writes the plain-data model, and the promoted bundle round-trips without pickle
-    (identical predictions, D-051).
+  - a registered version holds the run's bundle byte for byte, and the promoted bundle
+    round-trips without pickle (identical predictions, D-051).
 - Config migrations: old configs still load (`CLAUDE.md` §2).
 - Generator validation tests for the synthetic data (`docs/components/test_harness.md`).
 - One end-to-end test on synthetic data with **real local PySpark**, no stubs:

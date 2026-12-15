@@ -7,7 +7,6 @@ bundle content as Training will; `test_scoring.py` imports them.
 import hashlib
 import json
 import re
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +14,7 @@ import pandas as pd
 import pytest
 
 from core_modelling.config.identities import HASH_VERSION, feature_signature, recipe_hash
+from core_modelling.libraries import library_version
 from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import BUNDLE_FILE, CONTENT_KEYS, MANIFEST_FILE, write_bundle
 from core_modelling.model.calibration import apply_calibration
@@ -274,7 +274,7 @@ def test_another_library_version_is_warned_not_refused(tmp_path: Path) -> None:
     loads and scores, with a warning that names both versions."""
     folder, booster, content = written_bundle(tmp_path)
     rewrite_bundle_json(folder, library_version={"lightgbm": "0.0.1"})
-    installed = version("lightgbm")
+    installed = library_version("lightgbm")
     with pytest.warns(
         UserWarning, match=f"saved with lightgbm 0.0.1, and {installed} is installed"
     ):

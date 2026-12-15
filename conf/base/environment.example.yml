@@ -1,25 +1,31 @@
 # The environment file (D-130): where the framework runs, never what the model is. Copy it to
 # conf/local/environment.yml (gitignored), replace every /ABSOLUTE/PATH with your checkout's path,
 # and point the framework at it with the path argument or the CORE_MODELLING_ENVIRONMENT variable.
-# Inside the bank the same keys hold the cluster's settings, hdfs:// roots and Hive tables. A key not
-# listed here is refused, so a modelling setting can't hide in this file.
+# Inside the bank the same keys hold the workspace's settings (Spark runs with a local master on
+# the workspace machine, D-144 (e)), an hdfs:// shared root and Hive tables: the bank block at the
+# end shows them. A key not listed here is refused, so a modelling setting can't hide in this file.
 schema_version: 1              # the schema this file follows; older files migrate at load
 spark:
-  master: "local[*]"         # local[*] on a laptop; the cluster master inside the bank
+  master: "local[*]"         # a local master, on a laptop and inside the bank alike
   driver_memory: 2g          # the driver's memory; the collect budget below must fit in it
-  shuffle_partitions: 8      # spark.sql.shuffle.partitions: small on a laptop. On a cluster set
-                             # about two to three times the executor cores: adaptive execution
+  shuffle_partitions: 8      # spark.sql.shuffle.partitions: small for a local master. With more
+                             # cores, about two to three times their number: adaptive execution
                              # merges small partitions but never splits them, and 8 would squeeze
                              # the per-client shuffles (reasoned, not yet measured at the bank)
   time_zone: UTC             # spark.sql.session.timeZone; the bank sets its own
   extra: {}                  # any other spark.* setting, key and value verbatim
+  python_on: driver          # where scoring runs: driver (collected in chunks that fit the collect
+                             # budget) or executors (in Spark's Python workers); both give the
+                             # same scores. Not a Spark setting
 roots:
-  data: /ABSOLUTE/PATH/data  # one entity's area; under it <use_case>/<layer> (data/README.md)
-  registered: null           # the registered tier's root: set when M2.4 builds register / promote
-  production: null           # the production tier's root: M2.4
+  data: /ABSOLUTE/PATH/data  # one entity's area on this machine's disk, never a URI; under it
+                             # <use_case>/<layer> (data/README.md)
+  shared: null               # where registered versions and published scores go; null: roots.data
+  production: null           # reserved for M3: leave null (a value is refused)
 sources:                     # entity → logical name (as the use-case config says it) → physical
   entity_a:
-    # format: parquet → path: a folder of month-partitioned parquet, absolute or a URI (hdfs://…);
+    # format: parquet → path: a folder of month-partitioned parquet: absolute (the workspace's
+    # disk, also inside the bank) or a URI (hdfs://… for HDFS);
     # a relative path is refused. The synthetic dev dataset comes from `python -m synthetic --preset dev`.
     # Two synthetic presets: dev (20k clients) for quick tries and tests, canonical (100k) for the
     # notebooks: replace synthetic_dev with synthetic_canonical in the three paths below.
@@ -35,4 +41,22 @@ sources:                     # entity → logical name (as the use-case config s
 collect_budget_gb: 1.5       # above this estimated size, collecting a frame to pandas prints the callout
 threads: null                # the model libraries' threads in Training; null: every core of the
                              # machine. On a shared node set the cores the run is given
+scores:
+  id_column: cif_id          # the name of the client id column in the published scores table
+  source: null               # the value written in the scores table's source column; null: none
 theme: null                  # the report theme is not built yet: leave null (a value is refused)
+
+# The bank block: inside the bank, replace the matching keys above with these (placeholders in
+# <angle brackets>). A local master starts no executor, so no spark.executor.* key belongs here.
+# spark:
+#   master: "local[<cores>]"
+#   driver_memory: <memory>g
+#   extra:
+#     spark.driver.maxResultSize: <size>g              # the largest result one collect may bring back
+#     spark.driver.extraJavaOptions: "-Xss<size>m"     # the driver's Java option, e.g. its stack size
+# roots:
+#   data: /<workspace>/<area>                          # the workspace's disk
+#   shared: hdfs://<namenode>/<shared_area>            # registered versions and published scores
+# sources:
+#   entity_a:
+#     retail_acquisition_input: {format: parquet, path: hdfs://<namenode>/<model_input_area>/retail_acquisition/entity_a}

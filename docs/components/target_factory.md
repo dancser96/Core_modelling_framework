@@ -1,5 +1,5 @@
 # Target Factory
-**Status:** built thin (M2.1, 2026-10-26); the occurrences per period and `TargetSummary` added 2026-11-06 · **Legacy:** `src/rollups.py`, `notebooks/Data_Creation.ipynb` (crunch name: Data Creation)
+**Status:** built thin (M2.1, 2026-10-26); the occurrences per period and `TargetSummary` added 2026-11-06; the rule `flag_goes_down` specified 2026-12-15, built in M2.4 step 2 · **Legacy:** `src/rollups.py`, `notebooks/Data_Creation.ipynb` (crunch name: Data Creation)
 **Related:** [config](config.md) (the target spec) · [dataset](dataset.md) (frames, the model input) ·
 [environment](environment.md) (source resolution) · [feature checks](feature_checks.md) (lineage exclusion, the
 leakage screen) · [monitoring](monitoring.md) (labels) · D-020, D-021, D-029, D-050, D-054, D-091, D-129, D-131,
@@ -46,8 +46,10 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
      (e.g. non-holders only) is an eligibility criterion, never the rule's: a holder at t gets a
      0 from the flag rule. Acquisition is one target whether the client never held the product
      or churned, since a churned client is a non-holder at t; build it from the flag, not the
-     status column, so lineage exclusion keeps the status's churned signal. M2.1 builds the
-     flag rule (`flag_goes_up`, a 0/1 column) with lineage; the count rule (`count_goes_up`:
+     status column, so lineage exclusion keeps the status's churned signal. A flag going down
+     (churn, closing a product) is the mirror rule. M2.1 builds the
+     flag rule (`flag_goes_up`, a 0/1 column) with lineage, and M2.4 step 2 its mirror,
+     `flag_goes_down` (specified); the count rule (`count_goes_up`:
      some forward count exceeds the count at t; the oracle's loan-opening kind uses
      month-on-month steps and is aligned when the rule is built),
      the amount rules and the thresholds on sums are separate rules by release 1.0 (M4,
@@ -115,6 +117,13 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
     (0 at t, 1 later), else 0; a holder at t gets 0. Null when the flag at t is null or no
     forward flag is known (SQL semantics: a null never counts). The column must be boolean, or
     numeric with only 0, 1 and nulls;
+  - binary, `flag_goes_down` (specified, M2.4 step 2): the mirror, 1 if the flag is 1 at t and
+    0 in some period of t+1 … t+w, else 0; a non-holder at t gets 0. The same null rules and
+    column check as `flag_goes_up`, and a client with no row in the target window has no label,
+    as under every rule. Where closing the product removes the client's row instead of setting
+    the flag to 0, the source has to code the closed state as 0 upstream; the summary's share of
+    incomplete windows shows how often that happens. Tested on a constructed frame: goes down,
+    stays up, null at t, no forward flag known, no row in the window;
   - regression, `forward_sum`: the sum of the known values over t+1 … t+w; null when none is
     known. The column must be numeric, without NaN.
 - `periods.PERIODS` (`periods.py`, one plain dict, no config import): per `time.period` a

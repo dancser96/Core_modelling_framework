@@ -5,7 +5,8 @@ model card, one scored row per client, period and part (the test part's null-tar
 for the drift reference, never in a cell), the `run` entry with the validation period it
 scored, a run of another data definition refused before anything is read, nothing staged left
 by a failure after scoring, the latest run by default, and an older run evaluated again with
-nothing but `evaluation/` rewritten (`CLAUDE.md` §4.10). Without Spark: train's in-sample
+nothing but `evaluation/` rewritten (`CLAUDE.md` §4.10). On constructed rows: an ordered
+single feature's baseline position as the encoder codes it. Without Spark: train's in-sample
 concordance read on test's cells from a hand-made `oof.parquet`, and two steps' tables of one
 name refused.
 """
@@ -32,6 +33,7 @@ from core_modelling.evaluation import run_evaluation
 from core_modelling.evaluation.explanation.effects import EFFECT_COLUMNS, EFFECTS
 from core_modelling.evaluation.explanation.explain import PDP_COLUMNS, explanation_cut
 from core_modelling.evaluation.explanation.permutation import PERMUTATION_COLUMNS
+from core_modelling.evaluation.metrics.baselines import NULL_SCORE, POSITION_COLUMN, add_baselines
 from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
 from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS
 from core_modelling.evaluation.metrics.tables import (
@@ -47,6 +49,7 @@ from core_modelling.evaluation.records.drift_reference import (
 )
 from core_modelling.evaluation.run import _in_sample_concordance, _merge_tables
 from core_modelling.model.bundle import load_bundle
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION, encode_frame
 from core_modelling.periods import period_labels, period_spec
 from core_modelling.run_artifacts import (
     TRAIN_SAMPLE,
@@ -376,6 +379,28 @@ def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
     assert [item["seq"] for item in result.meta["earlier_validations"]] == [
         entry.seq for entry in earlier
     ]
+
+
+def test_an_ordered_baselines_position_is_the_encoders(
+    spark: SparkSession, cc_config: UseCaseConfig
+) -> None:
+    """An ordered single feature's baseline score on constructed levels (a declared level, an
+    undeclared one, a null, a level held as the double 3.0, twice) is `encode_frame`'s position,
+    a null and an undeclared level at `NULL_SCORE`, with every row once; rows already holding
+    the joined position's column are refused."""
+    frame = pd.DataFrame({"unit_id": [1, 2, 3, 4, 5], "grade": [1.0, 7.0, None, 3.0, 3.0]})
+    rows = spark.createDataFrame(frame, "unit_id long, grade double")
+    single = {"feature": "grade", "kind": "ordered", "sign": 1, "levels": ["1", "2", "3"]}
+    choice = {"features": [], "single_feature": single}
+    scored = add_baselines(rows, cc_config, choice)
+    found = scored.orderBy("unit_id").toPandas()
+    entry = {"name": "grade", "kind": "ordered", "levels": single["levels"]}
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": [entry]}
+    position = encode_frame(frame, encoder)[0]["grade"].fillna(NULL_SCORE)
+    assert found["unit_id"].tolist() == frame["unit_id"].tolist()
+    assert found["baseline_single_feature"].tolist() == position.tolist()
+    with pytest.raises(ValueError, match=f"hold \\['{POSITION_COLUMN}'\\]"):
+        add_baselines(rows.withColumn(POSITION_COLUMN, F.lit(1.0)), cc_config, choice)
 
 
 def test_trains_in_sample_concordance_is_read_on_tests_cells(tmp_path: Path) -> None:

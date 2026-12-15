@@ -272,7 +272,7 @@ def _bucketize(frame: DataFrame, splits: dict[str, np.ndarray]) -> DataFrame:
     """`frame` with `<name>__bucket` per column of `splits` (its interior edges) from one
     `Bucketizer` with `handleInvalid="keep"`: bucket `i` is `[e_i, e_{i+1})` over `[-inf, *edges,
     inf]`, a NaN lands in the extra bucket `len(edges) + 1` and a null gives a null bucket
-    (measured on 3.4.3). The values are normalised with `+ 0.0` first: Java orders `-0.0` below
+    (measured). The values are normalised with `+ 0.0` first: Java orders `-0.0` below
     `0.0`, so it would miss the `= 0` singleton (measured), and a decimal or integer becomes a
     double."""
     if not splits:
@@ -344,7 +344,7 @@ def _level(frame: DataFrame, name: str) -> Column:
 def _nan_as_null(frame: DataFrame, name: str) -> Column:
     """The column with a float NaN as null (N2); any other type as it is: NaN exists for floats
     only, and Spark's NaN functions cast a string to a double first (`isnan('NaN')` is true,
-    measured on 3.4.3)."""
+    measured)."""
     column = F.col(name)
     if isinstance(frame.schema[name].dataType, FloatType | DoubleType):
         return F.nanvl(column, F.lit(None))

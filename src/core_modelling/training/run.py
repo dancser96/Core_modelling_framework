@@ -40,7 +40,6 @@ holds is the framework's own fit (D-140 (a)). Every fit and predict runs on the 
 import os
 import time
 from dataclasses import dataclass
-from importlib.metadata import version
 
 import numpy as np
 import pandas as pd
@@ -53,6 +52,7 @@ from core_modelling.config.identities import feature_signature, short
 from core_modelling.config.replay import Entry, signed_off
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
+from core_modelling.libraries import library_version
 from core_modelling.model.calibration import uncalibrated
 from core_modelling.model.family_inputs import check_order
 from core_modelling.reporting.training_views import (
@@ -434,7 +434,8 @@ def _build_result(
         oof.margins, oof.calibration, final.margins,
     )  # fmt: skip
     meta = _stage_meta(opened, data, search, metrics, manifest, env)
-    versions = {library: version(library) for library in LIBRARIES}  # what the numbers depend on
+    # what the numbers depend on
+    versions = {library: library_version(library) for library in LIBRARIES}
     meta |= {"judged_model": oof.judged, "threads": threads, "library_versions": versions}
     signed = signed_off(opened.entries, feature_signature(list(data.X.columns)))
     views = training_views(

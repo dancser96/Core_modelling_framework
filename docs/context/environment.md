@@ -10,7 +10,7 @@ so moving the code inside needs configuration, not code edits.
 |---|---|---|
 | Machines | Windows 11 PC via WSL2 (Ubuntu); MacBook (native) | Internal devcontainer (JupyterLab / VS Code) |
 | Data | **Synthetic only** — generated panels that match the real schema | Real panel on Hive/HDFS |
-| Spark | PySpark 3.4.3 in local mode, Java 11 | Cluster Spark (CDP-style), Hive tables, raw `hdfs://` paths |
+| Spark | PySpark 3.5.8 in local mode, Java 11 | Cluster Spark (CDP-style), Hive tables, raw `hdfs://` paths |
 | Storage | Local filesystem | Local workspace, plus HDFS for registered models and scores |
 | LLM | Claude Code for development | Claude via API or Bedrock, limited tokens, not the newest models |
 
@@ -25,34 +25,35 @@ default framework version, which the use case pins and may raise within the imag
 | Package | Version | Note |
 |---|---|---|
 | Python | 3.11 | Unlikely to move soon |
-| numpy | 2.3.5 | Devcontainer ships 2.3.4; installing FLAML bumps it to 2.3.5 |
+| numpy | 2.4.6 | |
 | pandas | 2.2.3 | |
 | pyarrow | 19.0.1 | |
-| pyspark | 3.4.3 | Needs Java 8/11/17; the bank uses **OpenJDK 11.0.25** |
-| scikit-learn | 1.8.0 | |
-| lightgbm | 4.6.0 | macOS needs `libomp` (Homebrew) |
-| catboost | 1.2.8 | |
-| xgboost | 3.2.0 | macOS needs `libomp` (Homebrew) |
-| flaml | 2.7.0 | Installed as plain `flaml` on top of the devcontainer |
-| shap | 0.50.0 | |
-| scipy | 1.16.2 | Devcontainer package; pinned early because scikit-learn, LightGBM, XGBoost, CatBoost and SHAP pull it in |
-| plotly | 6.3.1 | Devcontainer package; pinned early because CatBoost pulls it in. Bundles plotly.js 3.1.1 (7.x bundles plotly.js 4) |
-| pydantic | 2.12.5 | v2 API only |
+| pyspark | 3.5.8 | Needs Java 8/11/17; the bank uses **OpenJDK 11.0.25** |
+| scikit-learn | 1.9.1 | |
+| lightgbm | 4.7.0 | macOS needs `libomp` (Homebrew) |
+| catboost | 1.2.10 | |
+| xgboost | 3.2.0 | macOS needs `libomp` (Homebrew). Inside the bank it has no package metadata under this name: versions are read from the module (`libraries.py`) |
+| flaml | 2.7.0 | Plain `flaml` |
+| shap | 0.51.0 | |
+| scipy | 1.17.1 | scikit-learn, LightGBM, XGBoost, CatBoost and SHAP pull it in |
+| plotly | 7.1.0 | CatBoost pulls it in. Bundles plotly.js 4.1.1 |
+| pydantic | 2.14.1 | v2 API only |
 | pyyaml | 6.0.3 | |
-| matplotlib | 3.10.8 | |
+| matplotlib | 3.11.2 | |
 
-Newer devcontainer images may move packages forward. When the user reports new versions, update
-this table and `requirements.txt` in the same change and re-run the tests.
+The table holds what the bank's workspace runs (read there on 2026-12-14). Newer images may move
+packages forward: when the user reports new versions, update this table and `requirements.txt`
+in the same change and re-run the tests.
 
 **Also in the standard devcontainer (usable; pin in `requirements.txt` on first use, D-012; scipy,
 plotly and jinja2 are already pinned):**
 
 | Package | Version | Likely use |
 |---|---|---|
-| scipy | 1.16.2 | Synthetic data, statistics (also a scikit-learn dependency) |
+| scipy | 1.17.1 | Synthetic data, statistics (also a scikit-learn dependency) |
 | statsmodels | 0.14.5 | Statistical tests and intervals |
 | seaborn | 0.13.2 | Exploration in notebooks (reports use plotly) |
-| plotly | 6.3.1 | Report charts (D-036) |
+| plotly | 7.1.0 | Report charts (D-036) |
 | jinja2 | 3.1.6 | Required by pandas Styler for styled HTML tables (pinned 2026-11-04, the EDA report) |
 
 **Dev-only tools** (`requirements-dev.txt`, never needed inside the bank): pytest, ruff,
@@ -61,8 +62,8 @@ installs it inside the bank, but `ipykernel` alone doesn't locally (D-013). nbcl
 installed) re-runs a notebook headless and in place (`jupyter execute --inplace <notebook>`; the EDS,
 2026-11-10).
 
-A package that other packages pull in must be pinned even before our code uses it: without the
-pins, pip resolved scipy 1.17.1 and plotly 7.1.0 locally (2026-10-14). The package's own
+A package that other packages pull in must be pinned even before our code uses it: without a
+pin, pip resolves whatever is newest that day. The package's own
 `pyproject.toml` declares what `core_modelling` imports, scipy, plotly and jinja2 among them, with
 ranges that hold the pins, so a wheel installed into the base image from the package index
 imports the reports' modules.
@@ -73,16 +74,17 @@ multi-objective studies and pruning against 5.0 before relying on them.
 
 ## Known compatibility facts
 
-- **Verified in the crunch:** PySpark 3.4.3 + numpy 2.x breaks at import of pandas-on-Spark
-  (`np.NaN` was removed in numpy 2.0). FLAML imports pandas-on-Spark transitively, so
-  `import flaml` crashes. **Fix:** restore the alias (`np.NaN = np.nan`) before any pyspark/flaml
-  import. This is permanent until the bank moves to PySpark ≥ 3.5. The shim belongs in the
-  environment adapter and is imported first by every entry point.
+- **Verified in the crunch on 3.4.3 and again on 3.5.8 (2026-12-15):** PySpark + numpy 2.x breaks
+  at import of pandas-on-Spark (`np.NaN` was removed in numpy 2.0). FLAML imports pandas-on-Spark
+  transitively, so `import flaml` crashes. **Fix:** restore the alias (`np.NaN = np.nan`) before
+  any pyspark/flaml import. The shim belongs in the environment adapter and is imported first by
+  every entry point.
 - **Verified in the crunch:** the HDFS paths are raw `hdfs://…` URIs, not a local mount.
   - `pathlib` collapses `hdfs://` to `hdfs:/`.
   - `pathlib.Path.read_*` and `pickle` can't read HDFS.
-  - Reading or writing HDFS files outside Spark needs the `hdfs dfs` CLI (`-put`, `-get`, `-cat`),
-    which is available internally.
+  - The framework reads and writes HDFS files outside Spark through the Hadoop file library the
+    Spark session holds (`transport.py`, D-144 (a)). The `hdfs dfs` CLI is available internally,
+    and the framework calls no command.
 - **Verified (2026-10-14, local):** FLAML 2.7.0 `AutoML.fit(estimator_list=["lgbm"], custom_hp=...)`
   searches one model family inside our own ranges (partial overrides of the default space work).
   `automl.config_history` keeps only improving trials; a per-trial history needs FLAML's log file
@@ -95,7 +97,7 @@ multi-objective studies and pruning against 5.0 before relying on them.
   columns and moves category columns first), so the saved booster scores raw nulls differently
   from what the search judged: up to 0.40 apart in probability on that frame (checked
   2026-11-11). Training therefore passes `skip_transform=True` on every fit (D-094, T38).
-- **Verified (2026-11-11, local, spike 3):** PySpark 3.4.3 `toPandas()` with pandas 2.2.3 and
+- **Verified (2026-11-11, local, spike 3; on PySpark 3.4.3, not re-run on 3.5.8, where the suite's collects pass):** `toPandas()` with pandas 2.2.3 and
   pyarrow 19.0.1 gives the same values with Arrow on (fallback off, as the session sets it) and
   off for the synthetic mart, holdings, extract and model input. A `date` column arrives as
   Python `datetime.date` objects (object dtype), a decimal as `Decimal` objects, a nullable
@@ -180,10 +182,8 @@ was needed. The design that rests on them is D-144.
   Spark and `pyspark` 3.5.8, Java 11.0.25, Hadoop 3.3.4; numpy 2.4.6, pandas 2.2.3, pyarrow
   19.0.1, scikit-learn 1.9.1, lightgbm 4.7.0, catboost 1.2.10, flaml 2.7.0, shap 0.51.0,
   pydantic 2.14.1, pyyaml 6.0.3, matplotlib 3.11.2, scipy 1.17.1, plotly 7.1.0, jinja2 3.1.6,
-  setuptools 84.0.0, pip 26.2.1. Ten are newer than the pins above, Spark by a minor version
-  and plotly by a major one; the pins move to them in M2.4's first build step (D-144 (f)). They
-  install together on the laptop, and the default suite and the four families' end-to-end
-  runs pass under them unchanged (2026-12-14, a throwaway environment).
+  setuptools 84.0.0, pip 26.2.1. The pins above are these versions since 2026-12-15
+  (D-144 (f)); the default suite and the four families' end-to-end runs pass on them.
 - **`xgboost` imports (3.2.0) but has no package metadata under that name,** so
   `importlib.metadata.version("xgboost")` fails there; which package provides it is
   unverified. A library's version is therefore read from the imported module, and an editable
@@ -204,8 +204,10 @@ All of the following live in one place (the `environment` component) and are dri
 environment file `conf/local/environment.yml` (D-130):
 - Spark session creation and settings (including Arrow)
 - The compat shim
-- The read/write transport (filesystem vs `hdfs dfs`)
-- Root paths for data, models, registry and outputs (per entity where needed, OD-06)
+- The file transport (`transport.py`: the session's Hadoop file library, on the workspace's disk
+  and on HDFS alike, D-144)
+- The roots: `roots.data` (the workspace's disk, the local tier) and `roots.shared` (what leaves
+  the workspace: registered versions and scores); `roots.production` is reserved for M3 (OD-06)
 - Source resolution: logical source → Hive table or path (the synthetic dataset on a laptop), or the
   feature store (OD-26)
 - The report theme file (not built: the environment file's `theme` must stay null; the theme

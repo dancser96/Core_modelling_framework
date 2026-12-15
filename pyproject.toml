@@ -9,22 +9,22 @@ requires-python = ">=3.11"   # develop on 3.11 for bank parity (see docs/context
 dynamic = ["version"]
 # Compatible ranges for consumers of the package. Exact bank-parity pins live in requirements.txt.
 dependencies = [
-    "numpy>=2.3,<3",
+    "numpy>=2.4,<3",
     "pandas>=2.2,<3",
     "pyarrow>=19",
-    "scipy>=1.16,<2",
-    "plotly>=6.3,<7",
+    "scipy>=1.17,<2",
+    "plotly>=7.1,<8",
     "jinja2>=3.1,<4",   # pandas' Styler, which renders every report table, needs it
-    "pyspark>=3.4,<4",
-    "scikit-learn>=1.8,<2",
-    "lightgbm>=4.6,<5",
+    "pyspark>=3.5,<4",
+    "scikit-learn>=1.9,<2",
+    "lightgbm>=4.7,<5",
     "catboost>=1.2,<2",
     "xgboost>=3.2,<4",
     "flaml>=2.7,<3",
-    "shap>=0.50",
-    "pydantic>=2.12,<3",
+    "shap>=0.51",
+    "pydantic>=2.14,<3",
     "pyyaml>=6",
-    "matplotlib>=3.10,<4",
+    "matplotlib>=3.11,<4",
 ]
 
 [tool.setuptools.dynamic]
@@ -41,10 +41,11 @@ markers = [
     "acceptance: the modelling chain's tests on the dev preset (skip: -m 'not slow and not acceptance')",
 ]
 addopts = "-m 'not slow'"  # a later `-m slow` on the command line overrides it
-# PySpark 3.4.3's own imports (typing.io, distutils' LooseVersion); the pin can't change them
+# PySpark 3.5.8's own calls (distutils' LooseVersion, pandas' is_categorical_dtype); the pin
+# can't change them
 filterwarnings = [
-    "ignore:typing.io is deprecated:DeprecationWarning:pyspark.*",
     "ignore:distutils Version classes are deprecated:DeprecationWarning:pyspark.*",
+    "ignore:is_categorical_dtype is deprecated:DeprecationWarning:pyspark.*",
 ]
 
 [tool.ruff]

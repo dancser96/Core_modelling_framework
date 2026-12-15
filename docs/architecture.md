@@ -47,7 +47,7 @@ them in order (D-028).
 | **register** | Local run + the feature sign-off (its one gate, D-033) | Registered version (immutable, hashed) | [lifecycle](components/lifecycle.md) |
 | **promote** | Registered version + approved PR | Promotion record + verified deployment bundle | [lifecycle](components/lifecycle.md) |
 | **deploy** | Promoted bundle, run by the change-request process | Production copy (by default retrained on the same data definition before it scores, D-052) + production record | [lifecycle](components/lifecycle.md) |
-| **inference** | Production (or pinned registered) model + a period | Batch-scoped scores + manifest | [inference](components/inference.md) |
+| **inference** | Registered versions (each use case's newest, or pinned) + a period, in the sandpit; production's models from M3 | Batch-scoped scores + the batch's record | [inference](components/inference.md) |
 | **monitoring** | Scores, inputs, drift reference, matured labels, baselines | Monitoring tables + report | [monitoring](components/monitoring.md) |
 
 **Cross-cutting pieces:**
@@ -143,8 +143,8 @@ stage are tabulated in [dataset](components/dataset.md).
 
 ## 5. Model lifecycle
 
-`training → LOCAL → register → REGISTERED → promote → deploy → PRODUCTION`. Inference reads
-production (or a pinned registered version); local models only in dev mode. Gates, sign-off, the
+`training → LOCAL → register → REGISTERED → promote → deploy → PRODUCTION`. Inference scores
+registered versions only, never a local run (D-143); production's models come with M3. Gates, sign-off, the
 change-request path and the open questions are owned by [lifecycle](components/lifecycle.md).
 
 - **Identities** (D-052, D-088, D-094, D-139): the config hash, the `data_definition_hash`, the
@@ -154,7 +154,7 @@ change-request path and the open questions are owned by [lifecycle](components/l
   - `run_id` = the run number (`r007`), a running number per use case; the hashes the run was
     built from are fields of its `run.json`
   - `feature_signature`, `recipe_hash` and `model_hash`; a retrain in production is one more fit
-    of a recipe, linked to its evaluated parent by `parent_run_id`
+    of a recipe (the link to its evaluated parent is M3's)
   - model key = (entity, domain, use case, split), with split = `all` in Phase 2
   - `scoring_batch_id`
   - code version = framework version + use-case repo commit
@@ -168,7 +168,7 @@ change-request path and the open questions are owned by [lifecycle](components/l
   nor a longer window) before it scores, so the parameters differ only because production data
   differs from sandpit data; deploying the fitted model without a retrain is also allowed. A
   Phase 2 production retrain keeps the window and the clients; only the inference period moves,
-  since inference always runs on the latest period. Before it scores, it passes the production
+  since inference scores the period it is given. Before it scores, it passes the production
   retrain check against its evaluated parent (label-free agreement on the inference period, its
   test-split AUC and calibration per window period, and per-period rows and positive events
   against the parent's EDA artifact, within tolerances declared in the config, never on the
@@ -179,8 +179,8 @@ change-request path and the open questions are owned by [lifecycle](components/l
   comes later (D-052). Whether production has the data and compute, determinism and what
   "deployed" records stay open with the platform / MLOps team in M4 (OD-27).
 - **A DS session never writes to production** (D-033).
-- **Manifests** link a scoring batch to the models that produced it (`run_id` + `model_hash`).
-  Reproduction verifies the hash before loading.
+- **The batch's record** (`_batch.json`) links a scoring batch to the versions that produced it;
+  reproduction verifies the hash before loading ([inference](components/inference.md)).
 - Production paths are separate from the sandpit (D-033, D-051); the folder layout per entity ×
   domain is open (OD-06), so path construction stays in the environment adapter.
 
@@ -207,7 +207,7 @@ change-request path and the open questions are owned by [lifecycle](components/l
 - **Automated / production:** `python -m core_modelling run <config> [<config> …] [--stages …]`
   (several configs share one model input, D-131; an empty list is refused, and without an
   entity argument so are configs whose entity lists differ) and the matching Python API, plus
-  separate `register`, `promote` and `deploy` commands, and `decide`, which records a person's
+  separate `register` and `registered` (specified, M2.4), `promote` and `deploy` commands, `infer` and `init` (specified, M2.4), `check` (the environment check), and `decide`, which records a person's
   decision,
   the feature sign-off (D-031) and a `revert` included, as an audit-log entry (D-125).
   Scheduling, if any, calls the CLI.
@@ -227,7 +227,7 @@ change-request path and the open questions are owned by [lifecycle](components/l
 - **Domains, entities, sources:** configuration only; never names in code; no data merged across
   entities (D-034).
 - **Scale:** Spark prunes and samples, training is single-node on the collected sample, and scoring
-  runs in Spark ([dataset](components/dataset.md) explains when that stops being enough).
+  runs in Spark executors or, in driver mode, on the driver in chunks ([dataset](components/dataset.md) explains when that stops being enough).
 - **Defaults:** the automation level and the declared decision drive defaults explicitly;
   population size and positive rate inform them, with no hidden magic.
 
@@ -245,8 +245,8 @@ follow the data. Details: [reporting](components/reporting.md), [evaluation](com
 One module owns:
 - the Spark session
 - the compat shim
-- the transport (filesystem vs `hdfs dfs`; M2.4)
-- path construction, per tier and use case (the root is the entity's area, D-136)
+- the transport (the session's Hadoop file library, on the workspace's disk and on HDFS alike; built, M2.4 step 1) and driver mode (D-144)
+- path construction, per root (`data`, `shared`) and use case (the root is the entity's area, D-136)
 - source resolution per entity (logical source → a parquet path or table, or the feature store:
   OD-26)
 - the report theme location (not built yet: the environment file's `theme` stays null)
@@ -265,10 +265,14 @@ built.
 - `src/core_modelling/`
   - `__init__.py`: version
   - `__main__.py`: CLI entry: `run` and `decide` (M2.1), `runs`, `show-run` and `decide --sign-off`
-    (M2.3); `register`, `promote`, `deploy` later
+    (M2.3), `check` (M2.4 step 1); `register`, `registered`, `infer` and `init` specified for M2.4; `promote`, `deploy` later
     (§7; [run modes](components/run_modes.md) owns the list)
   - `_compat.py`: numpy/PySpark compat shim, imported first by `__init__.py` (T1)
-  - `environment.py`: the environment file's schema, `get_spark_session`, source reading, paths
+  - `environment.py`: the environment file's schema, `get_spark_session`, source reading, paths, `spark_path`
+  - `transport.py`: files read, written, listed, copied, renamed and removed through the Hadoop file library the session holds, on the disk and on HDFS (built, M2.4 step 1)
+  - `libraries.py`: `library_version`, a library's version read from the imported module (built, M2.4 step 1)
+  - `environment_check.py`: `check_environment`, what a notebook or the CLI's `check` shows of a workspace, one row per check (built, M2.4 step 1)
+  - `use_case_init.py`: the CLI's `init`, a new use case's folder (specified, M2.4)
   - `config/`: `schema.py` (the Pydantic models, one per section), `levels.py` (`LEVEL_DEFAULTS`),
     `migrations.py`, `identities.py` (the hashes), `replay.py` (the entry model, the
     operations, replay, `open_flags` and `held_features`, `check_resolved` (a loaded config
@@ -292,7 +296,7 @@ built.
     Inference all read through it (D-129)
   - `target_factory.py`: `build_targets`, `load_targets`, `target_lineage`, `run_target_factory`
     and its `TargetSummary` (the per-period summary and the occurrences per period)
-  - `dataset/`: `panel.py` (the build side: sources joined, one target column per use case, and
+  - `dataset/`: `scoring_rows.py` (`build_scoring_rows`: one period's eligible feature rows for Inference; specified, M2.4), `panel.py` (the build side: sources joined, one target column per use case, and
     `join_definition`, the definition the model input is keyed by; the read side,
     `prepare_panel`: eligibility, candidates, contract, split), `eligibility.py`
     (who is in: the eligibility steps, the modelling tags, the candidates), `split.py` (the
@@ -376,8 +380,8 @@ built.
       and `report.py` (the compatibility table and the page);
     - `records/`: `card.py` (`check_card_inputs`, `build_card`: the model card's facts),
       `drift_reference.py` (Monitoring's yardstick and its sidecar) and `meta.py`
-  - `lifecycle/`: register, promote, deploy, registry records
-  - `inference/`: scoring, batch outputs, manifests
+  - `lifecycle/`: `versions.py` (next version, publish, open, list; specified, M2.4) and `register.py` (`register`; specified, M2.4); promote, deploy and registry records later (M3)
+  - `inference/` (specified, M2.4 step 3): `checks.py` (type conversion, the period's position, the scores' description, the comparison with training), `batch.py` (the batch id, the scores table, publishing, `find_batch`) and `run.py` (`run_inference`)
   - `monitoring/`: health, drift, outcome joins, impact vs baselines
   - `reporting/`: `html.py` (the renderer, plotly.js embedded once; the stage writes the page
     with its artifacts), `charts.py` (the chart primitives with the chart rules), `blocks.py`
@@ -386,7 +390,7 @@ built.
     Training), `training_views.py` (Training's views: the search, selection, calibration and
     sign-off blocks notebook 04 shows and Evaluation's report reuses), `model_charts.py` (the model results report's charts: ROC, precision-recall,
     capture, reliability, score distribution, a metric by period, predicted against observed),
-    `card.py` (`render_card`: the model card's page, tables only)
+    `card.py` (`render_card`: the model card's page, tables only; the one-page card specified, M2.4)
 - `conf/base/`: `cc_acquisition.yml`, `td_acquisition.yml`, `TEMPLATE.yml`,
   `environment.example.yml`
 - `synthetic/`: dev-only synthetic data package (top level; not part of `core_modelling`)
@@ -410,7 +414,7 @@ M2.1 makes these public (D-024): `load_config`, `load_environment`,
 CLI commands `run` and `decide`; the table lists them all (M2.1 is built, 2026-10-27). M2.2 adds `StageResult` (built), `run_eda` and the four exploration functions (built 2026-11-04, review 2 applied 2026-11-05) and `run_feature_checks` (built 2026-11-06)
 (D-137). M2.3 adds the functions in the 0.4.0 rows of the table below; a row marked 0.5.0
 names what changed then. Planned beyond: one function per later stage and the CLI
-commands `register`, `promote` and `deploy`. Signatures: [config](components/config.md#interface),
+commands `promote` and `deploy` (`register` is specified for M2.4). Signatures: [config](components/config.md#interface),
 [environment](components/environment.md#interface),
 [target factory](components/target_factory.md#interface), [dataset](components/dataset.md#interface).
 The frames and the model input are what a DS explores in a notebook copy, which is why
@@ -437,6 +441,10 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 | `run_training` (each call trains a new numbered run); CLI `run <config>… --stages training`: at `autonomous` it first runs a missing EDA or Feature Checks (D-132); `--stages training evaluation` trains a new run and evaluates it | `core_modelling.training`, `python -m core_modelling run` | 0.4.0 (built 2026-11-16, M2.3 major step 2; [training](components/training.md)) |
 | `run_evaluation(cfg, entity, env, spark, run=None) -> StageResult` (`run` names the trained run, else the latest of the data definition; writes `evaluation/` whole), `compare_runs(cfg, entity, env, spark, run_a, run_b) -> dict[str, pd.DataFrame]` (small tables; writes nothing) | `core_modelling.evaluation` | 0.4.0 (built 2026-11-17, M2.3 major step 3; [evaluation](components/evaluation.md)) |
 | `check_card_inputs(run_folder, resolved) -> RunFolder` (refuses a run folder the model card cannot be built from, through the run folder's contract; returns what it read as a `RunFolder`, the type defined in `core_modelling.run_artifacts`) | `core_modelling.evaluation.records.card` | 0.4.0 ([evaluation](components/evaluation.md#interface)); returns `RunFolder` 0.5.0; the module moved from `core_modelling.evaluation.card` in 0.6.0, in place, no alias (D-007 (c)) |
+| `check_environment(env, spark) -> pd.DataFrame` (one row per check with its result and what the result decides); CLI `check` | `core_modelling.environment_check`, `python -m core_modelling check` | 0.7.0 (built 2026-12-15, M2.4 step 1; [environment](components/environment.md#the-environment-check)) |
+| `register(cfg, entity, env, spark, run, note=None) -> dict`, `list_registered(env, spark, use_cases=None) -> pd.DataFrame`, `fetch_registered(env, spark, use_case, version, to) -> str`; CLI `register`, `registered` | `core_modelling.lifecycle`, `python -m core_modelling` | 0.7.0 (specified 2026-12-15, M2.4 step 2; [lifecycle](components/lifecycle.md)) |
+| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame`, `read_scores(env, spark, use_cases, period=None) -> DataFrame`; CLI `infer` | `core_modelling.inference`, `python -m core_modelling infer` | 0.7.0 (specified 2026-12-15, M2.4 step 3; [inference](components/inference.md)) |
+| CLI `init` (a new use case's folder: its config from the template and its notebook copies) | `python -m core_modelling init` | 0.7.0 (specified 2026-12-15, M2.4 step 4) |
 | `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 
 ## Artifact inventory
@@ -460,12 +468,37 @@ docs).
 | Model bundle (`bundle/`: the model file, `bundle.json`, `manifest.json`) | [model bundle](components/model_bundle.md) | `bundle_schema_version`, `manifest_schema_version`, the encoder's `schema_version` | `write_bundle` (Training) | Evaluation, Inference, `register` | built (M2.3 step 1); plain data, never pickle; `model_hash` recomputed and checked at every load |
 | Per-run ledger (`ledger_run.parquet` + `_ledger_run.json`) | [feature ledger](components/feature_ledger.md) | `ledger_run_schema_version` (5: the `unused` rule's columns; 4 the prune columns are means over the pruning's ten draws, and the floor runs before the cluster rule) | Training, once | Evaluation, the sign-off view, the model card | built 2026-11-16 (M2.3 step 2); never rewritten; another version is refused |
 | Run copy of EDA and Feature Checks output (`analysis/`: `ledger.parquet`, EDA's `cells`, `edges`, `bins`, `levels`, `_analysis.json`) | [training](components/training.md#what-training-writes) | `analysis_copy_schema_version` (1, in `_analysis.json`; the EDA and ledger versions beside it are provenance, never checked) | Training (`save_analysis`: exactly the frozen `ANALYSIS_COLUMNS`) | Evaluation, the drift reference, the card (`read_analysis_copy`, the only reader) | built 2026-11-16 (M2.3 step 2); an EDA rerun or an EDA schema bump never changes an older run; a copy of another version, or without one, is refused: train the run again |
-| Run folder as a whole (`run.json`, `bundle/`, `training/`, the per-run ledger, `analysis/`) | [model bundle](components/model_bundle.md#the-run-folders-contract) | each piece's own | Training | every later stage, through `open_run_folder` | the contract (the keys, nested keys and table columns a later stage reads) is checked once when a run is opened; the golden run folder (`tests/data/golden_run/`) is read by every version's tests: regenerated at each format bump until 1.0, frozen from 1.0, each later format version adding its own folder with its reader; a Spark test checks that the writers still write its format, so a format cannot change under an unchanged version ([test harness](components/test_harness.md#the-golden-run-folder)) |
+| Run folder as a whole (`run.json`, `bundle/`, `training/`, the per-run ledger, `analysis/`) | [model bundle](components/model_bundle.md#the-run-folders-contract) | each piece's own | Training | every later stage, through `open_run_folder` | the contract (the keys, nested keys and table columns a later stage reads) is checked once when a run is opened; the golden run folder (`tests/data/golden_run/`) is read by every version's tests: regenerated at each format bump until 1.0, frozen from 1.0, each later format version adding its own folder with its reader; a Spark test checks that the writers still write its format, so a format cannot change under an unchanged version ([test harness](components/test_harness.md#the-run-folders-contract)) |
 | Training artifacts (`training/`: `training.json`, `tables/` (six), `flaml_<family>.log`, `log.json`, `resolved_config.yml`) | [training](components/training.md#what-training-writes) | `schema_version` (5: `drop_refit`'s `level`, the `unused` rule's rows; 4 the `selection` table's `hits` and `client_hits`, the rules' order; another version is refused: rerun the stage) | `run_training`, last (the commit marker) | Evaluation, `list_runs`, `show_run`, the sign-off view | built 2026-11-16 (M2.3 step 2); a run without it is listed as incomplete; all-null text and list columns are written as parquet type `null` (T44) until the tables get typed schemas before 1.0 |
 | Evaluation artifacts (`evaluation/`: `evaluation.json`, `tables/`, `scores/` (the scores table), `report.html`, `model_card.json`, `model_card.html`, `log.json`, `resolved_config.yml`) | [evaluation](components/evaluation.md#what-evaluation-writes) | `schema_version` (4: `level` in `permutation_importance` and the carried `training_drop_refit`; 3 the warnings as records, the permutation and effects columns; another version is refused: rerun the stage) | `run_evaluation`, `evaluation.json` last (the commit marker) | `compare_runs` (the stored scores), `list_runs` and `show_run` (only whether `evaluation.json` exists and its flat `summary`), Monitoring | built 2026-11-17 (M2.3 step 3); written whole by each run; a rerun never touches `training/`, `bundle/` or the per-run ledger |
 | Model card (`model_card.json`, `model_card.html`) | [reporting](components/reporting.md) | `schema_version` (`CARD_SCHEMA_VERSION` = 2: `data.rows_pooled` and `data.rows_validation_test_clients`; inside the json) | `build_card` and `render_card`, written by Evaluation | `register` (M2.4) | built 2026-11-17 (M2.3 step 3); facts only, no sentence; sign-off and lifecycle stay empty until `decide` and `register` fill them |
 | Drift reference (`drift_features`, `drift_edges`, `drift_scores` under `evaluation/tables/`, with the sidecar `evaluation/_drift_reference.json`) | [monitoring](components/monitoring.md) | `drift_reference_schema_version` (2: every scored test row in the score side, the sidecar; in the sidecar with `model_hash`, `run_id`, `framework_version`, `written_at`; also in `evaluation.json`) | Evaluation | Monitoring | built 2026-11-17 (M2.3 step 3); no reader until Monitoring is built, which must check the version; belongs to the run's `model_hash`; replaced by a re-evaluation, so `register` taking a snapshot of it is planned for M2.4 ([evaluation](components/evaluation.md#what-evaluation-writes)) |
 | Scores, registry records, monitoring tables | their owner docs | `schema_version` (+ `framework_version` on shared-table rows) | their stages (M2.2–M2.4, M4) | later stages, monitoring | D-007 (b): rows only gain nullable columns within a major version |
+
+**A fact that several JSON files hold has one owner** (reviewed 2026-12-15 over all sixteen
+JSON files the package writes; the removals are built in M2.4 step 2). A reader takes the fact
+from the owner; a copy stays only where the table says why.
+
+| Fact | Owner | Copies that stay, and why |
+|---|---|---|
+| A run's number | the run folder's name and `run.json` | the stage records, the per-run ledger's sidecar and the audit log, all local. It leaves the manifest, the card and the drift reference's sidecar, which travel into a version (D-142 (c)) |
+| A run's input (`data_definition_hash`, `config_hash`, `resolved_input_hash`, `replayed_to`, `hash_version`) | `run.json` | each stage record holds its own run's input, which for EDA, Feature Checks and Evaluation can differ from the run's; the manifest holds the model's |
+| The model (`model_hash`, `recipe_hash`, the feature signature) | `manifest.json` | `evaluation.json` (the model it scored, checked against the bundle); the card prints them; `registration.json` freezes them and is verified against the manifest at every open |
+| The final features, the encoder, the task, the family | `bundle.json`, top level | `recipe` repeats them as what a retrain repeats, and the writer refuses a difference; `training.json`'s list is compared when the run is opened |
+| The training settings, their digest, the client split | `run.json` | `training.json` (`settings`) |
+| The EDA and Feature Checks runs a model was trained against | `run.json` (`analysis`) | `_analysis.json` (`runs`), the copy's own stamp; removed from `training.json` and `_ledger_run.json` |
+| When the model was trained | the manifest's `written_at` | `evaluation.json` and the card take `trained_at` from it; `registration.json` freezes it |
+| Sampling | `recipe.sampling` holds the spec, `training.json` what happened | two facts, not one |
+| Training's metrics, warnings and seconds | `training.json` | `evaluation.json` and the card, so the report and the card are built from one record each |
+| The sources read and their digest | each stage record, for its own read | `run.json` (`sources_digest`), which later stages compare |
+| Library versions | `bundle.json` (`library_version`: the model's library, compared at scoring) | `training.json` (`library_versions`: all six, as provenance) |
+| A registered version's identity | `registration.json` | the manifest (verified against it), the card (printed) |
+
+Removed in M2.4 step 2, besides the run's number above: `bundle.json`'s `output_columns` (a
+constant nothing reads; the code's list is the rule) and the card's `parent_metrics` (it comes
+back with the production retrain, M3). Keys of the local stage records that no code reads
+(`log.json`, `search_space`, `pruning`, `judged_model`, `threads` and the like) stay: the helper
+notebooks print them and they are the stage's own account of what it did.
 
 ## Data folders
 
