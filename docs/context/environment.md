@@ -162,6 +162,34 @@ multi-objective studies and pruning against 5.0 before relying on them.
   - the cells collected to the driver grow with the periods and the replicates: per replicate,
     at 1M rows over 12 periods, about 6,900 per-period cells and 700 pooled.
 
+## Seen inside the bank (2026-12-14)
+Two typed cells the EDS ran in a workspace notebook, and the crunch's session settings; no zip
+was needed. The design that rests on them is D-144.
+- **Spark runs on the workspace machine.** The master is `local[*]`: all 64 tasks of a probe
+  ran on the workspace's own host, with its Python (3.11.13) and every model library. Settings
+  for executors start nothing there. The crunch's session ran in a 10 GB driver with the Java
+  stack size raised (`-Xss1G`) and a 10 GB result limit, all set by the session itself.
+- **The machine is shared:** several Spark sessions ran on it at once in the crunch, so a
+  session's cores and the model libraries' `threads` are set, not left at "all".
+- **The default file system is HDFS.** A path without a scheme is the user's HDFS home, not
+  the workspace's disk. HDFS is authorised by Ranger, and a refused write names the user, the
+  access and the folder.
+- **The Hadoop library through the session works on HDFS:** a create without overwrite and a
+  rename that refuses an existing name both raise `FileAlreadyExistsException`.
+- **The versions the workspace runs** (a third typed cell, the same day): Python 3.11.13,
+  Spark and `pyspark` 3.5.8, Java 11.0.25, Hadoop 3.3.4; numpy 2.4.6, pandas 2.2.3, pyarrow
+  19.0.1, scikit-learn 1.9.1, lightgbm 4.7.0, catboost 1.2.10, flaml 2.7.0, shap 0.51.0,
+  pydantic 2.14.1, pyyaml 6.0.3, matplotlib 3.11.2, scipy 1.17.1, plotly 7.1.0, jinja2 3.1.6,
+  setuptools 84.0.0, pip 26.2.1. Ten are newer than the pins above, Spark by a minor version
+  and plotly by a major one; the pins move to them in M2.4's first build step (D-144 (f)). They
+  install together on the laptop, and the default suite and the four families' end-to-end
+  runs pass under them unchanged (2026-12-14, a throwaway environment).
+- **`xgboost` imports (3.2.0) but has no package metadata under that name,** so
+  `importlib.metadata.version("xgboost")` fails there; which package provides it is
+  unverified. A library's version is therefore read from the imported module, and an editable
+  install inside is made with `--no-deps`.
+- **`optuna` is not installed;** nothing in 0.x imports it.
+
 ## Change requests
 
 Every production change goes through a change request (`docs/components/lifecycle.md`). The first

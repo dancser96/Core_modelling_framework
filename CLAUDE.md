@@ -168,9 +168,10 @@ use case and its production model working. Simplicity never justifies a silent b
 pinning doesn't relax this. The promise is about outputs (D-007): what a version writes or saves
 (shared tables, configs, bundles, artifacts) stays similar and readable; internals change freely.
 The 0.x pre-release promises nothing; shared formats freeze from release 1.0's first row in the bank.
-Until user testing of the pre-release is under way, a change to a config shape or an artifact
-format is made in place, with no version bump and no migration; from then on the procedure below
-applies in full (D-007 (c)).
+Until release 1.0, a change to a config shape or an artifact format is made in place, with no
+version bump and no migration: the use cases worked inside the bank on the pre-release stay on
+the version moved in, which takes only fixes that move no hash and no stored format. From
+release 1.0 the procedure below applies in full (D-007 (c)).
 
 - **Public API** = the functions listed in `docs/architecture.md` §Public API. Everything else is
   private (`_name`) and can change freely.
@@ -229,8 +230,8 @@ applies in full (D-007 (c)).
   stating what was chosen (D-032).
 - **Lifecycle tiers: local → registered → production.** register, promote and deploy are explicit,
   gated steps, separate from inference. A DS session never writes to production: deploy runs through
-  the change-request process (D-033). Inference consumes registered/production models only (local
-  models only in dev mode).
+  the change-request process (D-033). Inference consumes registered/production models only; an
+  unregistered run is scored only by Evaluation (D-143).
 
 ---
 

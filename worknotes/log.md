@@ -2,6 +2,154 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-11 → 2026-12-14 — The Phase 2 plan re-drawn: M2.4 is the bank build
+- 2026-12-11, the EDS's direction: the business wants the crunch's insights refreshed within
+  weeks. Three stages: (1) the next build wraps the code up for the bank, not an official
+  release: it redoes what the crunch did and a few data scientists try it, with a proper
+  inference part and a register part (to HDFS) and nothing of productionisation; (2) the EDS
+  works inside the bank on the ten use cases while the remaining parts of 1.0 are built;
+  (3) one more sweep of the backlog, then the plan for release 1.0.
+- `docs/roadmap.md` redrafted: the three stages, milestones M2.4 (the bank build), M2.5 (in the
+  bank), M3 and M4 (the 1.0 build-out; M3 takes `promote`, `deploy`, the production tier, the
+  monitoring frame, the exit points and the calibration checks), M5 (the sweep and release 1.0,
+  dated when M4 closes). M5a and M5b are gone; M3 and M4 keep their meaning, so the component
+  docs' references hold. OD-08 and OD-23 moved to medium-term.
+- M2.4's exact scope (roadmap → "M2.4: the bank build"): eight pieces (transport, Spark-side
+  tables, driver mode, register, inference, the overview across use cases, for users, before
+  the move), a left-out table saying where each item goes, four done-when points, four major
+  steps.
+- Found while sizing it, all in the scope:
+  - on a cluster Spark cannot write to the workspace's local disk, so `save_model_input` and
+    Evaluation's scores table as built would fail inside the bank (pieces 1 and 2);
+  - Evaluation runs Python on executors in three places (`score_spark`, the explanation counts,
+    the baseline position); the crunch never did, the bank's executors are unverified and 0.x
+    is not in their image (piece 3);
+  - of the test hardening the EDS decided on 11-24 for "before the move" (OD-29), neither the
+    pinned draws nor the level-factor hash is built: the bootstrap still uses pandas' hash
+    (piece 8).
+- Open, asked with defaults (the roadmap's "Open points of this scope" holds them): Q789 where
+  0.x keeps its artifacts inside the bank (default: the crunch's layout, the local tier in the
+  workspace, which replaces D-136's "every artifact at once"); Q790 driver mode built without
+  waiting for a check inside (default: yes); Q791 what an upgrade of 0.x inside must keep
+  (default: the use cases stay on 0.7.x, fixes only, no migration before 1.0); Q792 the ten use
+  cases' rollup features (default: read from the crunch's panel or the mart, nothing built);
+  Q793 the dates (default: M2.4 12-14 – 12-23, the move at its close, M2.5 to about the end of
+  January, release 1.0 dated when M4 closes).
+- 2026-12-11, the EDS's answers to Q789–Q793, applied (the record with each question as asked
+  is `worknotes/m2_4_bank_build/answers.md`): the crunch's storage layout, with the reports
+  also saved to HDFS with the registered version (D-136 edited); the driver mode is built
+  without waiting; nothing migrates before 1.0 and the use cases inside stay on 0.7.x (D-007
+  (c) and `CLAUDE.md` §2 edited); no rollup features; the dates stand as yardsticks. The
+  roadmap's "open points" are folded into the scope.
+- 2026-12-11, M2.4's design round opened: nine research pieces sent out (three on the repo's
+  own code, five on best practice, one sweep across the docs), all on Opus; the questions
+  continue from Q794.
+- 2026-12-11, the research is in and round 1 is asked: Q794 to Q846 in
+  `worknotes/m2_4_bank_build/questions.md`, with the facts and the sources they rest on.
+  Nothing is built and no owner doc changed.
+  - Findings that change the scope's wording: the `hdfs dfs` commands cannot claim a version
+    number exclusively and nest a folder put onto an existing one, while the Hadoop API through
+    the session's JVM can and runs on local paths too (Q798); on a cluster a bare path means
+    HDFS to Spark and the local disk to Python, so Evaluation's scores table needs a root of
+    its own (Q799, Q800, Q803); a plain `manifest.json` among score files breaks every reader
+    (Q831).
+  - Findings in the code: a sign-off survives a later exclusion or flag and covers a
+    same-name run under other kinds or constraints (Q810); no function gives one period's
+    eligible rows without labels and the split; a category arriving as a number scores as
+    `__other__` for every row (Q827); a source lacking the scored period scores as nulls
+    (Q826); the stored resolved config is never compared with `run.json`'s hash (Q813).
+  - Found beside it: notebooks 04 and 05 are committed with outputs and home paths, so
+    `test_notebooks_are_committed_without_outputs` fails on HEAD (Q844).
+- 2026-12-14, round 1 answered and round 2 asked (Q847 to Q865). The answers are recorded as
+  asked in `m2_4_bank_build/answers.md`; the owner docs take both rounds in one batch when
+  round 2 closes.
+  - Settled by the EDS: nothing is cut from the scope; one HDFS root beside `roots.data`, of
+    the same shape, in place of three keys; inference scores registered versions only, and
+    there is no dev mode; a run is registered as it was trained, with later log entries named
+    in a warning, not refused; all four reports travel with a version; a type that converts
+    without loss is converted and warned about at scoring; what passed is published when one
+    use case fails (the dilemma kept as OD-30); 0.x runs from a branch, with no packaging;
+    removing a version's folder retires it (a `retire` command on the Phase 3 wishlist).
+  - Settled by the EDS with the LDS: the scores are laid out use case first, earlier batches
+    are kept, and the framework builds no Hive table over them (OD-18 updated).
+  - Found while preparing round 2: the per-task table holds two target rules, `flag_goes_up`
+    and `forward_sum`, so a retention target (a flag going down) and a threshold on a forward
+    count cannot be written in a config (Q847); only one crunch config left the bank, so the
+    other nine cannot be checked here.
+  - Checked on local Spark: the two cells the EDS can type inside the bank (the Hadoop file
+    API through the session; the executors' Python); `period=`/`scoring_batch_id=` folders
+    read back as a date and a text column; pyarrow fails when the files hold those columns too.
+  - Done on the EDS's word: the outputs of notebooks 04 and 05 cleared (65 and 183); the
+    notebook test passes.
+  - The EDS on the round: the questions pointed ahead to later ones, which made ordered
+    reading hard. Round 2 is ordered so that none does, and each says what it is about.
+- 2026-12-14, round 2 answered the same day and round 3 asked (Q866 to Q873); recorded in
+  `m2_4_bank_build/answers.md`. The owner docs wait for round 3.
+  - Settled by the EDS: all ten targets are `flag_goes_up`, and `flag_goes_down` is added for
+    churn; the Hadoop library alone as the transport; versions `v001`… per use case, never
+    named after or counted by runs; a version names no local run; the sign-off match takes
+    kind, level order and direction; Training copies the EDA and Feature Checks reports; one
+    optional table override per scoring call; `product` and `activity` optional in the config;
+    the scores' id column set in the environment file, default `cif_id`; a failed use case is
+    printed, not stored; the overview is left out, a printable one-page model card is to be
+    designed instead.
+  - Seen inside the bank (the two cells, run by the EDS): a second create and a rename onto an
+    existing folder are both refused; a path without a scheme is the user's HDFS home; the
+    result limit is 10 GB; every one of 64 tasks ran on the workspace machine, with Python
+    3.11.13 and all seven libraries, four of them newer than the pins (read from a photo:
+    numpy 2.4.6, scipy 1.17.1, lightgbm 4.7.0, catboost 1.2.10).
+  - Open, round 3: whether the session's master is local, which would keep Evaluation's table
+    in the run folder and every run number off HDFS (Q866); a second pass of cell A that
+    failed at `mkdirs` (Q867); the pins (Q868); how the package is imported inside (Q869);
+    run numbers inside the files a version copies (Q870); the period folder (Q871); the
+    scores' columns (Q872); when the one-page card is designed (Q873).
+- 2026-12-14, round 3 answered: the design rounds are closed. The build plan waits for the
+  EDS's word.
+  - Settled by the EDS: the session's master inside the bank is `local[*]`, so Evaluation's
+    table stays in the run folder and no run number reaches HDFS; the pins follow the
+    workspace's versions; reports and the card stop printing run numbers, and the audit log is
+    the one file in a version that names runs; the scores keep the `period=` folder; fourteen
+    columns; the one-page model card is built in M2.4 in a simple version.
+  - Found: the crunch's session set five `spark.executor.*` keys that start nothing under a
+    local master, so it ran in its 10 GB driver; the three settings that act (driver memory,
+    the result limit, the Java stack size) pass through the environment file as it is (run on
+    local Spark). Cell A's failed second pass was a permission error on a folder that did not
+    exist, not the transport.
+  - Into the owner docs: D-142 (register), D-143 (inference and the scores; OD-18 closed and
+    its row deleted), D-144 (the bank environment); D-016, D-091, D-111, D-125, D-128, D-136
+    and D-137 edited in place; the roadmap's scope (nine pieces: the overview out, the
+    one-page card and `flag_goes_down` in), its done criteria and first-day checks;
+    `CLAUDE.md` §3 loses "dev mode"; `docs/context/environment.md` → "Seen inside the bank".
+    The component docs take the design with the build.
+  - Open: the workspace's versions (cell C in `m2_4_bank_build/questions.md`) and the content
+    of the one-page card (Q874).
+- 2026-12-14, the workspace's versions arrived, Q874 took its default, and the EDS asked for
+  the build plan (not the build).
+  - Found in cell C's output: the bank runs **Spark 3.5.8**, not the pinned 3.4.3, and ten
+    libraries are newer than the pins (plotly by a major version). `xgboost` imports there but
+    has no package metadata under that name, so every Training run would have stopped at
+    `importlib.metadata.version("xgboost")`: the build reads a library's version from the
+    imported module. The table is in `m2_4_bank_build/answers.md` → "After round 3", the facts
+    in `docs/context/environment.md` → "Seen inside the bank".
+  - Checked: the workspace's versions install together in a throwaway environment on the
+    laptop and the package imports under them. Under them the default suite passes unchanged
+    (1,377 passed, none failed, 26 min 17 s) and the four families train end to end with the
+    bundle's round trip (4 passed, 14 min 48 s). Not run: the eleven canonical-size synthetic
+    checks. The laptop's `xgboost` has its metadata, so the failing version call is not
+    reproduced outside. The repo's `.venv` and pins are untouched.
+  - The plan: `worknotes/m2_4_bank_build/plan.md`, waiting for approval. Four major steps, each
+    a batch with its own chat (the spec and the ground; the records and register; inference;
+    for users and the move), 32 minor steps, the plan's defaults A183–A199. The pins move in
+    its first minor step; `requirements.txt` is untouched until then.
+- Why: the EDS's message of 12-11; the plan of 11-10 could no longer hold its dates.
+- Files: `docs/roadmap.md`, `docs/decisions.md`, `docs/glossary.md`, `docs/context/project.md`,
+  `docs/UPDATES.md`. Left for M2.4's doc sync: "December pre-release" in `CLAUDE.md` §7,
+  `config.md`, `eda.md`, `feature_checks.md`, `tests/README.md` and one test docstring, and the
+  "M2.4" mentions in component docs and code comments that name `promote`, `deploy`, the
+  production root or "every artifact at once".
+- Decisions / open decisions: D-022 (replaced in place), D-021 and D-014 (wording); OD-06,
+  OD-08, OD-18, OD-23, OD-29 updated.
+
 ### 2026-12-10 — The docs a session loads cut to the current state
 - The EDS's answers to Q767–Q778, applied; nothing committed. The rule from now on: a loaded
   doc says what exists today, and history stays only as a timeline.

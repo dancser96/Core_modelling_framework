@@ -16,7 +16,7 @@ Status values: `legacy-only` (exists only in legacy) · `designing` · `stub` (i
 |---|---|---|
 | Repo bootstrap (docs, skills, agents, requirements, package skeleton) | built | |
 | Design baseline (docs rebuilt after three review rounds + Lead DS notes) | built | 2026-10-12; milestone M0 |
-| Environment adapter (Spark session, compat shim, transport, paths, sources) | built (partial) | The environment file, `load_environment`, `get_spark_session`, sources per entity and local paths are built (M2.1). The `hdfs dfs` transport and the tier roots come with M2.4. `context/environment.md` |
+| Environment adapter (Spark session, compat shim, transport, paths, sources) | built (partial) | The environment file, `load_environment`, `get_spark_session`, sources per entity and local paths are built (M2.1). The `hdfs dfs` transport and the registered root come with M2.4, the production root with M3. `context/environment.md` |
 | Config spine (single file, automation levels, decision, entities, identities, migrations) | built | One YAML file per use case with `schema_version`, two automation levels, the identities (hashes), the decision audit log and the fields of every stage built so far, up to Evaluation. `components/config.md` |
 | Synthetic data (`synthetic/`, ~100k × 24 months) + local-Spark harness | tested (0.6.0, 2026-11-10) | A feature mart of 166 columns, a feature-store extract stand-in, an oracle, and a trap and a control for every Feature Checks finding; the `dev` (20k) and canonical datasets pass every check row. It goes into the bank as code, never as data (D-041). `components/test_harness.md` |
 | Target Factory (targets only, optional) | built (thin; M2.1) | `run_target_factory` builds one target column per use case from the rule families `flag_goes_up` and `forward_sum`, on month, week or day data, and labels every period that has a complete forward window. `components/target_factory.md` |
@@ -28,15 +28,15 @@ Status values: `legacy-only` (exists only in legacy) · `designing` · `stub` (i
 | Training (FLAML path; predefined + Optuna in Phase 3; selection, encoding, calibration) | built (M2.3); the EDS's review closed 2026-12-10 (0.6.0) | `run_training` fits one model on the train split and writes a numbered run, for binary and regression: the gate, selection's four rules (floor, cluster, pruning, `unused`), one FLAML search per family on client folds, calibration, drop and refit, the bundle, the per-run ledger and the sign-off table (D-139, D-140). `components/training.md` |
 | Evaluation (stratified metrics, compatibility table, comparison) | built (M2.3); the EDS's review closed 2026-12-10 (0.6.0) | `run_evaluation` scores a run's test split and validation period inside Spark and writes the metrics with client-bootstrap intervals, baselines, strata and slices, the explanation tables, the drift reference, the report and the model card; `compare_runs` sets two evaluated runs side by side (D-141). `components/evaluation.md`; questions and answers: `guides/modelling_faq.md` |
 | Reporting (self-contained HTML, plotly, chart rules) + model card | built (partial) | The writer, chart primitives, blocks and theme, with the EDA, Feature Checks and model results reports and the model card, each one HTML file with plotly.js embedded once. Monitoring's report is not built. `components/reporting.md` |
-| Lifecycle: register / promote / deploy, registry tables, inventory | designing | Evolves as built (D-073); "registered" settled (D-033); `recipe_hash`, and production retraining on the same data definition as the default deploy path (D-052); MLflow in Phase 2 is the goal (OD-08); OD-06, OD-14; retraining in production OD-27; who builds it OD-23, with the platform / MLOps team (D-079) |
-| Inference (batch-scoped, manifest, reinference) | designing | Output ends at the framework's own scores table, the master layer; consumable tables are built outside (D-016); calibration a release requirement (D-049); path layout OD-18 |
-| Monitoring (four layers: frame deep, content light) | designing; its drift reference is built with Evaluation | Frame vs content (D-040); no data observability feed (D-021); tooling and dashboards are the platform / MLOps team's (D-079); downstream design still largely open |
+| Lifecycle: register / promote / deploy, registry tables, inventory | designing | `register` (to HDFS) is M2.4's; `promote`, `deploy` and the production tier follow in M3 (D-022). Evolves as built (D-073); "registered" settled (D-033); `recipe_hash`, and production retraining on the same data definition as the default deploy path (D-052); MLflow in Phase 2 is the goal (OD-08); OD-06, OD-14; retraining in production OD-27; who builds it OD-23, with the platform / MLOps team (D-079) |
+| Inference (batch-scoped, manifest, reinference) | designing | Built thin in M2.4, from registered versions (D-022). Output ends at the framework's own scores table, the master layer; consumable tables are built outside (D-016); calibration a release requirement (D-049); the folders, the columns and the rules of scoring are settled (D-143, 2026-12-14) |
+| Monitoring (four layers: frame deep, content light) | designing; its drift reference is built with Evaluation | The frame is M3's (D-022). Frame vs content (D-040); no data observability feed (D-021); tooling and dashboards are the platform / MLOps team's (D-079); downstream design still largely open |
 | Feature store integration (upstream) | designing | First release, limited to M2.1 Foundation in Phase 2 (D-021). Leaning: an example notebook inside the bank loads features and saves them as a dataset joined like any other source, with little build outside (OD-26) |
 | Data observability (at deploy) | designing | Nothing to build: every deploy points the model's source tables at that framework, a step of the change request (D-021) |
 | CLI / Python API / guided notebooks / experiment sweeps | built (thin) | `run` takes one or several configs and runs the asked stages in order, from Target Factory to Evaluation (each training call takes a run number); also `decide`, `runs` and `show-run`. Guided notebooks 01–05 and three dev-only helper notebooks; experiment sweeps later (D-024, D-039). `architecture.md` → Public API |
-| Second task type: regression | built from Target Factory to Evaluation | The regression side of every per-task spec entry up to Evaluation is built (D-020, D-050); the stages from register on follow with M2.4 and round 2 |
+| Second task type: regression | built from Target Factory to Evaluation | The regression side of every per-task spec entry up to Evaluation is built (D-020, D-050); register and inference follow with M2.4, the later stages with M3 and M4 |
 | LLM-assisted modelling branch | designing | Phase 3 (D-017) |
-| Full test coverage + CI/Sonar readiness | designing | By release 1.0 (M5b, D-014) |
+| Full test coverage + CI/Sonar readiness | designing | By release 1.0 (M5, D-014) |
 
 ## Open questions
 
@@ -45,6 +45,15 @@ together with the topics to raise with the Chief DS.
 
 ## Log (a timeline, newest first)
 
+- **2026-12-11 — The Phase 2 plan re-drawn around the bank.** The business wants the crunch's
+  insights refreshed within weeks, so the EDS replaced the plan of 11-10 (two build rounds, each
+  followed by a run-through; a December pre-release on 12-18 with exit points close to final;
+  release 1.0 by 02-19). The plan now has three stages (D-022 replaced in place): M2.4 becomes the
+  bank build, the last build before 0.x moves into the bank as a trial, not an official release
+  (`register` to HDFS and inference from registered versions; `promote`, `deploy`, the production
+  tier and Monitoring move to M3); then the EDS redoes the crunch's ten use cases inside the bank
+  (M2.5) beside the 1.0 build-out (M3, M4); then a backlog sweep and release 1.0 (M5), dated when
+  the build-out closes. The roadmap holds M2.4's exact scope and its four open points.
 - **2026-12-09 → 12-10 — M2.3's review closed at 0.6.0; the Claude configuration audited.** The
   EDS's review of Training and Evaluation ran a second iteration and a last batch: selection gained
   its fourth rule, three search refusals became warnings and the importance measures were reworked

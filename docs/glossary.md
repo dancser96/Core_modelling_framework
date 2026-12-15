@@ -488,12 +488,13 @@ old names are in [Retired names](#retired-names).
 - **Depth levels:** full · deep · thin · stub (definitions in `docs/roadmap.md`).
 - **Walking skeleton:** every stage built thin end to end before any is deepened.
 - **Deepening round:** a milestone after the walking skeleton that takes chosen components from
-  thin towards deep; at most 2–3 per phase (`docs/roadmap.md`).
-- **Pre-release / release 1.0:** the December 2026 pre-release moves the code into the bank's
-  internal repo, committed and demonstrated, not into production; release 1.0 meets Phase 2's
-  definition of done and is the first change request (D-021, D-022).
-- **Run-through:** the end-to-end pass that follows each build round: the pre-release, then
-  release 1.0 (D-022).
+  thin towards deep: M3 and M4, the 1.0 build-out (`docs/roadmap.md`).
+- **Pre-release / release 1.0:** the pre-release is 0.x moved into the bank's internal repo
+  after M2.4: a trial, not an official release and not production, on which the crunch's use
+  cases are redone and a few data scientists give feedback; it promises nothing (D-007 (c)).
+  Release 1.0 meets Phase 2's definition of done and is the first change request (D-021, D-022).
+- **Run-through:** the end-to-end pass a user would make, before the pre-release moves into the
+  bank and before release 1.0; fixes only (D-022).
 - **Oracle:** the hidden per-row truth beside the synthetic mart: each client's hidden traits and
   the true chance behind every event. A model that clearly beats the oracle's AUC is leaking
   (D-100 (e), `docs/components/test_harness.md`).

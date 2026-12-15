@@ -100,10 +100,11 @@ and the data observability step at deploy; LLM-assisted modelling comes in Phase
 The production step is met outside the bank when `deploy` runs against a production-tier path on
 synthetic data (D-021). Inside the bank, a long change freeze around the year end makes the first
 change request release 1.0, which carries only the framework, no model; a model's first deploy is
-a later, quicker change request (D-021). This definition of done is met at **release 1.0**;
-December 2026 is a pre-release that moves the code into the bank's internal repo, committed and
-demonstrated, not into production (D-021). Its content and dates are agreed
-(D-022). In early
+a later, quicker change request (D-021). This definition of done is met at **release 1.0**.
+Before it, 0.x moves into the bank's internal repo as a pre-release: a trial, not an official
+release and not production. It does what the crunch did (`register` to HDFS, inference from
+registered versions), so the crunch's ten use cases are redone on it and a few data scientists
+try it while the rest of release 1.0 is built (D-022). In early
 October 2026 the target was put as "within 1–2 months"; there is no hard deadline. Build order and
 milestones: `docs/roadmap.md`.
 
@@ -183,7 +184,7 @@ not treated as model quality until they are seen. Precision is **not** the Phase
 - **Bank parity:** pinned versions matching the internal devcontainer
   (`docs/context/environment.md`).
 - **General identifiers only:** no bank, people, path or table names in the repo (roles only).
-- **Testing:** light tests now and at the December pre-release; every function tested and internal
+- **Testing:** light tests now and at the pre-release; every function tested and internal
   CI/Sonar by release 1.0 (D-014).
 
 Vocabulary: [`docs/glossary.md`](../glossary.md).

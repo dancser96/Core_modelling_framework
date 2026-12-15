@@ -25,8 +25,11 @@ major step's end. Large builds are exempt.
      row in place (same ID, no superseded rows kept); rules in that file's header;
    - an open question opened, answered or parked → its OD row in `docs/roadmap.md` (an answered OD
      row becomes a D-row and is deleted);
-   - a status change → `docs/UPDATES.md` (log line only if major) and the milestone/backlog in
-     `docs/roadmap.md`;
+   - a status change → `docs/UPDATES.md` and the milestone/backlog in `docs/roadmap.md`. Both
+     parts of `docs/UPDATES.md` have a size: a status row is the status, one or two sentences on
+     what exists today and the pointer to its doc; the log has one entry per week or so, of one
+     or two paragraphs, and a major change joins the current week's entry. What is longer
+     belongs in the component doc;
    - a new or changed term → `docs/glossary.md`;
    - an artifact format or config change → the owning component doc + the `CLAUDE.md` §2 procedure.
 3. **One owner per fact.** If the same fact now appears in two docs, keep it in its owner (§8 doc
@@ -47,7 +50,10 @@ major step's end. Large builds are exempt.
 
 ## Don't
 
-- Don't write narrative history into component docs.
+- Don't write history into any doc but the weekly log of `docs/UPDATES.md`: no "was X until", no
+  review rounds, no dated "extended" clauses in a status or a decision row (`CLAUDE.md` §8 →
+  Current state only).
+- Don't annotate what is finished: a built backlog bullet, a passed risk or deadline is deleted.
 - Don't document code that doesn't exist yet as if it did (use "planned" / "designing").
 - Don't create a new doc where an existing owner doc can be extended (`CLAUDE.md` §8 creation rules).
 - Don't add bank names, paths, table names or people's names, including in `worknotes/`.

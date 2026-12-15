@@ -1,7 +1,7 @@
 # Inference
 **Status:** designing · **Legacy:** `src/inference.py`, `notebooks/Inference.ipynb`
 **Related:** [lifecycle](lifecycle.md) · [model bundle](model_bundle.md) (the bundle, the encoder, the calibration, the scoring path) · [monitoring](monitoring.md) ·
-[environment](environment.md) · D-007, D-016, D-033, D-047, D-049, D-051, D-052, D-088, D-128 · OD-18, OD-27, OD-28
+[environment](environment.md) · D-007, D-016, D-033, D-047, D-049, D-051, D-052, D-088, D-128, D-143 · OD-27, OD-28
 
 ## Purpose
 Pure scoring. Load production (or pinned registered) models, score the eligible population for a
@@ -54,7 +54,7 @@ write one batch-scoped output with a manifest. No registering, promoting or depl
    (calibration step on, prior shift applied), and correct calibration
    is a release requirement (D-049; the calibration in [model bundle](model_bundle.md#the-calibration-and-the-output-columns)).
 5. **Batch-scoped and written once.** Collect, then write once, and assert that every "ok" model
-   landed on disk (T6, T7). The path layout is under review (manifests vs score files, OD-18).
+   landed on disk (T6, T7). The folder layout and the batch's record are settled in D-143.
 6. **Reinference** from a manifest: rescore the same registered models on a new period or table,
    without local runs.
 7. **Scale:** scoring runs in Spark through `score_frame`: the driver ships the model as bytes and
@@ -91,6 +91,3 @@ T2–T7; the per-use-case run-pin dict; reinference worked without local runs.
   Whether production has the data and compute to train: OD-27.
 - The master layer's exact columns (requirement 4).
 - Whether a rank score should sit beside the probability in the long run (OD-28, D-049).
-- Output path layout, the part of OD-18 still open: manifests (JSON) currently sit next to the
-  score files, which breaks a Hive table built over the scores folder. Separate them. Details to
-  come from the LDS.
