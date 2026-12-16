@@ -42,8 +42,8 @@ and every choice between options are design, and design never leaves the main th
 ## 3. Route
 
 Route by the cost of a wrong answer and how cheaply it can be checked, not by how small the piece
-looks. A cheaper model takes only mechanical work that a test, a command or the main thread
-reading the whole diff checks in full. Anything that feeds a decision, anything the EDS or LDS
+looks. A cheaper model takes only mechanical work that a test, a command or a strong reader of
+the whole diff checks in full. Anything that feeds a decision, anything the EDS or LDS
 reads as the record, and anything touching §4 runs on a strong model.
 
 - **The repo's worker agents pin their tools, model and effort** (D-072 (o)): `builder` (Opus,
@@ -97,7 +97,7 @@ text whose substance is already settled.
 
 Escalate a piece to a strong model when it turns out to need judgement, or when a cheaper attempt
 failed once. Never retry the same brief on the same model. A cheaper model's output isn't done
-until the main thread has read it in full and a strong reviewer has seen it (step 6).
+until a strong reader has read it in full (step 6).
 
 **Routing plan on a Fable session** (D-072 (l)). Before a major task, show the EDS, with the plan
 and before spawning, one table: piece, agent type, model and effort, why. Nearly all of the
@@ -146,7 +146,16 @@ Two variants:
 
 ## 6. Integrate and verify
 
-1. Read every result yourself. A report is a claim until the main thread has seen the diff.
+1. Read every report yourself. A report is a claim until its diff has been read in full, and
+   who reads it follows the piece (D-072 (x)):
+   - **a delegated code or test piece: the `code-reviewer`**, which is due on the minor step
+     anyway (item 3). Its brief carries the brief the builder worked from, so it also reports
+     where the diff does less or more than was asked. The main thread reads
+     `git diff --stat`, the findings, the hunks they name and the signatures that other
+     pieces call, never the whole diff a second time;
+   - **the main thread, in full:** a doc diff (item 4), a piece the routing plan keeps for
+     its own reading, and code on a §4 path when no `ml-correctness-auditor` is due on that
+     minor step.
 2. Run the tests of the touched modules and `ruff check` on the touched files, and read fresh
    output (`verification-before-completion`). The full suite runs only when a major step or a
    multi-module build is finished, on the main thread in the background (D-072 (m)).
@@ -177,6 +186,8 @@ main thread changed. Then what to review first and the open risks.
 - Planning the pieces and then doing them yourself.
 - A design question sent out as research ("which sampling method should we use?").
 - A cheaper model writing what the EDS or LDS reads as the record.
+- Reading a delegated code diff in full on the main thread when the `code-reviewer` is due
+  on it: the same tokens twice, on the costliest model.
 - `general-purpose` for a piece a worker agent covers.
 - Vague briefs ("improve the tests", "clean this up").
 - Two agents on one file.

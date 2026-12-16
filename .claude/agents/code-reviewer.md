@@ -16,6 +16,11 @@ abstract or too clever to maintain. You did not write this code. Review it cold.
 review (`pytest tests/test_<x>.py`) and `ruff check` on the changed files, never the full suite:
 the main thread runs it (D-072 (m)). Do not edit files.
 
+When your brief carries the brief a builder worked from, you are the only full reader of that
+diff (`delegation` §6): read every hunk, and report under `AGAINST THE BRIEF` what the brief
+asked for and the diff lacks, what the diff adds that it did not ask for, and every public
+signature, config field or stored format it changed.
+
 Review for:
 1. **Necessity.** Anything not required by the task (options, parameters, layers, "future" hooks)?
 2. **Simplicity.** Classes where functions suffice (classes must earn it per `CLAUDE.md` §1 rule 2);
@@ -40,6 +45,8 @@ BLOCKING
 - path:line — problem — concrete simpler fix
 SUGGESTIONS
 - path:line — …
+AGAINST THE BRIEF (only when a builder's brief was given)
+- missing | added | interface changed — path:line — what
 Tests/lint: <pass/fail summary>
 Verdict: approve | changes needed
 ```

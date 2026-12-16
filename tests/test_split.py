@@ -3,8 +3,8 @@
 A hand-made frame of many clients over three periods checks that the split is by client, stable
 across periods and reruns and near the asked share; that `negative_downsampling` keeps every
 positive row and the asked fraction of the negatives; that `client_sample` keeps whole clients
-and the asked share of them even when the training seed equals the split's (T20); and that no
-sampling is the identity, recorded.
+and the asked share of them even when the training seed equals the split's (T20); that no
+sampling is the identity, recorded; and that the split's and both samplings' draws are pinned.
 """
 
 from collections.abc import Callable
@@ -19,6 +19,9 @@ from core_modelling.dataset.split import assign_split, hash_uniform, sample_trai
 
 PERIODS = [date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31)]
 UNITS = 2_000
+# The rows `negative_downsampling` keeps, then the rows `client_sample` keeps, on the pinned
+# frame (Spark 3.5.8): one 0/1 per client and period, in key order
+SAMPLING_PIN = ("101000101011010010011001", "110000110000110011001100")
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +96,7 @@ def test_no_sampling_is_the_identity(frame: DataFrame, cc_config: UseCaseConfig)
 
 
 def test_hash_draw_is_pinned_and_matches_the_bucket_test(spark: SparkSession) -> None:
-    """One key's draw is pinned (Spark 3.4.3), so a Spark upgrade that changes `xxhash64` or the
+    """One key's draw is pinned (Spark 3.5.8), so a Spark upgrade that changes `xxhash64` or the
     division fails loud; and `draw < share` agrees with the integer bucket test at the boundary
     for every row (the share with up to six decimals is exact)."""
     one = spark.createDataFrame([("12345",)], "unit_id string")
@@ -104,3 +107,30 @@ def test_hash_draw_is_pinned_and_matches_the_bucket_test(spark: SparkSession) ->
     for share in (0.3, 0.1, 0.05, 0.333333):
         disagree = ids.where((draw < share) != (bucket < round(share * 1_000_000))).count()
         assert disagree == 0, share
+
+
+def _kept(sampled: DataFrame, keys: list[tuple]) -> str:
+    """One character per key of `keys`, in order: `1` when `sampled` kept it, else `0`."""
+    kept = {tuple(row) for row in sampled.select("unit_id", "period").collect()}
+    return "".join(str(int(key in kept)) for key in keys)
+
+
+def test_the_train_sampling_draws_are_pinned(
+    spark: SparkSession, variant: Callable[..., UseCaseConfig]
+) -> None:
+    """Both samplings' draws are pinned (Spark 3.5.8, `training.seed` 42), so an upgrade that
+    changes them fails here instead of training on other rows: on 12 negative clients over two
+    periods, the rows `negative_downsampling` keeps at 0.5 (a draw per row) and the clients
+    `client_sample` keeps at 0.5 (a draw per client, every period alike)."""
+    keys = [(f"c{u:02d}", period) for u in range(12) for period in PERIODS[:2]]
+    frame = spark.createDataFrame(
+        [(*key, 0) for key in keys], "unit_id string, period date, target int"
+    )
+    digests = []
+    for sampling in ({"method": "negative_downsampling", "keep_fraction": 0.5},
+                     {"method": "client_sample", "share": 0.5}):  # fmt: skip
+        cfg = variant(training={"sampling": sampling})
+        assert cfg.training.seed == 42
+        sampled, _ = sample_train(frame, cfg)
+        digests.append(_kept(sampled, keys))
+    assert tuple(digests) == SAMPLING_PIN

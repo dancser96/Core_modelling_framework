@@ -5,10 +5,10 @@ set and the paths built 2026-11-03 (m1.2); the M2.3 config sections (`training`,
 `decision.metric` and `baselines`, `features.order`), the `run` and `sign_off` entries and the
 loggable training and evaluation settings built in M2.3 major step 1 (2026-11-13/14), in place,
 for the EDS's review; Evaluation (major step 3) added no field and one load refusal, a baseline
-form named twice; the M2.4 changes (`product` and `activity`, the `inference` section removed,
-the rule `flag_goes_down`, `definition.json`, the `register` entry, the wider sign-off
-signature) specified 2026-12-15, built in M2.4 step 2; `schema_version` stays 1 (no bumps in
-0.x until user testing, D-136 extending D-007 (c)) ·
+form named twice; `product` and `activity`, the `inference` section's refusal, the rule
+`flag_goes_down`, `definition.json`, the `register` entry, the pinned draws and the wider
+sign-off signature built 2026-12-15 (M2.4 step 2), for the EDS's review;
+`schema_version` stays 1 (no bumps in 0.x until user testing, D-136 extending D-007 (c)) ·
 **Legacy:** `configs/_schema.py`, `configs/_TEMPLATE.yaml`
 **Related:** [dataset](dataset.md) (time model, frames, the model input) · [feature ledger](feature_ledger.md) ·
 [model bundle](model_bundle.md) (the run folder, `run.json`, the run's hashes) · [training](training.md) ·
@@ -53,7 +53,6 @@ defaults, so a first run needs only the shared sections.
 | `feature_checks` | Feature Checks | The five steps' thresholds, one typed mapping |
 | `training` | Training | Modelling path, model families, the trial budget (in total or per family), the seed, the client folds and their repeats, the objective, monotone constraints, search ranges, automated selection, categoricals, calibration, sampling |
 | `evaluation` | Evaluation (slices: EDA too) | Metric slices, the views to leave out, the intervals |
-| `inference` | none from M2.4 step 2 | Which model version scores, today; removed, so a config that holds one is refused by name: the version is an argument of the scoring call (D-143) |
 | `monitoring` | Monitoring | Drift thresholds, the outcome join, the retrain policy |
 
 **The layout**, with the walking skeleton's `cc_acquisition` values (`conf/base/cc_acquisition.yml`;
@@ -71,8 +70,8 @@ schema_version: 1
 task: binary
 use_case: cc_acquisition                 # letters, digits, _ and -; compared ignoring case (D-128)
 domain: retail
-product: null                            # optional label for the scores' consumers, e.g. credit_card (D-128; M2.4 step 2)
-activity: null                           # optional label for the scores' consumers; neither enters the data-definition hash
+product: null                            # optional label for the scores' consumers: what is sold, e.g. credit_card (D-128)
+activity: null                           # optional label: what the business does with the score; no retrain when set later
 automation_level: assisted               # autonomous | assisted (D-023)
 
 decision:                                # declared before any result; never changed through the audit log (CLAUDE.md §4.3)
@@ -104,7 +103,7 @@ data:
       - {name: non_holders, filter: "cc_flag = 0",
          reason: "acquisition is scored for clients without a card"}
   target:
-    rule: flag_goes_up                   # the flag is 1 in some period of t+1 … t+w and 0 at t; flag_goes_down (M2.4 step 2) the mirror
+    rule: flag_goes_up                   # the flag is 1 in some period of t+1 … t+w and 0 at t; flag_goes_down the mirror
     column: cc_flag                      # excluded from the candidates (lineage)
   split: {test_share: 0.3, seed: 42}     # by client, seeded hash; applied from Training on (D-030)
   rate_band: {max: 0.5}                  # contract check on the true population; no floor
@@ -193,9 +192,6 @@ evaluation:
   skip_views: []                         # the report's views to leave out, by name; every view renders by default, the summary always
   intervals: {replicates: 200, level: 0.95}   # the client bootstrap's replicates and the interval's coverage (D-141)
 
-inference:                               # removed in M2.4 step 2, then refused by name (D-143)
-  model: production                      # production | a registered model version (a pin)
-
 monitoring:
   drift: {psi_max: 0.25}
   outcome_join: true                     # join matured labels to the scores (D-054)
@@ -212,18 +208,20 @@ derived on read from each reader's config. Without the field the same frames are
 What it holds, what its reader refuses and when it is written: [dataset](dataset.md#model-input-d-131)
 (D-131).
 
-**Target rule.** `data.target.rule` is `flag_goes_up` or, specified for M2.4 step 2,
-`flag_goes_down`: 1 when the flag is 1 at t and 0 in some period of t+1 … t+w; null when the
-flag at t is null or no forward flag is known. Both are binary only. The rules and their checks
-are [target factory](target_factory.md#interface)'s.
+**Target rule.** `data.target.rule` is `flag_goes_up` or `flag_goes_down`: 1 when the flag is
+1 at t and 0 in some period of t+1 … t+w; null when the flag at t is null or no forward flag is
+known. Both are binary only. The rules and their checks are
+[target factory](target_factory.md#interface)'s.
 
-**Product and activity** (D-128; specified, M2.4 step 2). Two optional top-level text fields:
-`product` is the consumer's word for what is sold, `activity` what the business does with the
-score. They are labels, never parsed from the use case's name, and nothing checks the activity
-against the target rule, since one rule serves several activities. Both are in the config hash
-and outside the data-definition hash, so setting one moves no EDA or Feature Checks folder.
-`register` freezes them into the version's record and scoring takes them from there; an unset
-one is null in the score rows, and `register` says the consumer's table expects it
+**Product and activity** (D-128). Two optional top-level text fields: `product` is the
+consumer's word for what is sold, `activity` what the business does with the score. They are
+labels, never parsed from the use case's name, and nothing checks the activity against the
+target rule, since one rule serves several activities. Both are in the config hash and outside
+the data-definition and resolved-input hashes, so setting one after training moves no EDA or
+Feature Checks folder and needs no retrain. They are not loggable: a label is written in the
+config file. `register` freezes them into the version's record as they stand in the config when
+it runs, and scoring takes them from there; an unset one is null in the score rows, and
+`register` prints that the version carries none
 ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
 
 ## The modelling fields
@@ -294,7 +292,8 @@ section (no gates, D-032; the section returns when M2.4 gives it content);
 `training.selection.univariate_floor` (replaced by `floor_z`) and `importance_floor` (nothing
 read it); `training.categoricals.min_level_count` (replaced by `min_level_client_count`);
 `evaluation.views` (replaced by `skip_views`); `training.sampling.seed` (the draw uses
-`training.seed`). The calibration method `isotonic` is refused as a
+`training.seed`). The `inference` section is refused by name, also when empty: the version that
+scores is an argument of the scoring call, never the config (D-143). The calibration method `isotonic` is refused as a
 method the task does not allow. The `skip_views` name `permutation_importance` is refused when
 Evaluation starts: `importance` draws it now.
 
@@ -462,8 +461,8 @@ and evaluated under another would be scored on its own train clients.
      the window's last period plus `w`. This replaces the
      backward-window check, which the framework can't make for upstream features.
 9. **Data-definition hash:** computed from `task`, entity, sources, keys, eligibility, target spec,
-   the period, the observation window, the target window and candidates (D-088; the section
-   below). It keys
+   the period, the observation window, the target window and candidates, listed once in
+   `data_definition_parts` (D-088; the section below). It keys
    the EDA and Feature Checks artifacts that training requires (D-031). It assumes a source
    period never changes after loading (`CLAUDE.md` §4.10); training recomputes the per-period
    row and positive counts on every client of the window after the analysis filters, before the
@@ -471,8 +470,8 @@ and evaluated under another would be scored on its own train clients.
 10. **Model key** (entity, domain, use case, split) is derived from the config; split = `all` in
     Phase 2.
 11. **Downstream sections exist from v1** (monitoring), even while those stages are thin, so
-    adding depth later doesn't break configs. The `inference` section goes in M2.4 step 2:
-    scoring reads the registered version, never the config (D-143). `lifecycle` returns when a
+    adding depth later doesn't break configs. There is no `inference` section: scoring reads
+    the registered version, never the config (D-143). `lifecycle` returns when a
     step gives it content; an optional section added with defaults breaks no config.
 12. **Strata:** one `strata` section (variables, a cap on levels, a minimum number of positive
     events per stratum) shared by EDA, Evaluation and Monitoring (mandatory reporting, D-038;
@@ -520,8 +519,8 @@ any extension-point entry.
 | person | `keep`: settles the open flags it names (`findings`), each open on every feature it names; by default the features' open flags, which must then be the same on each (else one keep per finding set); also protects from automated pruning | changes the input |
 | person | `set`: change one listed setting (next section) | changes the input |
 | person | `revert`: go back to the state after an earlier entry (`to_seq`; 0 is the config as written) | changes the input: replay takes that stored state |
-| person | `sign_off`: approve a run's final feature list (D-031). It holds the run number (`run_id`), the feature signature and the final list, and covers every run of the same data definition whose final list has the same signature, earlier ones included: a person defends features, not hyperparameters. From M2.4 step 2 the signature also covers each feature's kind, declared level order and monotone direction ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)). Written by `sign_off(cfg, entity, env, run, reason)` or `decide --sign-off --run r007 --reason …` | trail |
-| person | `register`: written by `register` after the version is published, with the run, the version and the model hash (specified, M2.4 step 2; [lifecycle](lifecycle.md#publishing)); `promote`: M3 | trail |
+| person | `sign_off`: approve a run's final feature list (D-031). It holds the run number (`run_id`), the final list (`features`), each final feature as the signature covers it (`signed_features`: its name, kind, declared level order and monotone direction) and the feature signature, and covers every run of the same data definition with the same signature, earlier ones included: a person defends how features enter the model, not hyperparameters ([identities](#identities-d-088-d-125-how-the-hashes-work)). Written by `sign_off(cfg, entity, env, run, reason)` or `decide --sign-off --run r007 --reason …` | trail |
+| person | `register`: written through `record_register` once the version is published ([lifecycle](lifecycle.md#publishing)), with the run (`run_id`), the version (`version`, `v` and three digits or more) and the model hash (`model_hash`, a full SHA-256); its reason is `registered as v003`; `promote`: M3 | trail |
 | rule | `exclude`: none written in Phase 2 (lineage and unsupported types leave through the candidate resolution, never as entries; D-134) | changes the input |
 | stage | `flag`: written by Feature Checks, one per finding (`finding: <step>.<finding>`) with its features, only when that set differs from the finding's latest entry; an empty set closes the finding | changes the input: replay writes the open flags' features into `features.held`, which Training holds out of its feature set ([feature checks](feature_checks.md), D-134) |
 | stage | `run`: a marker with the entry it replayed up to and the input hash. Feature Checks' carries the `periods` it compared (D-088); Training's carries the run number (`run_id`) and no periods; Evaluation's carries the run number and, in `validation_period`, the validation period it scored | trail |
@@ -555,8 +554,8 @@ any extension-point entry.
 - Rejecting features at sign-off is an `exclude` entry with stage `sign_off`, and the model is
   retrained without them. The sign-off in force for a run is the latest effective `sign_off`
   entry with the run's feature signature (`signed_off`), so a higher budget or another family
-  with the same features needs no new entry, a changed list does, and a `revert` past the entry
-  undoes it; the view of a covered run names the signed model by its short hash and when it
+  with the same features needs no new entry, a changed list, kind, level order or direction
+  does, and a `revert` past the entry undoes it; the view of a covered run names the signed model by its short hash and when it
   was trained.
 - `include` reverses a person's `exclude` only, feature by feature: each named feature must be
   excluded now and last by a person's entry, so it may restore any subset of an earlier entry's
@@ -632,8 +631,8 @@ data-definition fields, and every `decision` field (the type, the metric and the
 which are declared before any result is seen (`CLAUDE.md` §4.3), so changing the objective never
 changes the yardstick; the client split and `training.seed`, since a test score must not pick
 its own sample or seed, and every run in one log is compared on the same test clients (D-083);
-`training.path`, the only path in Phase 2. `monitoring` is decided with M4: it acts after
-registration. Paths are leaves wherever a section holds independent knobs, so a `set` changes one
+`training.path`, the only path in Phase 2; `product` and `activity`, labels the config file
+sets. `monitoring` is decided with M4: it acts after registration. Paths are leaves wherever a section holds independent knobs, so a `set` changes one
 value without restating the others. A `set` names its stage; that stage and the later ones rerun
 from the new resolved input. A `set` on `training.objective` also refills
 `training.calibration.method`, whose default depends on it.
@@ -712,8 +711,8 @@ The replay code is expected to be a few dozen lines. That is a design target, no
 
 ### Verbosity
 - Feature Checks writes one `flag` entry per finding whose feature set changed, plus one `run`
-  entry per run; Training and Evaluation write one `run` entry each per run; automated selection
-  writes none (the per-run ledger).
+  entry per run; Training and Evaluation write one `run` entry each per run, and `register` one
+  entry per version; automated selection writes none (the per-run ledger).
 - A person writes one entry per group, with one reason (D-043's one note per group), and one
   `sign_off` per feature list.
 - So a use case's road to production is tens of entries, not hundreds; the worked example below
@@ -728,11 +727,17 @@ Fields: `seq`, `time`, `by` (`kind`: person / rule / stage, plus `id`), `stage`,
 final list), `path` / `from` / `to` (`to` may be null, e.g. sampling off) or `to_seq` (a
 `revert`), `finding` (a `flag`: `<step>.<finding>`), `findings` (a `keep`: the findings it
 settles, each open on every feature it names when written; by default the features' open flags,
-the same on each), `run_id` (the run number, in its canonical form `r001`: a `sign_off` and
-Training's and Evaluation's `run` entries), `signature` (a `sign_off`: the feature signature of
-the run's final list), plus `reason`, `evidence`, `data_definition_hash`, `hash_version` (the recipe
-that computed it) and `log_schema_version` (still 1: the M2.2 and M2.3 fields change in
-place, D-136). Run markers add `replayed_to` and `resolved_input_hash`. Feature Checks' adds
+the same on each), `run_id` (the run number, in its canonical form `r001`: a `sign_off`, a
+`register` and Training's and Evaluation's `run` entries), `signed_features` (a `sign_off`:
+per final feature, in the model's order, `name`, `kind` (`numeric`, `ordered` or `unordered`),
+`levels` (an ordered categorical's declared order, else null) and `monotone` (`increasing`,
+`decreasing` or null); its names equal `features` in order, else the entry is refused),
+`signature` (a `sign_off`: the feature signature, which the reader recomputes from
+`signed_features` and refuses when it differs; a `sign_off` stored without `signed_features`
+loads but covers no run, so a run it signed is signed off again), `version` and `model_hash` (a `register`: the
+version the run became and the registered bundle's model hash), plus `reason`, `evidence`,
+`data_definition_hash`, `hash_version` (the recipe that computed it) and `log_schema_version`
+(1: fields added in 0.x change in place, D-136). Run markers add `replayed_to` and `resolved_input_hash`. Feature Checks' adds
 `periods` (the labels of the periods it compared, as `periods.PERIODS` writes them: `2025-06`,
 `2025-W23`, `2025-06-15`; the label form is part of the entry format, since the
 validation-period refusal compares labels) and has no `run_id` (an EDA or Feature Checks run is named by its
@@ -740,8 +745,10 @@ run token); Training's adds `run_id` and no periods; Evaluation's adds `run_id` 
 `validation_period`, the label of the period it scored. An operand that doesn't belong to the
 operation is refused, also when given as `null`: `features` goes with the feature operations and
 `sign_off`, `path` / `from` / `to` with `set`, `to_seq` with `revert`, `finding` with `flag`,
-`findings` with `keep`, `signature` with `sign_off`, `run_id` with `run` and `sign_off`, and
-`periods`, `validation_period`, `replayed_to`, `resolved_input_hash` with `run`. Evidence cites earlier entries as `#n`, which is how replay finds the person entries that
+`findings` with `keep`, `signed_features` and `signature` with `sign_off` (which needs
+`run_id` and `signature`, and a person as its `by`: D-031), `run_id` with `run`, `sign_off` and
+`register`, `version` and `model_hash` with `register` (which needs all three), and `periods`,
+`validation_period`, `replayed_to`, `resolved_input_hash` with `run`. Evidence cites earlier entries as `#n`, which is how replay finds the person entries that
 cite a rule or stage entry. `finding` values are the names in Feature Checks' [finding
 table](feature_checks.md#the-finding-table); a name or kind changed is a log-format change (from
 1.0: bump `log_schema_version` and migrate). Entries 3 and 6 of the worked example, as stored:
@@ -796,17 +803,19 @@ saves its resolved config with its artifacts.
   writers can't interleave: each write is create-if-absent, and on a clash the write fails and
   the person re-runs the decision, since its checks were made against the log before the other
   writer's entry. Training's and
-  Evaluation's `run` entries are the exception: written after the stage's artifacts, they take
-  the next free `seq` when another writer took theirs, up to 5 times (`RUN_ENTRY_ATTEMPTS`), so
-  a session that loses the race does not fail after its stage is committed. That is safe
-  because no check reads their place in the log: their `replayed_to` and resolved-input hash
-  name the input the run read. When every attempt loses, the error says the run is complete on
-  disk and `list_runs` lists it, only the audit log lacks the entry, and what that affects
-  (`RUN_ENTRY_EFFECT`): for Training, the run's number is then kept only by its folder, so
-  deleting the folder gives the number again; for Evaluation, later Evaluation runs and their
-  model cards do not list this run's validation period among the periods already scored. For
-  Training it asks not to train again, which would make a new run; for Evaluation it says that
-  evaluating the run again rewrites `evaluation/` and writes the entry. A `flag` entry and Feature Checks' `run` entry are never
+  Evaluation's `run` entries and the `register` entry are the exception: written after the
+  fact, they take the next free `seq` when another writer took theirs, up to 5 times
+  (`RUN_ENTRY_ATTEMPTS`), so a session that loses the race does not fail after its stage or its
+  publication is committed. That is safe because no check reads their place in the log: a run's
+  `replayed_to` and resolved-input hash name the input it read, and a `register` changes
+  nothing at replay. When every attempt loses, the error says what is already done and what the
+  missing entry affects (`RUN_ENTRY_EFFECT`): for Training, the run is complete on disk and
+  `list_runs` lists it, its number is kept only by its folder, so deleting the folder gives the
+  number again, and training again for it would make a new run; for Evaluation, later Evaluation runs
+  and their model cards do not list this run's validation period among the periods already
+  scored, and evaluating the run again rewrites `evaluation/` and writes the entry; for
+  `register`, the version is published and stays, and running `register` on the run again finds
+  the version by its model hash and writes the entry. A `flag` entry and Feature Checks' `run` entry are never
   retried on purpose: a flag is decided against the log as it was, and Feature Checks' periods block a
   move of the validation period that may land meanwhile (D-088). The log lives on the
   workspace's disk: `roots.data` refuses a URI at load
@@ -815,30 +824,36 @@ saves its resolved config with its artifacts.
   as an empty log: a reader (`resolve_config`, `show_decisions`, Feature Checks' replay) logs a
   warning, since a wrong root looks like an empty log; a writer, which starts the log there,
   does not (`load_entries(…, warn_if_missing=False)`).
-- **`definition.json`** (specified, M2.4 step 2) sits beside each log's `decisions/` folder,
-  written once by whoever starts the log and never rewritten: the full data-definition hash,
-  its `hash_version`, the config's `schema_version`, the framework version, the use case, the
-  entity and the hashed fields themselves as plain data, so a later version can recompute the
-  hash and re-key the folder.
-- **Register** (specified, M2.4 step 2): `export_log` writes the whole log, as it stands, as one
-  document, `decisions.json`, into the version, unedited; the version's record names the run's
-  own entries by number. The copy is taken before the version is published and the `register`
-  entry written after it, so a version's copy never holds its own `register` entry
-  ([lifecycle](lifecycle.md#publishing)).
+- **`definition.json`** sits beside each log's `decisions/` folder (`_start_log`): written by
+  the writer that starts the log, or by the first to write to a log that has none, and never
+  rewritten. Every later writer reads it: one that does not parse or names another data
+  definition stops the write, naming the file (delete it, and the next entry writes it again). It holds its format number (`definition_schema_version`, 1), the full
+  data-definition hash and its `hash_version`, the config's `schema_version`, the framework
+  version, the use case, the entity and the hashed fields themselves as plain data
+  (`hashed_fields`, from `data_definition_parts`), so a later version can recompute the hash and
+  re-key the folder.
+- **Register:** `export_log(log_dir)` gives the whole log, as it stands, as one JSON document,
+  `decisions.json` (`log_export_schema_version` 1 and `entries`, each as stored, reading back
+  equal to the entries), which `register` writes into the version unedited; the version's record
+  names the run's own entries by number. The copy is taken before the version is published and
+  the `register` entry written after it, so a version's copy never holds its own `register`
+  entry ([lifecycle](lifecycle.md#publishing)). `read_registered_versions(log_dir)` reads back
+  the versions the log's `register` entries name, for the next version's number.
 - **Later:** a shared, queryable table may come with the registry tables in round 2 (M4). It would
   follow D-007 (shared tables only grow within a major version).
 
 ### Who writes
 Any DS on the use case. The entry records the person as a user id, never a name in the repo. The
-sign-off names who signed (D-031). `register` writes its own entry (M2.4 step 2), `promote` its
-own in M3.
+sign-off names who signed (D-031). `register` writes its own entry through `record_register`,
+`promote` its own in M3.
 
 ### Public functions
 `record_decision`, `show_decisions`, `resolve_config` and `sign_off`, plus the CLI command
 `python -m core_modelling decide`, are Public API (D-024;
 [architecture](../architecture.md#public-api)); their signatures are in the Interface section
-below. `sign_off(cfg, entity, env, run, reason)` reads the run's final list and signature from
-its folder and writes the `sign_off` entry ([model bundle](model_bundle.md)); `decide --sign-off
+below. `sign_off(cfg, entity, env, run, reason)` reads the run's final features from its
+bundle, each with its kind, declared level order and monotone direction, and writes the
+`sign_off` entry ([model bundle](model_bundle.md)); `decide --sign-off
 --run r007 --reason …` does the same from the CLI. Writing any other entry is one call in a
 notebook, or the same through `decide`:
 
@@ -865,34 +880,42 @@ an earlier state is the fifth operation, `record_decision(…, revert_to=8, reas
 `decide --revert-to 8`; exactly one of the five (`exclude`, `include`, `keep`, `set`,
 `revert_to`) per call (the `revert` bullet above).
 
-`show_decisions(cfg, entity, env)` prints the log as the table below (a `revert` shows `to #8`
-in `what`). Each report's choices block shows the entries up to its run.
+`show_decisions(cfg, entity, env)` returns the log as a table, one row per entry, with the
+columns `seq`, `time`, `by`, `stage`, `op`, `run` (the entry's run number, empty for an entry
+without one), `what`, `reason` and `evidence`, as below. `what` reads `finding: a, b` for a
+`flag`, the features for an `exclude` or `include`, `a, b (settles finding)` for a `keep`,
+`path: from → to` for a `set`, `to #8` for a `revert`, `61 features (signature …)` for a
+`sign_off`, `v001 (model …)` for a `register` (both hashes as 12-character prefixes), and
+`periods first … last` or `scored on <period>` for a `run`; it never repeats the run number.
+Each report's choices block shows the entries up to its run.
 
 ### Worked example
 Card acquisition within 3 months on the synthetic mart, entity A. The target column `cc_flag`
 (lineage) and the unsupported types leave through the candidate resolution and are never entries
-(D-134).
+(D-134). Long feature lists are cut short here with `…`; `show_decisions` lists every feature.
+Feature Checks' `run` (#5) compared the 6 window periods, the gap 2025-09 and 2025-10 and the
+latest 2026-02; `what` names the first and the last.
 
-| # | Date | By | Stage | Op | What | Reason | Evidence |
-|---|---|---|---|---|---|---|---|
-| 1 | 10-27 | stage `feature_checks` | Feature Checks | flag `quality.all_null` | 1 feature | Every value null | report → Quality |
-| 2 | 10-27 | stage `feature_checks` | Feature Checks | flag `quality.near_constant` | 1 feature | 99.9% one value | report → Quality |
-| 3 | 10-27 | stage `feature_checks` | Feature Checks | flag `leakage.too_strong` | 2 features | Concordance 0.97 and 0.88 | report → Leakage |
-| 4 | 10-27 | stage `feature_checks` | Feature Checks | flag `stability.concordance_unstable` | 5 features | Power differs across the window's periods | report → Stability |
-| 5 | 10-27 | stage `feature_checks` | Feature Checks | run | periods: the 6 window periods, the gap 2025-09 and 2025-10, the latest 2026-02 | — | Feature Checks report |
-| 6 | 10-27 | person (DS) | Feature Checks | exclude | the 2 flagged in #3 | Set after the offer, so not known at scoring time | #3; report → Leakage |
-| 7 | 10-27 | person (DS) | Feature Checks | keep, findings `stability.concordance_unstable` | the 5 flagged in #4 | Digital adoption grew after the app relaunch; monitoring watches it | #4; report → Stability |
-| 8 | 10-28 | stage | Training | run `r001` | input = config + #1–7; the 2 flagged in #1–2 held | — | run folder `r001` |
-| 9 | 10-28 | stage | Evaluation | run `r001` | validation period 2025-11 scored | — | model results report, `r001` |
-| 10 | 10-28 | person (DS) | Training | set | `training.max_iter` 200 → 300 | Search still improving at the last trials | model results report (search view), `r001` |
-| 11 | 10-29 | stage | Training | run `r002` | input = config + #1–10 | — | run folder `r002` |
-| 12 | 10-29 | stage | Evaluation | run `r002` | validation period 2025-11 scored | — | model results report, `r002` |
-| 13 | 10-29 | person (DS) | Sign-off | exclude | `nationality` | Not used for product targeting | sign-off view, `r002` |
-| 14 | 10-29 | stage | Training | run `r003` | input = config + #1–13 | — | run folder `r003` |
-| 15 | 10-29 | stage | Evaluation | run `r003` | validation period 2025-11 scored | — | model results report, `r003` |
-| 16 | 10-30 | person (DS) | Sign-off | sign_off | `r003`: its feature signature and its 61 features | Each defensible; the 2 held features stay out | sign-off view, `r003` |
-| 17 | 10-30 | person (DS) | register | register | `r003` as `v001` | Candidate for production | model card |
-| 18 | 11-02 | person (DS) | promote | promote | `v001` | Promotion PR approved | registry record |
+| seq | time | by | stage | op | run | what | reason | evidence |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 10-27 | stage feature_checks | feature_checks | flag | | `quality.all_null: legacy_risk_grade_trap_all_null` | Every value null | report → Quality |
+| 2 | 10-27 | stage feature_checks | feature_checks | flag | | `quality.near_constant: paper_statement_flag_trap_near_constant` | 99.9% one value | report → Quality |
+| 3 | 10-27 | stage feature_checks | feature_checks | flag | | `leakage.too_strong: cc_preapproval_score_trap_leak, cc_campaign_response_score_trap_leak` | Concordance 0.97 and 0.88 | report → Leakage |
+| 4 | 10-27 | stage feature_checks | feature_checks | flag | | `stability.concordance_unstable: login_digital_mobile_cnt, …` (5 features) | Power differs across the window's periods | report → Stability |
+| 5 | 10-27 | stage feature_checks | feature_checks | run | | `periods 2025-03 … 2026-02` | — | Feature Checks report |
+| 6 | 10-27 | person `<id>` | feature_checks | exclude | | `cc_preapproval_score_trap_leak, cc_campaign_response_score_trap_leak` | Set after the offer, so not known at scoring time | #3; report → Leakage |
+| 7 | 10-27 | person `<id>` | feature_checks | keep | | `login_digital_mobile_cnt, … (settles stability.concordance_unstable)` | Digital adoption grew after the app relaunch; monitoring watches it | #4; report → Stability |
+| 8 | 10-28 | stage training | training | run | `r001` | | — | run folder `r001` |
+| 9 | 10-28 | stage evaluation | evaluation | run | `r001` | `scored on 2025-11` | — | model results report, `r001` |
+| 10 | 10-28 | person `<id>` | training | set | | `training.max_iter: 200 → 300` | Search still improving at the last trials | model results report (search view), `r001` |
+| 11 | 10-29 | stage training | training | run | `r002` | | — | run folder `r002` |
+| 12 | 10-29 | stage evaluation | evaluation | run | `r002` | `scored on 2025-11` | — | model results report, `r002` |
+| 13 | 10-29 | person `<id>` | sign_off | exclude | | `nationality` | Not used for product targeting | sign-off view, `r002` |
+| 14 | 10-29 | stage training | training | run | `r003` | | — | run folder `r003` |
+| 15 | 10-29 | stage evaluation | evaluation | run | `r003` | `scored on 2025-11` | — | model results report, `r003` |
+| 16 | 10-30 | person `<id>` | sign_off | sign_off | `r003` | `61 features (signature s3)` | Each defensible; the 2 held features stay out | sign-off view, `r003` |
+| 17 | 10-30 | person `<id>` | register | register | `r003` | `v001 (model m3)` | registered as v001 | |
+| 18 | 11-02 | person `<id>` | promote | promote | | `v001` | Promotion PR approved | registry record |
 
 Automated selection's drops in each run are rows of that run's ledger, not entries. A later run
 with the same 61 features (a larger budget, another family) is covered by #16; one with a
@@ -987,11 +1010,11 @@ column read as binary and as regression has two digests.
 | config hash | the use-case definition: every section after level resolution | the housekeeping block; the environment file (tables, paths, Spark, theme; D-130); the audit log's entries | the config file changes, which after Target Factory means a new config; decisions in the log leave it unchanged |
 | data-definition hash | `task`, entity, sources, keys, eligibility steps, target spec, the `time` part `period`, `observation_window`, `target_window`, candidates | the validation period (in the config; EDA and Feature Checks read it only to leave it out of the compared periods, and a `set` to a compared period is refused); `features.kinds` (how a column is read, not which); the inference period (a run argument); the stage sections; `product` and `activity`, labels for the scores' consumers (D-128) | the population, the target, the unit of analysis, the window or the candidates change. It keys the folder `<use_case>/04_feature/<ddh>/` under the entity's root: the audit log and the EDA and Feature Checks artifacts training needs (D-031, D-136) |
 | target-spec hash | `task`, the target spec, the keys, the target window, the entity's target source: what one label column depends on | everything else | the label's meaning changes (the same upstream column read as binary and as regression is two labels); it keys each use case in the model input's sidecar (D-131) |
-| resolved-input hash | the config plus entries 1–n, resolved (the run's one input) | the housekeeping block; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
+| resolved-input hash | the config plus entries 1–n, resolved (the run's one input) | the housekeeping block; `product` and `activity`, labels that change no computation, so one set after training needs no retrain; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
 | stage settings digest | per stage, the settings paths it reads ([the modelling fields](#the-modelling-fields) → "Who reads what") | every other setting | a value under its paths changes: the stage's stored artifacts are stale; Evaluation finds its run by Training's digest and the data-definition hash (D-139) |
 | sources digest | per stage, the environment file's entries for the sources the config names on its entity: the feature sources, the target source and the model input | the logical names, which the data-definition hash covers | a source is mapped elsewhere: the stage's artifacts and the runs trained on it are stale |
 | `run_id` | the run number, `r` and at least three digits (`r001`, `r007`, `r1000`; typed `r7` or `7` on the CLI and in `find_run`, it is normalised): one Training call and its Evaluation, a running number per use case | not a hash: the hashes the run was built from, the entity, who started it and when are fields of its `run.json` ([model bundle](model_bundle.md#runjson)) | every Training run; a number an audit-log entry names is never given again, also after its folder is deleted; a crashed run that wrote no entry may see its number reused (D-139). It never leaves the workspace: a registered version is named `v001`, `v002`, … and names no run outside its copy of the audit log (D-142) |
-| feature signature | the run's final feature list, in order ([model bundle](model_bundle.md#the-hashes)); from M2.4 step 2 also each feature's kind, declared level order and monotone direction | everything else | a feature enters or leaves (from M2.4 step 2, or changes kind, order or direction); a `sign_off` covers every run of the same data definition with the same signature (D-125 (c)) |
+| feature signature | each final feature, in the model's order: its name, kind, declared level order (an ordered categorical's only) and monotone direction ([model bundle](model_bundle.md#the-hashes)) | the hyperparameters, the unordered mode (`training.categoricals.unordered`), an unordered feature's levels, `raw_type` and everything else | a feature enters or leaves, or changes kind, level order or direction; a `sign_off` covers every run of the same data definition with the same signature (D-125 (c)) |
 | `recipe_hash` | the recipe, whose keys are pinned, as [model bundle](model_bundle.md#the-hashes) lists it | the calibration's fitted numbers | the recipe changes; a production retrain keeps it (D-052) |
 | `model_hash` | the model file and `bundle.json` ([model bundle](model_bundle.md#the-hashes)) | the manifest and the resolved config, which carry a time | the trees, the encoder, the calibration numbers or the recipe change: every retrain (D-094, D-139) |
 
@@ -1035,7 +1058,7 @@ refuses loud. Paths are under `core_modelling/`.
 | Hash | Computed in | Compared by; on a mismatch |
 |---|---|---|
 | config hash | `config/identities.py` | the model card, against Evaluation's meta (`evaluation/records/card.py`); refuses |
-| data-definition hash | `config/identities.py` | it names the folder `04_feature/<ddh>/`; `load_entries`, `check_upstream`, the ledger, `sign_off` and `compare_runs` refuse; `find_run` passes the run over |
+| data-definition hash | `config/identities.py`, over `data_definition_parts` (which `definition.json` stores) | it names the folder `04_feature/<ddh>/`; `load_entries`, `check_upstream`, the ledger, `sign_off` and `compare_runs` refuse; `find_run` passes the run over |
 | target-spec hash | `config/identities.py` | the model input's sidecar (`dataset/model_input.py`); refuses: rebuild |
 | resolved-input hash | `config/identities.py` | `check_resolved`; refuses |
 | stage settings digest | `artifacts.py` → `settings_digest` | `check_upstream` refuses naming the changed path; `find_run` passes the run over |
@@ -1053,20 +1076,20 @@ change, such as an integer id arriving as a decimal, changes that text and with 
 
 | Draw | Drawn from | Same on another machine? | Owner |
 |---|---|---|---|
-| Client split | `xxhash64` of the salt `split`, `unit_id` and `data.split.seed` | yes; one value pinned by a test | [dataset](dataset.md) |
-| Train sampling | the same hash, salt `sample`, `training.seed` | yes, not pinned until M2.4 step 2 | [dataset](dataset.md) |
+| Client split | `xxhash64` of the salt `split`, `unit_id` and `data.split.seed` | yes | [dataset](dataset.md) |
+| Train sampling | the same hash, salt `sample`, `training.seed` | yes | [dataset](dataset.md) |
 | Client folds | the same hash, salt `fold_<dealing>`, `training.seed`; binary's converting clients dealt in its order | the plain folds yes; the dealt folds depend on which clients are in train | [dataset](dataset.md) |
 | Encoding folds of EDA and Feature Checks | `xxhash64(unit_id)`, no salt or seed | yes | [dataset](dataset.md) |
-| Evaluation's bootstrap weights | `xxhash64` of `unit_id`, the replicate and the salt `client_bootstrap` | yes, not pinned until M2.4 step 2 | [evaluation](evaluation.md) |
+| Evaluation's bootstrap weights | `xxhash64` of `unit_id`, the replicate and the salt `client_bootstrap` | yes | [evaluation](evaluation.md) |
 | Evaluation's explanation and permutation samples | `xxhash64` of the keys and `training.seed`, the first rows in that order | yes, for one set of test rows | [evaluation](evaluation.md) |
-| Training's level-factor bootstrap | pandas `hash_pandas_object` of the client's text; from M2.4 step 2 SHA-256 of the salted client text, once per client, and a fixed integer mix per replicate | pandas promises no stability; SHA-256 does | [training](training.md) |
+| Training's level-factor bootstrap | a key per client, the first 8 bytes, big-endian, of the SHA-256 of `<client>:level_factor`, mixed with SplitMix64 per replicate, through Poisson(1)'s inverse CDF | yes: neither Python's nor Spark's hashing enters | [training](training.md) |
 | Training's explanation sample and selection noise; the permutation shuffles; the beeswarm and dependence scatter | numpy `default_rng` by row position, seeded from `training.seed` (the training report's beeswarm and the scatter: 0) | numpy may change a stream in a minor release | [training](training.md), [evaluation](evaluation.md), [reporting](reporting.md) |
 | EDA's association row cap | pandas `sample(random_state=0)` | yes: the legacy stream is frozen | [eda](eda.md) |
 
-From M2.4 step 2 (specified) every seeded Spark draw (the train sampling, the plain folds, the
-encoding folds, Evaluation's bootstrap weights, the explanation sample's order) has one golden
-value under the pinned Spark, and every numpy stream in use one golden vector, so an upgrade
-that changes a draw fails a test instead of dealing other folds or weights.
+Golden-value tests (`*pinned*` in `tests/`) pin the client split, the train sampling, the plain
+and encoding folds, Evaluation's bootstrap weights, the explanation samples' order, the level
+factor's weights and every numpy stream in use, so an upgrade that changes a draw fails a test
+instead of dealing other folds or weights.
 
 ### What moves a hash
 - **A config field added with a default:** the config and resolved-input hashes always; the
@@ -1118,14 +1141,14 @@ The issues, in the order they bite:
    readable within a major) and D-047 (a use case still loads and scores its production model
    after raising its pin) need from the first bump after 1.0. The frozen run folder per format
    version is [model bundle](model_bundle.md)'s requirement 7.
-7. Only the split's draw is pinned by a test until M2.4 step 2 pins the others and replaces
-   the pandas hash (above). Spark's `xxhash64` on the bank's build is unverified.
+7. Spark's `xxhash64` on the bank's build is unverified: the pinned draws' golden values
+   (above) are checked on the local Spark only.
 8. The client id's text form is part of every draw and is checked nowhere.
 
 Smaller: the settings and sources digests hash a dict that names no kind, unlike
 `identities.py`'s; the encoding folds and the training folds are two client hashes (unsalted and
-salted); Evaluation's and the level factor's bootstraps are two generators (Spark, and pandas
-until SHA-256 replaces it in M2.4 step 2);
+salted); Evaluation's and the level factor's bootstraps are two generators (Spark's `xxhash64`,
+and SHA-256 with SplitMix64);
 only the data-definition and target-spec hashes have a golden test.
 
 The 1.0 hardening, decided: [OD-29](../roadmap.md) (issues 1 to 5 and 7). Re-keying an orphaned
@@ -1168,7 +1191,8 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   the fields and refusals of [the modelling fields](#the-modelling-fields), and
   `decision.metric`, `training.objective` and `training.calibration.method` filled at load when
   null, so the resolved config states the value in force; `decision.gate_metric`, the `lifecycle`
-  section and the other gone keys fail as unknown keys. M2.2 step 1: `time.validation_period` is required but may be null
+  section and the other gone keys fail as unknown keys, and an `inference` section is refused by
+  name (`_refuse_inference`, a `model_validator` before the fields). M2.2 step 1: `time.validation_period` is required but may be null
   (the `v` rules then skip); `eda.snapshot` is `last` or a period inside the window by period index,
   a date held as its period's last day under the typo rule (a `model_validator` on `UseCaseConfig`,
   since it needs `time`; the typo rule is one private helper, `_accepted_period_end(value, period,
@@ -1198,14 +1222,17 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   60 and 200 (M2.3), and `evaluation.slices.top_pct`; `eda.key_features.top_n` is a plain default of 10), `MIGRATIONS:
   dict[int, Callable[[dict], dict]]` (empty at `schema_version: 1`; a version above the current
   one fails loud).
-- The hashes (`identities.py`): `config_hash(cfg)`, `data_definition_hash(cfg, entity)`,
+- The hashes (`identities.py`): `config_hash(cfg)`, `data_definition_hash(cfg, entity)` over
+  `data_definition_parts(cfg, entity) -> dict` (the one list of its parts),
   `target_spec_hash(cfg, entity)` (both with `task` among their parts), `resolved_input_hash(resolved)`,
-  `feature_signature(features)` and `recipe_hash(recipe)` (the run's hashes, [model
+  `feature_signature(features: list[dict])` over `signed_features(encoder, monotone) ->
+  list[dict]` (per final feature exactly the `SIGNED_KEYS`, `name`, `kind`, `levels`,
+  `monotone`; other keys fail) and `recipe_hash(recipe)` (the run's hashes, [model
   bundle](model_bundle.md#the-hashes)); sha256 over canonical JSON
   of a dict that names its parts, with `HASH_VERSION = 1`, 12-character prefixes (`short`) in
   paths. The config hash excludes `housekeeping` and the three replay-written lists
   (`REPLAY_FIELDS = {"excluded", "kept", "held"}`); the resolved-input hash excludes
-  `housekeeping` only.
+  `housekeeping`, `product` and `activity`.
 - The audit log (public, D-024): `record_decision(config_path, entity, *, exclude=None,
   include=None, keep=None, findings=None, set=None, revert_to=None, reason, evidence=(), stage=None,
   env_path=None) -> Entry` (M2.2 step 1: `keep` replaces the M2.1 `keep_despite_flag`, and
@@ -1242,20 +1269,24 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   set changed) is the stage's call. M2.3: Training's `run` entry carries `run_id` and no
   `periods`; Evaluation's carries `run_id` and `validation_period`, a label checked the same
   way.
-- Specified for M2.4 step 2 (`audit_log.py`): `export_log(log_dir: str) -> bytes`, the whole
-  log as one document, which reads back equal to the entries; `record_register(cfg, entity,
-  env, run: str, version: str, model_hash: str) -> Entry`, the `register` entry, which changes
-  nothing in the resolved config; and `definition.json`, written once with the log's first
-  entry ([storage](#storage)). The schema gains `product` and `activity` (optional text; the
-  config hash moves with them, the data-definition hash does not), `data.target.rule` takes
-  `flag_goes_down`, and a config with an `inference` section is refused by name.
+- The register side of the log (`audit_log.py`; [storage](#storage)): `export_log(log_dir: str)
+  -> bytes`, the whole log as one document, `decisions.json`, which reads back equal to the
+  entries; `record_register(cfg, entity, env, run: str, version: str, model_hash: str) ->
+  Entry`, the `register` entry by the current user id, retried like Training's `run` entry and
+  changing nothing in the resolved config; `read_registered_versions(log_dir: str) ->
+  list[str]`, the versions the `register` entries name, read leniently like `read_run_ids`.
+  Every writer goes through `_start_log`, which writes `definition.json` when the log has none.
+- The schema's labels: `product` and `activity`, optional text (`str | None`), in the config
+  hash and outside the data-definition and resolved-input hashes.
 - `signed_off(entries: list[Entry], signature: str) -> Entry | None` (`replay.py`, M2.3): over
-  the effective entries, the latest `sign_off` whose `signature` is the given one, or `None`; a
-  `revert` past it undoes it.
-- `sign_off(cfg, entity, env, run: str, reason: str) -> Entry` (public, `runs.py`, M2.3): reads
-  run `run`'s final list and its feature signature from the run folder and writes the `sign_off`
-  entry (`run_id`, `signature`, `features`) as the current user through `record_sign_off`
-  (`audit_log.py`); `run` may be typed `r7` or `7`
+  the effective entries, the latest `sign_off` with `signed_features` whose `signature` is the
+  given one, or `None`; a `revert` past it undoes it.
+- `record_sign_off(cfg, entity, env, *, run_id, signed_features: list[dict], reason) -> Entry`
+  (`audit_log.py`): the `sign_off` entry as the current user, `features` the names of
+  `signed_features` and `signature` computed from them.
+- `sign_off(cfg, entity, env, run: str, reason: str) -> Entry` (public, `runs.py`): reads run
+  `run`'s final features from its bundle (`signed_features`) and writes the `sign_off` entry
+  through `record_sign_off`; `run` may be typed `r7` or `7`
   and is normalised to `r007`, as in `find_run`; the CLI's `decide --sign-off --run
   r007 --reason …` calls it ([model bundle](model_bundle.md)).
 - `open_flags(entries: list[Entry]) -> dict[str, list[str]]` and `held_features(entries) ->
@@ -1284,7 +1315,8 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   under `<roots.data>/<use_case>/06_models/`, from `models_dir(env, cfg, *parts) -> str`, M2.3,
   [model bundle](model_bundle.md)), `seq` zero-padded to
   four digits, written create-if-absent, a clash failing so the person re-runs the decision
-  (Training's and Evaluation's `run` entries retry, [storage](#storage)); the
+  (Training's and Evaluation's `run` entries and the `register` entry retry,
+  [storage](#storage)); the
   writer of entry 1 prints `starting a new audit log at <folder>`, so a wrong root or a log left
   at an old path shows itself. A corrupt file, an entry under another data definition, a gap in
   the numbering, an unknown operation or another `log_schema_version` fails loud, naming the
@@ -1297,8 +1329,8 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   `show_decisions`' `what` reads `a, b (settles leakage.too_strong)` for a `keep`,
   `leakage.too_strong: a, b` for a `flag` and `periods 2025-03 … 2026-02` for a Feature Checks
   `run`. Training and Evaluation write their `run` entries through `record_stage_entry`, and
-  `sign_off` writes its entry (M2.3); `register` gets its writer in M2.4 step 2 and `promote`
-  in M3; replay accepts them all. M2.2 step 1: a
+  `sign_off` writes its entry (M2.3); `register` writes through `record_register` and `promote`
+  gets its writer in M3; replay accepts them all. M2.2 step 1: a
   `flag` entry carries `finding` and may have an empty feature set (no other feature operation
   may), a `keep` carries `findings`, a Feature Checks `run` entry `periods`, and an operand on
   another operation is refused (`OPS_BY_OPERAND` in `replay.py`); a `set` of
@@ -1311,8 +1343,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
 - The decision audit log: whether a person entry that cites a superseded rule entry blocks
   register until a person confirms it (today nothing flags it: the flag at replay is planned,
   [replay](#from-entries-to-code-replay)).
-- Re-keying an orphaned audit-log folder: `definition.json` (M2.4 step 2, [storage](#storage))
-  holds what a later version needs to find and re-key it; the re-keying itself is not designed.
+- Re-keying an orphaned audit-log folder: `definition.json` ([storage](#storage)) holds what a later version needs to find and re-key it; the re-keying itself is not designed.
   Hashing only the fields that are set is decided: [OD-29](../roadmap.md).
 - Extension functions live in the use case's repo and are referenced by import path; the resolved
   config records the path and a source hash (D-006). The exact fields are set when a use case

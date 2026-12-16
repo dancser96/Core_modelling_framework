@@ -825,8 +825,8 @@ the hold-out being the stage's correctness core; then `decisions.py`; then `find
   `finding`; the features may be empty) and the stage `run` entry (with `periods`); reads `keep`
   (with `findings`), `exclude`, `include`, `set` and `revert` through the replay.
 - **Artifacts** (`<use_case>/04_feature/<ddh>/feature_checks/`, D-136):
-  - `feature_checks.json`: the stamp (`schema_version: 4`: the json carries the sources' digest and
-    follows EDA's narrowed settings digest;
+  - `feature_checks.json`: the stamp (`schema_version: 5`: the json carries the sources' digest,
+    follows EDA's narrowed settings digest, and the report's audit-log appendix names no run;
     an older one is refused by `read_stage`; `stage`, `framework_version`, `written_at`, `tables`);
     `entity`, `config_hash`, `data_definition_hash`, `resolved_input_hash`, `hash_version`,
     `replayed_to` of the run's input; `settings_digest` and `settings` over EDA's paths plus

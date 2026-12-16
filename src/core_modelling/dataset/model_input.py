@@ -40,8 +40,9 @@ from core_modelling.periods import period_spec
 from core_modelling.sources import feature_source_names
 from core_modelling.target_factory import last_labelled_period
 
-# Bumped when the sidecar's keys, the log entries' keys or a column's meaning change: an older
-# table is refused by name, not by chance. 4: each join entry lists its source's non-key
+# Bumped when a key a reader needs, a column's meaning or the split's draw changes: an older
+# table is refused by name, not by chance. An optional log key whose absence means what every
+# older table holds (`nan_as_null`) does not move it. 4: each join entry lists its source's non-key
 # columns, `columns` (11-06). 3: the table is the sources joined plus one `target_<use_case>`
 # column per use case; eligibility, candidates, contract and split are derived on read,
 # `period` is the unit, the sidecar holds the join definition and `targets` (10-28).

@@ -15,6 +15,11 @@ schema_version: 1                        # required · the schema version; older
 task: binary                             # required · binary (0/1 outcome) | regression (amount)
 use_case: <use_case>   # required · letters, digits, _ and -; names folders and target_<use_case>
 domain: <domain>                         # required · retail | sme | corporate; a label, not code
+# labels for the consumers of the scores, changing no computation: in the config hash, but in
+# neither the data-definition nor the resolved-input hash, so setting one after training moves
+# no EDA or Feature Checks folder and needs no retrain
+product: null                            # what is sold, e.g. credit_card
+activity: null                           # what the business does with the score
 # autonomous: rules decide, a first model fast | assisted: a person reviews each stage
 automation_level: assisted               # required
 
@@ -87,9 +92,10 @@ data:                                    # required
     # the upstream target, or the column a rule reads; excluded from the candidates
     column: <target_column>              # required
     # null: `column` is an upstream target, used as is. flag_goes_up: the flag is 1 in some
-    # period of t+1 … t+w and 0 at t (acquisition, activation); a null in the column is never an
-    # event and gives a null target when nothing can be compared, so fill nulls that mean a
-    # value upstream. The count and amount rules come later
+    # period of t+1 … t+w and 0 at t (acquisition, activation); flag_goes_down: the flag is 1 at
+    # t and 0 in some period of t+1 … t+w (closure, attrition). A null or NaN in the column is
+    # never an event and gives a null target when nothing can be compared, so fill nulls that
+    # mean a value upstream. The count and amount rules come later
     rule: null
     lineage: []                          # upstream only: the columns it was built from, excluded
                                          # from the candidates; a name of no source column is refused
@@ -311,9 +317,6 @@ evaluation:
   # percentile interval. 200 keeps the bounds steady at a cost of seconds; level is the
   # coverage, 0.95 a 95% interval
   intervals: {replicates: 200, level: 0.95}
-
-inference:
-  model: production                      # production | a registered run_id, to pin one version
 
 monitoring:
   drift: {psi_max: 0.25}                 # PSI above it flags a feature or the score

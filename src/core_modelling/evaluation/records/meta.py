@@ -87,7 +87,7 @@ def build_result(
         "in_sample_concordance_cells": in_sample,
         "training": training["metrics"],
         "training_warnings": training["warnings"],
-        "trained_at": training["written_at"],
+        "trained_at": opened.read.manifest["written_at"],  # the one time a model was trained
         "training_seconds": training["timings"]["seconds"],
         "earlier_validations": _earlier_validations(opened.entries),
         "drift_reference_schema_version": DRIFT_REFERENCE_SCHEMA_VERSION,
@@ -130,7 +130,7 @@ def _warnings(opened: Opened, tables: dict[str, pd.DataFrame], cut: dict) -> lis
     train, an explanation cut that fell back from its slice (`explanation_cut`) and effects
     against EDA's lift. The report shows them; the card copies each code and its values. A
     warning never changes what the run does."""
-    notes = _passed_over_warnings(opened)
+    notes = _passed_over_warnings(opened.passed_over)
     notes += single_feature_warnings(opened.resolved, opened.choice["single_feature"],
                                      opened.read.run_ledger)  # fmt: skip
     notes += _unseen_null_warnings(tables["features"])
@@ -140,19 +140,21 @@ def _warnings(opened: Opened, tables: dict[str, pd.DataFrame], cut: dict) -> lis
     return notes
 
 
-def _passed_over_warnings(opened: Opened) -> list[dict]:
-    """The warning that `find_run` passed over newer runs to reach this one, naming them."""
-    if not opened.passed_over:
+def _passed_over_warnings(passed_over: list[str]) -> list[dict]:
+    """The warning that `find_run` passed over newer runs to reach this one, counting them: it
+    reaches the report and the card, which travel into a registered version, so it names no
+    run (`find_run` printed their numbers and why)."""
+    if not passed_over:
         return []
     return [build_warning(
         "newer_runs_passed_over",
-        f"{opened.run} is not the newest run of this data definition: newer runs were passed "
-        f"over ({'; '.join(opened.passed_over)})",
+        f"the evaluated run is not the newest of this data definition: {len(passed_over)} newer "
+        "runs were passed over",
         "the newer runs differ from the current config, so the newest model is not the one "
         "evaluated here",
         "if a newer run is the one meant, name it in `run_evaluation`'s `run`; `list_runs` shows "
         "every run",
-        runs=opened.passed_over,
+        newer_runs=len(passed_over),
     )]  # fmt: skip
 
 

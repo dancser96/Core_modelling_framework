@@ -10,7 +10,8 @@ them.
 on every client of the window, and each feature's type; `check_target_range`
 refuses a target the objective cannot fit. `save_analysis` writes the run's own copy of what it
 read, exactly the copy's frozen columns (`run_artifacts.ANALYSIS_COLUMNS`, which `read_analysis`
-checks are there before the run number), and `run_artifacts.read_analysis_copy` reads it back
+checks are there before the run number) and the two stages' reports, as `read_analysis` read
+them, and `run_artifacts.read_analysis_copy` reads it back
 after checking the copy's own version. Nothing here runs an upstream stage: at `autonomous`
 that is `run`'s job (D-132), so the refusals name `run`.
 """
@@ -35,6 +36,7 @@ from core_modelling.run_artifacts import (
     ANALYSIS_COLUMNS,
     ANALYSIS_COPY_SCHEMA_VERSION,
     ANALYSIS_FILE,
+    ANALYSIS_REPORTS,
     ANALYSIS_TABLES,
     BASE_COLUMN,
     CONTRIBUTION_SUFFIX,
@@ -51,20 +53,24 @@ NON_NEGATIVE_OBJECTIVES = ("tweedie", "poisson")
 @dataclass
 class Analysis:
     """What the gate read: EDA's json and tables, Feature Checks' json, the ledger of the data
-    definition (every candidate's row) and the two runs' tokens, `{stage: run_token}`."""
+    definition (every candidate's row), the two runs' tokens, `{stage: run_token}`, and their
+    `report.html` bytes, `{stage: bytes}`, read with the rest so the run keeps the reports of the
+    runs it read."""
 
     eda_meta: dict
     eda_tables: dict[str, pd.DataFrame]
     feature_checks_meta: dict
     ledger: pd.DataFrame
     tokens: dict[str, str]
+    reports: dict[str, bytes]
 
 
 def read_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> Analysis:
     """EDA's and Feature Checks' artifacts of the resolved config's data definition. A stage
     that has not run is refused naming `run`; a stale one (other settings, other sources, another
     data definition) by `read_upstream`; a ledger from other runs than the two folders by
-    `read_ledger`; a table without the columns the run's copy keeps by `check_analysis_columns`."""
+    `read_ledger`; a table without the columns the run's copy keeps by `check_analysis_columns`;
+    a stage folder without its `report.html` by `_read_reports`."""
     missing = missing_analysis(resolved, entity, env)
     if missing:
         raise FileNotFoundError(
@@ -78,9 +84,22 @@ def read_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) 
     tokens = {"eda": eda_meta["run_token"], "feature_checks": feature_checks_meta["run_token"]}
     ddh = resolved.housekeeping["data_definition_hash"]
     ledger = read_ledger(feature_dir(env, resolved, entity), ddh, tokens)
-    analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, ledger, tokens)
+    reports = _read_reports(resolved, entity, env)
+    analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, ledger, tokens, reports)
     check_analysis_columns(analysis)
     return analysis
+
+
+def _read_reports(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> dict[str, bytes]:
+    """EDA's and Feature Checks' `report.html` bytes by stage, from their folders of the data
+    definition; a folder without its report (an unfinished write) fails naming the rerun."""
+    reports = {}
+    for stage in ANALYSIS_REPORTS:
+        path = local_path(feature_dir(env, resolved, entity, stage)) / "report.html"
+        if not path.is_file():
+            raise FileNotFoundError(f"{path} is missing: rerun {stage} with this config")
+        reports[stage] = path.read_bytes()
+    return reports
 
 
 def _copied_tables(analysis: Analysis) -> dict[str, pd.DataFrame]:
@@ -224,9 +243,10 @@ def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None:
     ledger rows of every candidate (the sign-off table lists the held and the excluded ones too)
     and, for the `final` features, EDA's cells (the shares per period), its numeric bin edges and
     its lift tables (`bins`, `levels`), each with exactly its `ANALYSIS_COLUMNS`
-    (`check_analysis_columns` names a missing one). `ANALYSIS_FILE` records the copy's own
-    `analysis_copy_schema_version`, which a later reader checks, and as provenance the versions it
-    is a copy of (EDA's stage version and the ledger's, as read) and the two
+    (`check_analysis_columns` names a missing one), and the two stages' reports byte for byte
+    (`ANALYSIS_REPORTS`), which a registered version ships. `ANALYSIS_FILE` records the copy's
+    own `analysis_copy_schema_version`, which a later reader checks, and as provenance the
+    versions it is a copy of (EDA's stage version and the ledger's, as read) and the two
     runs' tokens."""
     check_analysis_columns(analysis)
     target = local_path(folder)
@@ -234,6 +254,8 @@ def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None:
     for name, table in _copied_tables(analysis).items():
         rows = table if name == "ledger" else table.loc[table["feature"].isin(final)]
         write_parquet(rows[list(ANALYSIS_COLUMNS[name])], target / f"{name}.parquet")
+    for stage, name in ANALYSIS_REPORTS.items():
+        (target / name).write_bytes(analysis.reports[stage])
     stamp = {
         "analysis_copy_schema_version": ANALYSIS_COPY_SCHEMA_VERSION,
         "eda_schema_version": analysis.eda_meta["schema_version"],

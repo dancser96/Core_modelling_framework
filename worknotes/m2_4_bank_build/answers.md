@@ -1488,3 +1488,71 @@ something to add, otherwise accepted as-is for fixes". Each outcome is below its
 The EDS also asked for the two workflow changes proposed after step 1's `/efficiency` (the
 context gauge from 200k; the `code-reviewer` as the full reader of a delegated code diff), and
 that step 2 is not started yet.
+
+## Review 2 (2026-12-16): the EDS's first remarks on step 2, verbatim
+Answered in chat on 2026-12-16; the outcomes below are the answers given, and the edits wait
+for the EDS's go. The EDS also said: "If it's only the full-suite test left, don't do that
+now" (the run was stopped: 1,417 of 1,496 passed, none failed) and "I will do the trials and
+the whole workflow after the last stage is done so make sure you keep those bits" (the "To
+try" lists stay in the review guides and are gathered in the plan's m4.5).
+
+- **Q878.** "Why is your default no for this? For me what seems logical is that if we can only
+  register signed off versions, with no later changes, we should refuse something where the
+  "last action" is not a sign-off, no?"
+  **Answer:** the default followed D-142 (a) as settled (a run is registered as trained, a
+  later decision is named). The EDS's rule is the better one: the sign-off is the one gate a
+  person passes, and a decision after it is one the signer has not seen. Proposed: `register`
+  refuses a run when an `exclude` or an open flag on one of its final features is later than
+  the sign-off in force; signing off again, or settling the decision, lifts it. Decisions
+  between training and the sign-off stay named in the record and on the card. **Outcome:**
+  waits for the EDS's go.
+- **Q879.** "Default" **Outcome:** the signature does not cover an unordered categorical's
+  coding or its kept levels.
+- **Q880.** "What do you mean by mixed value types here? Why should they be refused instead of
+  handled?"
+  **Answer:** one column holding values of different Python types at once (text beside
+  numbers, say). A column read from Spark has one type, so the refusal can only meet a frame
+  built by hand in pandas; scoring compares each arriving column's type with the one stored at
+  training (D-143 (c)), and such a column has none. **Outcome:** waits for the EDS's go
+  (default: keep the refusal).
+- "Why are we "Refuse a run another minor framework version trained" but not if another major
+  framework version?"
+  **Answer:** it does refuse another major version: the comparison is on the major and minor
+  part together (`0.7` of `0.7.2`). The wording is to be made plain.
+- "Will we able to score a model that is registered by a previous framework version?"
+  **Answer:** by a patch version of the same minor version, yes; by another minor version, no
+  in 0.x (D-143 (a)): the use case stays on the version it pinned (D-047), or the model is
+  trained and registered again. From 1.0 the stored formats are read across versions (D-007).
+- "Can you explain a bit why we are making so many (sometimes seemingly redundant) checks at
+  register.py? Intuitively, it doesn't seem like such a hard step for me, you ado a few runs,
+  play around, then have something you want to save, is this not overengineered?"
+  **Answer:** given in chat (what each check guards, and the three a lighter `register` could
+  drop). **Outcome:** waits for the EDS's word on which, if any, to drop.
+- "Where will it "register" on this laptop and how will the switch be that in the bank it
+  should go to hdfs?"
+  **Answer:** under `roots.shared` of the environment file; unset, it is `roots.data`, so on
+  the laptop `data/<use_case>/06_models/v001/` beside the run folders. Inside, the bank's
+  environment file sets `roots.shared` to an `hdfs://` path; no code or config of a use case
+  changes.
+
+### The EDS's second answers (2026-12-16), verbatim
+- "Q880. Okay, keep the refusal" **Outcome:** the refusal stays (A231).
+- "“Scoring a model registered by a previous framework version.” Okay, it’s true that it
+  doesn’t matter a lot what happens with 0.X but being able to run (infer) on an updated
+  framework with a registered model is very important late, because in my experience it can
+  often happen that a use case doesn’t exactly get properly promoted and ran in production, it
+  “stalls” after an MVP stage with priorities always shifting but then later they have to be
+  reused, and one key selling point of this framework is to make this accessible and to have
+  even the MVP versions up to a decent standard"
+  **Outcome:** from release 1.0 every registered version, not only the production one, is
+  read and scored by every later framework version (D-047 extended, D-143 (a) points to it;
+  the roadmap's 1.0 hardening and backlog name it; `lifecycle.md` → Limits). 0.x keeps the
+  refusal.
+- "Q881. Yes." **Outcome:** built. `register` refuses a run when an `exclude` or an open flag
+  on a final feature is later than the sign-off in force (`_check_signed_after`); signing off
+  again registers it as trained; decisions between training and the sign-off stay named
+  (D-142 (a) reworded).
+- "Q882. Drop the staged copy check only" **Outcome:** `_check_staged` and its test are
+  removed; the read-back of the copy and the lost-entry recovery stay. `lifecycle.md` → Limits
+  names the case it guarded.
+- "Q883. Run them now" **Outcome:** in the log entry of 2026-12-16.

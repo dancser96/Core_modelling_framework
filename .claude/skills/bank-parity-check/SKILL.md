@@ -1,6 +1,6 @@
 ---
 name: bank-parity-check
-description: Check that code will run inside the bank's environment (Python 3.11, PySpark 3.4.3, Java 11, numpy 2.3.5, pinned packages, raw HDFS, one-way code flow). Use this whenever adding or changing imports or dependencies, writing IO, path, Spark-session or file-transport code, using a library API you are not certain exists in the pinned version, or preparing a release zip.
+description: Check that code will run inside the bank's environment (Python 3.11, PySpark 3.5.8, Java 11, numpy 2.4.6, pinned packages, raw HDFS, one-way code flow). Use this whenever adding or changing imports or dependencies, writing IO, path, Spark-session or file-transport code, using a library API you are not certain exists in the pinned version, or preparing a release zip.
 ---
 
 # Bank parity check
@@ -15,7 +15,7 @@ known traps: `docs/context/environment.md` and `docs/context/lessons.md`.
       library. New package → stop and ask the user whether it exists internally.
 - [ ] **API exists in the pinned version.** Verify signatures against the pinned versions
       (e.g. `pip show`, `help()` in the venv), not memory.
-- [ ] **numpy 2 / PySpark 3.4.** Entry points import the compat shim before pyspark/flaml (T1).
+- [ ] **numpy 2 / PySpark 3.5.** Entry points import the compat shim before pyspark/flaml (T1).
       Avoid pandas-on-Spark (`pyspark.pandas`) entirely.
 - [ ] **Paths.** No cwd-relative paths; roots come from config via the environment adapter (T5).
       `hdfs://` URIs stay strings, never `pathlib` (T2). HDFS reads outside Spark go through the

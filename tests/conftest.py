@@ -16,8 +16,10 @@ EDA's frames and the two EDA runs (the card config and the regression variant) a
 session and shared: `test_eda.py` reads the runs and Feature Checks' tests run on a copy of their
 data root. The two trained runs (`trained_card`, `trained_regression`) are built once on another
 copy, after Feature Checks there, for Training's and Evaluation's tests, and evaluated once there
-(`evaluated_card`, `evaluated_regression`). A shared value is read-only; a test that changes
-one, or a file under it, works on its own copy.
+(`evaluated_card`, `evaluated_regression`). Each evaluated run is signed off and registered once
+on a copy of that root's run folders and audit logs with a shared root of its own
+(`registered_card`, `registered_regression`), so the trained runs' audit logs see no new entry. A
+shared value is read-only; a test that changes one, or a file under it, works on its own copy.
 """
 
 import os
@@ -26,6 +28,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -35,7 +38,7 @@ from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig, load_config
-from core_modelling.config.audit_log import LOG_SCHEMA_VERSION
+from core_modelling.config.audit_log import DEFINITION, LOG_SCHEMA_VERSION
 from core_modelling.config.identities import HASH_VERSION
 from core_modelling.config.replay import Entry
 from core_modelling.dataset import Frames, build_frames
@@ -48,8 +51,11 @@ from core_modelling.environment import (
     get_spark_session,
 )
 from core_modelling.evaluation import run_evaluation
+from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
 from core_modelling.feature_checks import run_feature_checks
+from core_modelling.lifecycle import register
 from core_modelling.run import run
+from core_modelling.runs import sign_off
 from core_modelling.training import run_training
 from synthetic.generate import generate_mart
 from synthetic.output import load_truth, write_mart
@@ -302,6 +308,71 @@ def evaluated_regression(
     return run_evaluation(
         regression_quick, ENTITY, trained_env, spark, trained_regression.meta["run_id"]
     )
+
+
+@dataclass(frozen=True)
+class Registered:
+    """A registered version of an evaluated run: the environment it is published under (a copy
+    of the trained data root and a shared root of its own), the config it was trained and
+    registered with, the run, and the record `register` returned (`model_version` its version)."""
+
+    env: EnvironmentConfig
+    cfg: UseCaseConfig
+    run: str
+    record: dict
+
+
+def copy_workspace(env: EnvironmentConfig, folder: Path) -> EnvironmentConfig:
+    """`env` on a copy at `folder/data` of what signing off and registering read from its data
+    root: each use case's run folders (`06_models`, without Evaluation's scores) and each data
+    definition's audit log with the `definition.json` beside it; an empty shared root at
+    `folder/shared`, given as a `file://` URI, as the cluster's is an `hdfs://` one."""
+    data, copied = Path(env.roots.data), folder / "data"
+    for models in data.glob("*/06_models"):
+        shutil.copytree(models, copied / models.relative_to(data),
+                        ignore=shutil.ignore_patterns(SCORES_FOLDER))  # fmt: skip
+    for log in data.glob("*/04_feature/*/decisions"):
+        shutil.copytree(log, copied / log.relative_to(data))
+        shutil.copyfile(log.parent / DEFINITION, copied / log.relative_to(data).parent / DEFINITION)
+    update = {"data": str(copied), "shared": f"file://{folder / 'shared'}"}
+    return env.model_copy(update={"roots": env.roots.model_copy(update=update)})
+
+
+def _register_copy(
+    spark: SparkSession, env: EnvironmentConfig, cfg: UseCaseConfig, run_id: str, folder: Path
+) -> Registered:
+    """Sign off and register run `run_id` of `cfg` on a copy of `env`'s data root (`folder`)."""
+    copied = copy_workspace(env, folder)
+    sign_off(cfg, ENTITY, copied, run_id, "every final feature is defensible")
+    return Registered(copied, cfg, run_id, register(cfg, ENTITY, copied, spark, run_id))
+
+
+@pytest.fixture(scope="session")
+def registered_card(
+    spark: SparkSession,
+    trained_env: EnvironmentConfig,
+    card_quick: UseCaseConfig,
+    evaluated_card: StageResult,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Registered:
+    """The card run, evaluated, signed off and registered once (`v001`), on its own copy."""
+    run_id = evaluated_card.meta["run_id"]
+    folder = tmp_path_factory.mktemp("registered_card")
+    return _register_copy(spark, trained_env, card_quick, run_id, folder)
+
+
+@pytest.fixture(scope="session")
+def registered_regression(
+    spark: SparkSession,
+    trained_env: EnvironmentConfig,
+    regression_quick: UseCaseConfig,
+    evaluated_regression: StageResult,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Registered:
+    """The regression variant's run, evaluated, signed off and registered once, on its own copy."""
+    run_id = evaluated_regression.meta["run_id"]
+    folder = tmp_path_factory.mktemp("registered_regression")
+    return _register_copy(spark, trained_env, regression_quick, run_id, folder)
 
 
 def build_entry(seq: int, op: str, **fields: object) -> Entry:

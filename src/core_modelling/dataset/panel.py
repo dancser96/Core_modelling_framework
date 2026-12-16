@@ -371,7 +371,7 @@ def _join_entry(source: JoinedSource, by_period: dict, all_rows: object, spec: P
     log, marker, role, use_case = source.log, source.marker, source.role, source.use_case
     entry = {"step": "join", "source": log["source"], "role": role, "period_tag": log["period_tag"]}
     entry["columns"] = log["columns"]  # every role's: a column's source is read from the entries
-    for key in ("renamed", "keys", "missing_periods"):  # only when present
+    for key in ("renamed", "keys", "missing_periods", "nan_as_null"):  # only when present
         if log.get(key):
             entry[key] = log[key]
     rows = by_period.values()

@@ -5,9 +5,11 @@ raw feature values and the boosters, at training and at every later scoring. `fi
 reads the train frame only (§4.4) and returns plain, JSON-serialisable data that the families,
 the bundle and the recipe hash read; `encode_frame` applies it to any frame and returns, beside
 the encoded frame, one row of shares per feature for the log and the per-run ledger. No value
-is ever imputed, and the levels are the only fitted statistic.
+is ever imputed, and the levels are the only fitted statistic. Each feature also records its
+`raw_type`, the type its column had in the train frame, which scoring compares the arriving
+column's type with (D-143 (c)).
 
-The code rule of `schema_version` 1:
+The code rule of `schema_version` 2 (1 had no `raw_type`):
 - **numeric**: float64, clipped to ±1e30 so ±inf sorts beyond every real value in each family
   (measured); a null stays null. A `Decimal` column is cast; any other non-numeric column fails.
 - **ordered** (a categorical named in `features.order`): the level's position in the declared
@@ -24,20 +26,27 @@ The code rule of `schema_version` 1:
 Levels are compared as text, row by row, by the one rule EDA names them with
 (`statistics.distributions.level_text`): a boolean lower case, an integral float without `.0`,
 so an integer column that arrives as floats because it holds nulls codes like the same column
-without them. A stored level is that text, so the rule is part of `schema_version` 1.
+without them. A stored level is that text, so the rule is part of the schema version.
 """
 
 import pandas as pd
 
 from core_modelling.statistics.distributions import level_text
 
-ENCODER_SCHEMA_VERSION = 1
+ENCODER_SCHEMA_VERSION = 2  # 2: each feature's `raw_type`
 ENCODER_KEYS = ("schema_version", "unordered", "features")  # what `check_encoder` reads
+CATEGORICAL_KINDS = ("ordered", "unordered")  # the kinds whose feature entry holds `levels`
 CLIP = 1e30  # every family keeps it apart from null and beyond every real value (measured)
 OTHER = "__other__"
 UNORDERED_MODES = ("native", "codes")
 NUMERIC_OBJECTS = ("decimal", "empty")  # infer_dtype of `Decimal` objects or an all-null column
 SHARE_COLUMNS = ["feature", "kind", "null_share", "infinite_share", "other_share", "unseen_share"]
+RAW_TYPES = ("text", "number", "boolean", "date")
+# What `pd.api.types.infer_dtype` reads a categorical's train values as → its raw type; a
+# timestamp counts as a date
+RAW_TYPE_BY_INFERRED = {"string": "text", "integer": "number", "floating": "number",
+                        "mixed-integer-float": "number", "decimal": "number", "boolean": "boolean",
+                        "date": "date", "datetime": "date", "datetime64": "date"}  # fmt: skip
 
 
 def fit_encoder(
@@ -49,19 +58,22 @@ def fit_encoder(
     unordered: str,
 ) -> dict:
     """The encoder fitted on the train frame (one row per client and period, with `unit_id`):
-    per feature in `features`' order its kind and, for a categorical, its levels. `kinds` maps
-    each feature to `numeric` or `categorical`; a categorical named in `order` is ordered."""
+    per feature in `features`' order its kind, its raw type (`_raw_type`) and, for a
+    categorical, its levels. `kinds` maps each feature to `numeric` or `categorical`; a
+    categorical named in `order` is ordered."""
     _check_fit_inputs(train, features, kinds, order, unordered)
     entries = []
     for name in features:
+        values = train[name]
         if kinds[name] == "numeric":
-            _check_numeric(train[name], name)
-            entries.append({"name": name, "kind": "numeric"})
+            _check_numeric(values, name)
+            entry = {"name": name, "kind": "numeric"}
         elif name in order:
-            entries.append(_fit_ordered(_level_texts(train[name]), name, order[name]))
+            entry = _fit_ordered(_level_texts(values), name, order[name])
         else:
-            texts = _level_texts(train[name])
-            entries.append(_fit_unordered(texts, train["unit_id"], name, min_level_client_count))
+            texts = _level_texts(values)
+            entry = _fit_unordered(texts, train["unit_id"], name, min_level_client_count)
+        entries.append({**entry, "raw_type": _raw_type(values, kinds[name], name)})
     return {
         "schema_version": ENCODER_SCHEMA_VERSION,
         "unordered": unordered,
@@ -161,7 +173,7 @@ def _check_columns(frame: pd.DataFrame, names: list[str], what: str) -> None:
 def check_encoder(encoder: dict) -> None:
     """Fail loud on an encoder this version cannot read (a bundle read from disk): a missing
     key, another `schema_version` (naming the fix, as the bundle's own versions do), an unknown
-    `unordered` mode or an unknown kind."""
+    `unordered` mode, a feature entry without its keys (`_check_entries`) or an unknown kind."""
     missing = [key for key in ENCODER_KEYS if key not in encoder]
     if missing:
         raise ValueError(
@@ -179,11 +191,47 @@ def check_encoder(encoder: dict) -> None:
             f"the encoder's unordered is {encoder['unordered']!r}; it must be one of "
             f"{UNORDERED_MODES}"
         )
+    _check_entries(encoder["features"])
     unknown = sorted({entry["kind"] for entry in encoder["features"]} - set(ENCODE_BY_KIND))
     if unknown:
         raise ValueError(
             f"the encoder holds the unknown kinds {unknown}; this version reads "
             f"{list(ENCODE_BY_KIND)}"
+        )
+
+
+def _check_entries(features: object) -> None:
+    """The encoder's features a list of entries, each a mapping with `name` and `kind`, and
+    `levels` for a categorical kind, so a reader fails here naming the feature (or its position)
+    and the key, never later on a bare key."""
+    if not isinstance(features, list):
+        raise ValueError(f"the encoder's features are a {type(features).__name__}, not a list")
+    for position, entry in enumerate(features):
+        if not isinstance(entry, dict):
+            raise ValueError(f"the encoder's feature {position} is not a mapping: {entry!r}")
+        needed = ["name", "kind", *(["levels"] if entry.get("kind") in CATEGORICAL_KINDS else [])]
+        missing = [key for key in needed if key not in entry]
+        if missing:
+            raise ValueError(
+                f"the encoder's feature {entry.get('name', position)!r} lacks the keys {missing}; "
+                "an entry holds `name` and `kind`, and `levels` for a categorical, as fit_encoder "
+                "writes it"
+            )
+
+
+def check_raw_types(encoder: dict) -> None:
+    """Fail loud unless every feature of `encoder` records its raw type: a bundle's encoder,
+    whose types scoring compares the arriving columns with. A `raw_type` is one of `RAW_TYPES`
+    or null; a null is allowed and means the train frame held no value of the feature, so its
+    type is unknown and scoring makes no type comparison for it (`_raw_type`). A missing key or
+    any other value is refused. An encoder built by hand for one step (a baseline's,
+    selection's noise) needs none."""
+    wrong = [entry["name"] for entry in encoder["features"]
+             if "raw_type" not in entry or entry["raw_type"] not in (*RAW_TYPES, None)]  # fmt: skip
+    if wrong:
+        raise ValueError(
+            f"the encoder's features {wrong} record no raw_type of {list(RAW_TYPES)} or null: "
+            "fit it with fit_encoder, which records each feature's raw type"
         )
 
 
@@ -272,6 +320,26 @@ def _check_numeric(values: pd.Series, name: str) -> None:
             f"the numeric feature {name!r} arrives as {values.dtype} holding {held} values, not "
             "as numbers; fix its type upstream or kind it categorical (features.kinds)"
         )
+
+
+def _raw_type(values: pd.Series, kind: str, name: str) -> str | None:
+    """The type of a feature's column in the train frame, one of `RAW_TYPES`: `number` for a
+    numeric feature (`_check_numeric` passed), else what its values read as
+    (`RAW_TYPE_BY_INFERRED`). None when the train frame held no value of the feature (a
+    categorical of nulls only): its type is unknown, and scoring makes no type comparison for
+    it. A column of mixed or other values fails."""
+    if kind == "numeric":
+        return "number"
+    inferred = pd.api.types.infer_dtype(values, skipna=True)
+    if inferred == "empty":
+        return None
+    if inferred not in RAW_TYPE_BY_INFERRED:
+        raise ValueError(
+            f"the categorical feature {name!r} arrives in train as {values.dtype} holding "
+            f"{inferred} values; a feature's column holds text, numbers, booleans or dates: fix "
+            "its type upstream"
+        )
+    return RAW_TYPE_BY_INFERRED[inferred]
 
 
 def _level_texts(values: pd.Series) -> pd.Series:

@@ -3,9 +3,9 @@
 Hand-made train frames of many clients over three periods check that every client sits in one
 fold of each dealing, that a binary task's converting clients are dealt evenly, that two
 dealings differ while a rerun repeats, that the folds are drawn apart from the client split,
-that a binary use case with fewer converting clients than folds fails loud, and that a
-regression gets the plain hash folds without positive counts. The counts check runs without
-Spark on hand-made tables.
+that a binary use case with fewer converting clients than folds fails loud, that a regression
+gets the plain hash folds without positive counts, and that the plain folds are pinned. The
+counts check runs without Spark on hand-made tables.
 """
 
 from datetime import date
@@ -26,6 +26,9 @@ from core_modelling.dataset.folds import (
 from core_modelling.dataset.split import assign_split
 
 PERIODS = [date(2025, 3, 31), date(2025, 4, 30), date(2025, 5, 31)]
+# The plain folds of clients c0000 … c0011, one digit per client, of the first and the second
+# dealing (Spark 3.5.8, five folds, `training.seed` 42)
+PLAIN_FOLDS_PIN = ("302001302024", "031201342413")
 
 
 def _train(spark: SparkSession, clients: int, converting: int) -> DataFrame:
@@ -134,6 +137,18 @@ def test_regression_gets_plain_hash_folds_and_no_positive_counts(
     assert counts["converting_clients"].isna().all() and counts["positive_rows"].isna().all()
     assert (counts.groupby("dealing")["clients"].sum() == 300).all()
     check_folds(counts)
+
+
+def test_the_plain_folds_are_pinned(spark: SparkSession, regression_cfg: UseCaseConfig) -> None:
+    """The plain hash folds of two dealings are pinned, so an upgrade that changes the draw
+    fails here instead of dealing other folds: twelve clients' folds of each dealing, in id
+    order."""
+    cfg = _with_training(regression_cfg, folds=5, fold_repeats=2)
+    assert cfg.training.seed == 42
+    rows = assign_folds(_train(spark, 12, 0), cfg).toPandas()
+    by_client = rows.groupby("unit_id")[fold_columns(2)].first().sort_index()
+    digests = tuple("".join(map(str, by_client[name])) for name in fold_columns(2))
+    assert digests == PLAIN_FOLDS_PIN
 
 
 def _counts(

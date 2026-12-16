@@ -3,7 +3,9 @@
 `write_bundle` checks everything it is given first, so a refused content leaves nothing on
 disk; it then saves the model in its family's native format and writes `bundle.json` (the task,
 the features, the encoder, the calibration, the recipe) and `manifest.json` (the hashes with
-their `hash_version`, the run, the time). `model_hash` is one SHA-256 over the model file and
+their `hash_version`, the identity of the inputs it was trained from, the time). Neither names
+the run: a bundle is copied byte for byte into a registered version, and run numbers are
+counted per workspace. `model_hash` is one SHA-256 over the model file and
 `bundle.json` in name order, each file's bytes preceded by its name and byte length, so bytes
 moved from one file to the other cannot keep the hash. `bundle.json` holds no time, run or person
 and is written in one fixed layout, so the same model always has the same hash. `build_bundle`
@@ -22,17 +24,22 @@ from dataclasses import dataclass
 
 from core_modelling import __version__
 from core_modelling.artifacts import local_path, utc_now, write_json
-from core_modelling.config.identities import HASH_VERSION, feature_signature, recipe_hash
+from core_modelling.config.identities import (
+    HASH_VERSION,
+    feature_signature,
+    recipe_hash,
+    signed_features,
+)
 from core_modelling.libraries import library_version
 from core_modelling.model.calibration import check_calibration
-from core_modelling.model.encoder import check_encoder
+from core_modelling.model.encoder import check_encoder, check_raw_types
 from core_modelling.model.families import FAMILIES
 
-BUNDLE_SCHEMA_VERSION = 1
-MANIFEST_SCHEMA_VERSION = 1
+BUNDLE_SCHEMA_VERSION = 2  # 2: no `output_columns`, and the encoder's `schema_version` 2
+MANIFEST_SCHEMA_VERSION = 2  # 2: no `run_id`
 BUNDLE_FILE = "bundle.json"
 MANIFEST_FILE = "manifest.json"
-OUTPUT_COLUMNS = ["margin", "score_raw", "score"]
+OUTPUT_COLUMNS = ["margin", "score_raw", "score"]  # what scoring adds to the rows it scores
 CONTENT_KEYS = ("task", "features", "encoder", "calibration", "recipe")  # the caller's part
 # What a retrain repeats; the seed and the tree count are among the `parameters`, and `split` is
 # the config's `data.split`, so a retrain deals the same clients.
@@ -41,7 +48,7 @@ RECIPE_KEYS = ("task", "family", "parameters", "features", "encoder", "monotone"
 RECIPE_CALIBRATION_KEYS = ("method", "folds")  # the spec only, never the fitted numbers
 # A run setting, not part of the model: in the recipe it would give one model two hashes.
 THREAD_PARAMS = ("n_jobs", "thread_count", "nthread", "num_threads")
-IDENTITY_KEYS = ("run_id", "data_definition_hash", "config_hash", "resolved_input_hash")
+IDENTITY_KEYS = ("data_definition_hash", "config_hash", "resolved_input_hash")
 MANIFEST_KEYS = ("manifest_schema_version", "files", "model_hash", "recipe_hash",
                  "feature_signature", "hash_version", *IDENTITY_KEYS, "framework_version",
                  "written_at")  # fmt: skip
@@ -68,8 +75,9 @@ class Bundle:
 def write_bundle(folder: str, family: str, booster: object, content: dict, identity: dict) -> str:
     """Write the bundle into `folder`, which must not exist yet, and return its `model_hash`.
     `content` holds exactly `CONTENT_KEYS` (its features the encoder's, in order, its recipe
-    `RECIPE_KEYS`); `identity` exactly `IDENTITY_KEYS`, which go to the manifest only. Every
-    check, and `bundle.json`'s bytes, come before the folder is made."""
+    `RECIPE_KEYS`); `identity` exactly `IDENTITY_KEYS`, the hashes of the inputs it was trained
+    from, which go to the manifest only. Every check, and `bundle.json`'s bytes, come before the
+    folder is made."""
     _check_content(family, content)
     _check_identity(identity)
     model_file, library = FAMILIES[family].file_name, LIBRARY_BY_FAMILY[family]
@@ -78,12 +86,12 @@ def write_bundle(folder: str, family: str, booster: object, content: dict, ident
         "bundle_schema_version": BUNDLE_SCHEMA_VERSION,
         "family": family,
         "model_file": model_file,
-        "output_columns": OUTPUT_COLUMNS,
         "library_version": {library: library_version(library)},
     }
     bundle_bytes = _bundle_bytes(bundle, folder)
+    signed = signed_features(content["encoder"], content["recipe"]["monotone"])
     hashes = {"recipe_hash": recipe_hash(content["recipe"]),
-              "feature_signature": feature_signature(content["features"]),
+              "feature_signature": feature_signature(signed),
               "hash_version": HASH_VERSION}  # fmt: skip
     target = local_path(folder)
     if target.exists():
@@ -119,8 +127,9 @@ def load_bundle(folder: str) -> Bundle:
 def build_bundle(files: dict[str, bytes], folder: str) -> Bundle:
     """The bundle from its three files' bytes (`read_bundle_files`; `folder` names their origin
     in messages only): `model_hash` recomputed over the two files before `bundle.json` is parsed
-    and refused when it differs from the manifest's, another schema version refused naming the
-    fix, another library version warned, and the model built from the verified bytes."""
+    and refused when it differs from the manifest's, another schema version or an encoder
+    feature without its raw type refused naming the fix, another library version warned, and
+    the model built from the verified bytes."""
     manifest = _parse_manifest(files[MANIFEST_FILE], folder)
     names = manifest["files"]
     model_hash = _model_hash({name: files[name] for name in names})
@@ -139,6 +148,7 @@ def build_bundle(files: dict[str, bytes], folder: str) -> Bundle:
             f"file {content['model_file']!r}; the manifest lists {names}"
         )
     check_encoder(content["encoder"])
+    check_raw_types(content["encoder"])
     check_calibration(content["calibration"], content["task"])
     _warn_library_version(content["library_version"], folder)
     return Bundle(
@@ -156,18 +166,20 @@ def build_bundle(files: dict[str, bytes], folder: str) -> Bundle:
 def _check_content(family: str, content: dict) -> None:
     """Fail loud on an unknown family, a content without exactly `CONTENT_KEYS` (anything else
     could carry a time, run or person into the hash), an encoder or a calibration this version
-    cannot read, features that are not the encoder's, or a recipe `_check_recipe` refuses."""
+    cannot read, an encoder feature without its raw type, features that are not the encoder's,
+    or a recipe `_check_recipe` refuses."""
     if family not in FAMILIES:
         raise ValueError(f"unknown family {family!r}; the families are {list(FAMILIES)}")
     if sorted(content) != sorted(CONTENT_KEYS):
         raise ValueError(
             f"the bundle content must hold exactly {list(CONTENT_KEYS)}: it lacks "
             f"{sorted(set(CONTENT_KEYS) - set(content))} and carries "
-            f"{sorted(set(content) - set(CONTENT_KEYS))}; times, runs and people go to the "
-            "manifest, and write_bundle adds the family, model file, output columns and "
+            f"{sorted(set(content) - set(CONTENT_KEYS))}; a time goes to the manifest, a run or "
+            "a person nowhere in the bundle, and write_bundle adds the family, model file and "
             "library version itself"
         )
     check_encoder(content["encoder"])
+    check_raw_types(content["encoder"])
     encoded = [entry["name"] for entry in content["encoder"]["features"]]
     if list(content["features"]) != encoded:
         raise ValueError(
@@ -219,7 +231,7 @@ def _check_recipe_parts(recipe: dict) -> None:
 
 
 def _check_identity(identity: dict) -> None:
-    """Fail loud unless `identity` holds exactly the manifest's run keys, `IDENTITY_KEYS`."""
+    """Fail loud unless `identity` holds exactly the manifest's identity keys, `IDENTITY_KEYS`."""
     if sorted(identity) != sorted(IDENTITY_KEYS):
         raise ValueError(
             f"the bundle identity must hold exactly {list(IDENTITY_KEYS)}; it holds "

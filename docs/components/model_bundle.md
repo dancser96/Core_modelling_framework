@@ -1,7 +1,7 @@
 # Model bundle, manifest and run record
-**Status:** built in M2.3 major step 1 (2026-11-13/14), for the EDS's review; the M2.4 changes
-(the manifest without the run's number, raw types, the wider sign-off signature) specified
-2026-12-15, built in M2.4 step 2 · **Legacy:** none
+**Status:** built in M2.3 major step 1 (2026-11-13/14); the documents without the run's number,
+the encoder's raw types and the wider sign-off signature built 2026-12-15 (M2.4 step 2), for
+the EDS's review · **Legacy:** none
 ported: the crunch pickled the whole `AutoML` object and named runs by a long manifest
 **Related:** [training](training.md) (writes a run) · [evaluation](evaluation.md) (reads one) ·
 [config](config.md) (the identities, the audit log's `run` and `sign_off` entries) ·
@@ -32,7 +32,7 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
   self-check, Evaluation and later Inference all use it.
 - **Who writes and reads.** Training writes the run folder and the bundle; Evaluation,
   `list_runs`, `show_run`, `compare_runs` and the sign-off read them; `register` copies the
-  bundle byte for byte into a version (specified, M2.4 step 2).
+  bundle byte for byte into a version.
 - **One contract for a run folder.** `open_run_folder` reads `run.json`, the bundle,
   `training.json`, the per-run ledger and the `analysis/` copy once and checks them against
   plain data before any Spark work, so a run a reader cannot use is refused at the start,
@@ -60,10 +60,10 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
 - `ledger_run.parquet` with its sidecar: the per-run feature ledger ([feature ledger](feature_ledger.md));
 - `analysis/`: the run's own copy of what it needs from EDA and Feature Checks: every
   candidate's ledger rows (without the ledger's sidecar), EDA's `cells`, `edges`, `bins` and
-  `levels` tables of the final features, and `_analysis.json`, the copy's own
+  `levels` tables of the final features, the two stages' reports as `eda_report.html` and
+  `feature_checks_report.html`, and `_analysis.json`, the copy's own
   `analysis_copy_schema_version` and which versions and runs it copied
-  ([training](training.md#what-training-writes)); from M2.4 step 2 also EDA's and Feature
-  Checks' reports;
+  ([training](training.md#what-training-writes));
 - `training/`: written last, the commit marker of a trained run ([training](training.md));
 - `evaluation/`: written whole by each Evaluation ([evaluation](evaluation.md)).
 
@@ -88,15 +88,21 @@ needs neither FLAML nor Training's code (two tests in `tests/test_code_rules.py`
    do.
 2. It checks them against the contract: the keys and nested keys a later stage reads, and
    Training's tables with their columns, read from the parquet footers without a row.
-3. It refuses pieces of different runs: one run id across `run.json`, the manifest and
-   `training.json`, and `training.json`'s final features equal to the bundle's. From M2.4 step
-   2 the pieces are tied by `resolved_input_hash` and `model_hash` instead ([the contract of
-   M2.4](#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
+3. It refuses pieces of different runs (`_check_run_pieces`). The bundle names no run, so the
+   pieces are tied in a chain:
+   - `run.json` and `training.json` by the run number, the one tie between them, since a
+     retrain of one config has the same resolved inputs;
+   - one `resolved_input_hash` across `run.json`, the manifest and `training.json`;
+   - `training.json`'s `summary.model_hash` (the 12-character form) equal to the bundle's
+     `model_hash`, which `build_bundle` recomputed;
+   - `training.json`'s `final_features` equal to the bundle's features.
+
+   A mismatch is refused with "train again".
 4. It returns a `RunFolder`; `read_training_tables` then reads the tables a reader needs from
    it, and `train_level` takes it too.
 
 Evaluation's opening (through `check_card_inputs`, before any Spark work) and `compare_runs` go
-through it; `register` will from M2.4 step 2, and Monitoring when it is built. The contract's names are in
+through it, as does `register`'s gate; Monitoring will when it is built. The contract's names are in
 [Level 3](#the-contract-in-detail).
 
 ### How one bundle is written, loaded and scored
@@ -120,7 +126,7 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
    run, once to score.
 
 ### The functions in brief
-- `model/encoder.py`: `fit_encoder`, `encode_frame`, `select_encoder`.
+- `model/encoder.py`: `fit_encoder`, `encode_frame`, `select_encoder`, `check_raw_types`.
 - `model/families.py` and one module per library: `FAMILIES` (`fit`, `predict`, `describe`,
   `save`, `load`, `contributions`, `fixed_params`, `file_name`, `allowed_params`),
   `check_params`, `check_monotone`; `model/family_inputs.py`: the checks the families share,
@@ -130,10 +136,11 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
 - `model/bundle.py`: `write_bundle`, `read_bundle_files`, `build_bundle` (the `Bundle` from the
   files' bytes, `model_hash` verified), `load_bundle`.
 - `model/scoring.py`: `score_frame`, `check_bundle`, `score_rows`.
-- `config/identities.py`: `feature_signature` and `recipe_hash`, beside the config's hashes,
-  so the audit log and the runs read them without loading a model library.
+- `config/identities.py`: `signed_features`, `feature_signature` and `recipe_hash`, beside the
+  config's hashes, so the audit log and the runs read them without loading a model library.
 - `runs.py`: `create_run`, `read_run`, `read_run_record` (`RECORD_FIX`), `find_run`,
-  `list_runs`, `show_run`, `sign_off`.
+  `list_runs`, `show_run`, `sign_off`, `signing_entry` (the sign-off in force for a run) and
+  `register_entry` (a run's latest `register` entry).
 - `model/__init__.py` exports only the public `Bundle`, `load_bundle` and `score_frame`; the
   rest is imported from its module.
 - `run_artifacts.py`: `open_run_folder` (`RunFolder`), `read_training_tables`, and the
@@ -143,7 +150,8 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
 - Per family and task: save, load, identical margins; a shuffled frame scores the same; two
   fits give one file hash.
 - The bundle: `model_hash` repeats over two writes and moves with one changed byte; a tampered
-  file is refused at load; the self-check fails loud; no time, run or person in `bundle.json`.
+  file is refused at load; the self-check fails loud; no time, run or person in `bundle.json`;
+  an older manifest and an encoder without its raw types are refused naming the fix.
 - Scoring: `score_rows` equals `score_frame` on the same rows, and both modes score and count
   alike; a missing feature fails loud.
 - Runs: the next number when the folder exists and after a deletion, and when a newer entry
@@ -153,8 +161,9 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
 - The contract: a folder Training wrote is accepted, a missing nested key is refused by name;
   the `analysis/` copy reads back and a copy of another version is refused.
 - The run folder's contract (`tests/test_run_contract.py`): the run folder the suite writes is
-  accepted, its per-run ledger and `analysis/` copy read, and damaged copies are refused by name
-  ([test harness](test_harness.md#the-run-folders-contract)).
+  accepted, its per-run ledger and `analysis/` copy read, and damaged copies are refused by name;
+  a folder holding another run's bundle is refused; no file `register` copies holds the run's
+  number, searched in its bytes ([test harness](test_harness.md#the-run-folders-contract)).
 
 ## Level 3: Details
 
@@ -164,8 +173,11 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
    both XGBoost families), CatBoost `.cbm` (`model.cbm`). A format used only in memory while
    running (Spark broadcasting a model) is outside this rule.
 2. **`bundle.json` holds no time, run or person**, so the same model always has the same
-   `model_hash`. The manifest and the resolved config carry the time and sit outside the hash;
-   the run is named by `run.json` and, until M2.4 step 2, by the manifest.
+   `model_hash`. The manifest and the resolved config carry the time and sit outside the hash.
+   Neither `bundle.json` nor the manifest names the run: run numbers are counted per
+   workspace, so a bundle copied into a registered version is byte-stable whatever the run was
+   called. The run is named by the local records only (`run.json`, the stage jsons, the per-run
+   ledger's sidecar, the audit log).
 3. **A loader verifies before it reads:** `model_hash` is recomputed from the two files'
    bytes and compared with the manifest; a difference is refused, naming the folder. The model
    is then built from those same bytes (a family's `load` takes bytes, not a path), so what
@@ -189,21 +201,23 @@ through it; `register` will from M2.4 step 2, and Monitoring when it is built. T
    an entry a newer framework version wrote stops no Training; a file that is not JSON, or a
    `run_id` that is no run number, still fails, since a number must never be given twice.
 7. **Versioned** (`CLAUDE.md` §2): `bundle_schema_version`, `manifest_schema_version` and the
-   encoder's `schema_version`, each 1, and `run_schema_version` 2. A reader refuses another
-   version and names the fix. The run folder's other pieces carry their own versions, owned by
-   the docs that describe them: `training.json` at Training's stage format 5 and the
-   `analysis/` copy at `analysis_copy_schema_version` 1
+   encoder's `schema_version`, each 2, and `run_schema_version` 2. A reader refuses another
+   version and names the fix (train again), never migrating (D-007 (c)). The run folder's other
+   pieces carry their own versions, owned by the docs that describe them: `training.json` at
+   Training's stage format 6 and the `analysis/` copy at `analysis_copy_schema_version` 2
    ([training](training.md#what-training-writes)), the per-run ledger at
-   `ledger_run_schema_version` 5 ([feature ledger](feature_ledger.md#the-per-run-part)).
-   `open_run_folder` refuses each at another version, so a run trained before Training's
-   format 5 is trained again. Until 1.0 the tests open the run folder this version writes;
+   `ledger_run_schema_version` 6 ([feature ledger](feature_ledger.md#the-per-run-part)), and
+   under `evaluation/` the model card at 4 ([reporting](reporting.md#the-model-card)) and the
+   drift reference at 3 ([monitoring](monitoring.md#the-drift-reference-written-by-evaluation-d-054)).
+   `open_run_folder` refuses each of the first three at another version, so a run trained
+   before Training's format 6 is trained again. Until 1.0 the tests open the run folder this version writes;
    from 1.0 a frozen run folder per format version is stored with the tests and every later
    version must read it ([test harness](test_harness.md#the-run-folders-contract)).
 8. **Task-agnostic shapes:** the output columns are `margin`, `score_raw` and `score` for both
    tasks; the calibration has one shape for both.
 9. **The run folder stays on the workspace's disk** (D-136). What leaves it, a registered
-   version, goes to the shared root through the transport (D-144) when it is registered
-   (specified, M2.4 step 2). `score_rows` reads the folder on the driver; under `executors` it
+   version, goes to the shared root through the transport (D-144) when it is registered.
+   `score_rows` reads the folder on the driver; under `executors` it
    ships the bytes, never a path, so a worker needs no access to the folder.
 
 ### `run.json`
@@ -229,14 +243,21 @@ JSON (a truncated write), no JSON object, another `run_schema_version`, or a key
 missing each gives a reason; `read_run_record` raises on it with the fix (`RECORD_FIX`).
 
 `list_runs` lists one row per run folder: the fixed columns, every key of Training's and
-Evaluation's `summary`, the states (`trained`, `evaluated`, `signed_off`; from M2.4 step 2
-`registered` too, read from the log's `register` entries, and a line in `show_run`), then `unreadable`,
+Evaluation's `summary`, the states (`trained`, `evaluated`, `signed_off`), `registered` (the
+version the run became, from the audit log's latest `register` entry of the run, empty when
+none; `show_run` prints it among the states), then `unreadable`,
 why this version cannot read the folder's `run.json`, or a trained run's bundle or manifest,
 empty when it can. Such a folder is listed for every entity and never breaks the listing. A
-truncated stage json does fail the listing, naming the file: the stage folder is swapped in
+trained run's bundle is read by `_readable_bundle`, which recomputes the feature signature
+from `bundle.json`; it gives a reason, and the run is not signed off, for a bundle json that
+cannot be read, a manifest of another `manifest_schema_version` (naming `RECORD_FIX`), a
+bundle without its encoder or the recipe's monotone directions, a manifest without its
+`feature_signature` or of another `hash_version`, an encoder `check_encoder` refuses (checked
+before the signature is recomputed), or a recorded signature that is not the recomputed one.
+A truncated stage json does fail the listing, naming the file: the stage folder is swapped in
 whole, so that means damage from outside. `find_run` passes over an unreadable folder. It
 returns the run it takes and the newer runs it passed over, with why; it prints them, and
-Evaluation stores them as the warning `newer_runs_passed_over`
+Evaluation stores their count as the warning `newer_runs_passed_over`
 ([evaluation](evaluation.md#finding-the-run)).
 
 ### The contract in detail
@@ -246,11 +267,11 @@ settings key may hold a dot (`features.order`).
 | Name | What it requires |
 |---|---|
 | `RUN_KEYS` (`runs.py`), `RUN_PATHS` | every key of `run.json`, and `training_settings/training/objective` and `training_settings/features.order` |
-| `TRAINING_PATHS` | the keys of `training.json` a later stage reads, nested ones included (`best/family`, `timings/seconds`, the train metrics) |
+| `TRAINING_PATHS` | the keys of `training.json` a later stage reads, nested ones included (`run_id`, `resolved_input_hash`, `summary/model_hash`, `best/family`, `timings/seconds`, the train metrics) |
 | `SAMPLED_PATH` | `sampling/true_rate`, when `sampling.method` is not null |
 | `SEARCH_KEYS` | `family`, `trials` and `seconds` in each family's record of `search` |
 | `TRAINING_TABLE_COLUMNS` | each of Training's tables with the columns a later stage reads; the explanation sample also each final feature's value and contribution |
-| `ANALYSIS_COPY_SCHEMA_VERSION`, `ANALYSIS_COLUMNS` | the `analysis/` copy's version and its frozen columns per table (`read_analysis_copy`; [training](training.md#what-training-writes)) |
+| `ANALYSIS_COPY_SCHEMA_VERSION`, `ANALYSIS_COLUMNS`, `ANALYSIS_REPORTS` | the `analysis/` copy's version, its frozen columns per table and the two reports it must hold (`read_analysis_copy`; [training](training.md#what-training-writes)) |
 | `LEDGER_RUN_SCHEMA_VERSION` | the per-run ledger's version (`read_run_ledger`; [feature ledger](feature_ledger.md)) |
 
 A table is checked from its parquet footer, so no row is read. `CARRIED_TABLES` names the
@@ -258,27 +279,28 @@ four tables Evaluation stores again under `evaluation/tables/` (`training_signof
 `training_trials`, `training_explanation_sample`, `training_drop_refit`).
 
 ### The contract of M2.4: what changes in the bundle and the sign-off
-Specified 2026-12-15 and built in M2.4's second major step (D-142 (a), (c)); until then the
-tables of this doc describe the files as written today. A file a reader checks takes its next
-format number, so an older one is refused with the fix named (train again), never migrated
-(D-007 (c)).
+No file a registered version copies names the run (D-142 (a), (c)): the manifest, `bundle.json`,
+the model card, the drift reference's sidecar and the `analysis/` copy. Their formats and the
+owner of each are in [requirement 7](#requirements-and-design-constraints); the run folder's
+pieces are tied by hashes instead ([the run folder's contract](#the-run-folders-contract),
+item 3).
 
-| File | Format | What changes |
-|---|---|---|
-| `manifest.json` | `manifest_schema_version` 2 | the identity loses `run_id`: it is `data_definition_hash`, `config_hash`, `resolved_input_hash`. A run folder's pieces are tied by `resolved_input_hash` and `model_hash`, no longer by the run's number |
-| the encoder in `bundle.json` | `schema_version` 2 | each feature carries `raw_type` beside `kind`: `text`, `number`, `boolean` or `date` (a timestamp counts as `date`), the type its column had in the train frame. Scoring compares the arriving type with it (D-143 (c)) |
-| `bundle.json` | `bundle_schema_version` 2 | loses `output_columns`, a constant nothing reads |
-| `model_card.json` | 4 | loses `run_id`, `parent_run` and `parent_metrics`; gains `product` and `activity` |
-| `_drift_reference.json` | 3 | loses `run_id`; the model is named by `model_hash` |
-| `analysis/_analysis.json` | 2 | the copy also holds EDA's and Feature Checks' `report.html` |
-
-**The feature signature** covers, per final feature and in the model's order: its name, its
-kind as the encoder has it (`numeric`, `ordered`, `unordered`), its declared level order (an ordered categorical's levels; null otherwise) and its
-monotone direction (`increasing`, `decreasing` or null, as `training.monotone` declares it). A `sign_off` entry stores those four per feature, so
-the log's reader recomputes the signature from the entry alone. A sign-off therefore covers a
-retrain that changes only hyperparameters, and stops covering a run in which a feature of the
-same name became another kind, order or direction. `hash_version` stays: the sign-offs stored
-before simply stop matching.
+**The feature signature** covers, per final feature and in the model's order, the four
+`SIGNED_KEYS` that `signed_features(encoder, monotone)` gives from the bundle's encoder and
+recipe: its `name`, its `kind` as the encoder has it (`numeric`, `ordered`, `unordered`), its
+declared level order `levels` (an ordered categorical's; null otherwise) and its `monotone`
+direction (`increasing`, `decreasing` or null, as `training.monotone` declares it). A
+sign-off therefore covers a retrain that changes only hyperparameters, and stops covering a
+run in which a feature of the same name became another kind, order or direction. It does not
+cover the unordered mode (`native` or `codes`), an unordered feature's kept and pooled levels,
+or `raw_type`.
+- `sign_off` reads the signed features from the run's bundle, which the manifest's
+  `feature_signature` must match, and `record_sign_off` stores them in the entry
+  (`signed_features`) with their names (`features`) and the signature it computes from them.
+- The entry's validator recomputes the signature from `signed_features` alone and refuses an
+  entry whose signature or names differ, so the log's reader needs no bundle.
+- A `sign_off` entry without `signed_features` still loads, but `signed_off` never matches it:
+  it covers no run, so a run with only such an entry needs a new sign-off.
 
 Reports, the card and their summary lines name a model by the use case, the entity, the
 model's short hash and when it was trained, locally too. Locally a run's number is its
@@ -288,38 +310,47 @@ keep.
 ### `bundle.json`
 | Key | Holds |
 |---|---|
-| `bundle_schema_version` | `1` |
+| `bundle_schema_version` | `2` |
 | `task` | `binary` or `regression` |
 | `family` | `lgbm`, `xgboost`, `xgb_limitdepth` or `catboost` |
 | `model_file` | the model file's name |
 | `features` | the final features, in the model's column order |
 | `encoder` | the encoder, below |
 | `calibration` | `{link, method, parameters, offset}`, below |
-| `output_columns` | `[margin, score_raw, score]` |
 | `recipe` | the recipe, below; exactly its listed keys, so nothing run-specific can enter a hash |
 | `library_version` | the model library and its version; a loader running another version warns, naming both, and loads (a native model file is built to load across versions) |
 
 ### `manifest.json`
 | Key | Holds |
 |---|---|
-| `manifest_schema_version` | `1` |
+| `manifest_schema_version` | `2` |
 | `files` | the two hashed file names, in name order |
 | `model_hash` | one SHA-256 over those files in name order, each as its name, its length and its bytes, so bytes moved between the two files cannot give the same hash |
-| `hash_version` | the version of the canonical form behind `recipe_hash` and the feature signature, as beside every hash the package stores |
+| `hash_version` | the version of the canonical form behind `recipe_hash` and the feature signature, as beside every hash the package stores. It does not tell what the feature signature covers: `manifest_schema_version` 2 and a sign-off's `signed_features` do. A manifest of an older format and a sign-off without `signed_features` hold a signature over the names alone; the first is refused, the second never matches |
 | `recipe_hash`, `feature_signature` | below |
-| `run_id`, `data_definition_hash`, `config_hash`, `resolved_input_hash` | the run the bundle belongs to |
+| `data_definition_hash`, `config_hash`, `resolved_input_hash` | the identity of the inputs the model was trained from; no run |
 | `framework_version`, `written_at` | provenance |
 
 ### The encoder
-Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version` 1:
+Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version` 2:
 
 ```json
-{"schema_version": 1, "unordered": "native", "min_level_client_count": 50,
+{"schema_version": 2, "unordered": "native", "min_level_client_count": 50,
  "features": [
-   {"name": "income",  "kind": "numeric"},
-   {"name": "rating",  "kind": "ordered",   "levels": ["C", "B", "A"]},
-   {"name": "channel", "kind": "unordered", "levels": ["branch", "online"], "pooled": ["fax"]}]}
+   {"name": "income",  "kind": "numeric", "raw_type": "number"},
+   {"name": "rating",  "kind": "ordered",   "levels": ["C", "B", "A"], "raw_type": "text"},
+   {"name": "channel", "kind": "unordered", "levels": ["branch", "online"], "pooled": ["fax"],
+    "raw_type": "text"}]}
 ```
+
+Each feature's `raw_type` is the type its column had in the train frame: `text`, `number`,
+`boolean` or `date` (a timestamp counts as `date`); a numeric is always `number`, and a
+categorical of any other type fails at fit, naming the fix upstream. Inference compares the
+arriving column's type with it ([inference](inference.md), D-143 (c)). It is null when the
+train frame held no value of the feature (a categorical of nulls only): the type is then
+unknown, and scoring makes no type comparison for it. `check_raw_types` refuses a feature
+without a `raw_type` of those four or null, when the bundle is written and in `build_bundle`,
+so a bundle whose encoder lacks the types never loads.
 
 | Kind | Code | Null | Unseen level |
 |---|---|---|---|
@@ -334,7 +365,7 @@ Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version`
   float in one frame and as integer in another gives the same levels.
 - With `unordered: native` the codes are integers and the family declares the column
   categorical to its library; with `codes` the same values are passed as numbers.
-- The text rule is part of `schema_version` 1: changing it changes every code's meaning. It
+- The text rule is part of the encoder's `schema_version`: changing it changes every code's meaning. It
   differs from Spark's own string cast for a float (`3`, where Spark writes `3.0`), so a
   declared order is written in the encoder's form; a level written otherwise fails loud at fit.
 - An unordered feature of which no level reaches the client count, or that is all null, is
@@ -391,7 +422,7 @@ Fitted on the train frame only (`CLAUDE.md` §4.4), plain data, `schema_version`
 |---|---|---|
 | `model_hash` | the model file and `bundle.json` | the trees, the encoder, the calibration numbers or the recipe change: every retrain |
 | `recipe_hash` | the recipe, exactly the keys `task`, `family`, `parameters`, `features` (the final ones, in order), `encoder` (with its frozen levels), `monotone`, `calibration` (the spec: exactly the method and the folds), `split` (the client split), `sampling`, `data_definition_hash`; its task, family, features and encoder must equal the bundle's own. `parameters` are the family `fit`'s as it takes them: the fixed ones, the search space's constants and the best trial's values, with the tree count and the seed, under FLAML's names where the family takes them (LightGBM's `log_max_bin`), constants and null ones included (CatBoost's `early_stopping_rounds: null`); they hold no thread count, which would give one model two hashes on two machines. A later version keeps every name a stored recipe holds accepted by `fit` | the recipe changes, so also a change to the search space's constants; a production retrain keeps it and recomputes the calibration numbers (D-052) |
-| feature signature | the final feature list, in order | a feature enters or leaves; a sign-off covers every run of the same data definition with the same signature, earlier ones included |
+| feature signature | the final features in the model's order, each with its kind, declared level order and monotone direction (`signed_features`, [above](#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)) | a feature enters or leaves, or one changes kind, level order or direction; never with the hyperparameters. A sign-off covers every run of the same data definition with the same signature, earlier ones included |
 
 A retrain keeps the encoder's levels, so a level new in production data maps to `__other__` and
 a code never changes meaning under a live model.
@@ -410,6 +441,7 @@ a code never changes meaning under a live model.
 fit_encoder(train, features, kinds, order, min_level_client_count, unordered) -> dict
 encode_frame(frame, encoder) -> tuple[pd.DataFrame, pd.DataFrame]
 select_encoder(encoder, features) -> dict
+check_raw_types(encoder) -> None                                 # every feature's raw_type, or null
 
 FAMILIES[name].fit(X, y, params, task) -> object
 FAMILIES[name].predict(booster, X, threads=None) -> np.ndarray   # the margin, float64
@@ -427,7 +459,8 @@ read_bundle_files(folder) -> dict[str, bytes]
 build_bundle(files, folder) -> Bundle                            # model_hash verified first
 check_bundle(bundle, sample, expected, threads=None) -> None     # model/scoring.py; a loaded Bundle
 recipe_hash(recipe) -> str                                       # config/identities.py
-feature_signature(features) -> str                               # config/identities.py
+signed_features(encoder, monotone) -> list[dict]                 # config/identities.py; SIGNED_KEYS per feature
+feature_signature(features: list[dict]) -> str                   # config/identities.py; signed_features' records
 check_order(X, encoder) -> None                                  # model/family_inputs.py; before every fit
 check_params(family, params) -> None                             # before the first trial
 LINK_BY_OBJECTIVE: dict[str, str]                                # training.objective → link
@@ -444,6 +477,9 @@ find_run(env, resolved, entity, run=None) -> tuple[str, list[str]]  # the run, t
 list_runs(cfg, entity, env) -> pd.DataFrame                      # public; last column `unreadable`
 show_run(cfg, entity, env, run) -> str                           # public
 sign_off(cfg, entity, env, run, reason) -> Entry                 # public
+signing_entry(cfg, entity, env, run) -> Entry | None             # the sign-off covering the run
+register_entry(cfg, entity, env, run) -> Entry | None            # the run's latest register entry
+record_sign_off(cfg, entity, env, *, run_id, signed_features, reason) -> Entry  # config/audit_log.py
 
 open_run_folder(run_folder) -> RunFolder                         # run_artifacts.py: the contract
 read_training_tables(read, names) -> dict[str, pd.DataFrame]     # read: the RunFolder

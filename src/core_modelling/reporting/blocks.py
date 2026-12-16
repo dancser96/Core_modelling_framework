@@ -302,11 +302,13 @@ def appendix(
     resolved: UseCaseConfig, decisions: pd.DataFrame, seconds: dict[str, float], caption: str
 ) -> dict[str, str | Styler]:
     """The appendix every report holds, by view key: the resolved config, the audit log's
-    entries (`show_decisions`' table) and the seconds per phase at one decimal under `caption`;
-    a stage adds its own parts beside them."""
+    entries (`show_decisions`' table, without its `run` column) and the seconds per phase at one
+    decimal under `caption`; a stage adds its own parts beside them."""
     timings = pd.DataFrame({"phase": list(seconds), "seconds": list(seconds.values())})
+    # Run numbers count per workspace, and a registered version copies the reports
+    entries = decisions.drop(columns="run")
     return {
         "resolved_config": preformatted(dump_resolved(resolved)),
-        "decisions": style_table(decisions, caption="The audit log's entries, replayed in order"),
+        "decisions": style_table(entries, caption="The audit log's entries, replayed in order"),
         "timings": style_table(timings, {"seconds": "{:.1f}"}, caption=caption),
     }

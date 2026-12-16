@@ -17,6 +17,7 @@ from scipy.special import expit
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.model.calibration import uncalibrated
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION
 from core_modelling.model.families import FAMILIES
 from core_modelling.training.fitting.fold_models import (
     FOLD_COLUMN,
@@ -58,7 +59,7 @@ def _params(family: str, objective: str = "log_loss") -> dict:
     """The family's fixed parameters at `objective` for the numeric frame, with its small
     configuration merged over them."""
     encoder = {
-        "schema_version": 1,
+        "schema_version": ENCODER_SCHEMA_VERSION,
         "unordered": "native",
         "min_level_client_count": 50,
         "features": [{"name": name, "kind": "numeric"} for name in FEATURES],

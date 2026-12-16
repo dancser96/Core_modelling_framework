@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import pytest
 from conftest import build_entry
 
-from core_modelling.config.identities import feature_signature, resolved_input_hash
+from core_modelling.config.identities import feature_signature, resolved_input_hash, short
 from core_modelling.config.replay import Entry, replay, validate_raw
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.reporting.html import paragraph
@@ -26,7 +26,7 @@ from core_modelling.reporting.training_views import (
     signoff_view,
     wrong_sign_warnings,
 )
-from core_modelling.run_artifacts import SIDECAR_FILE, read_run_ledger
+from core_modelling.run_artifacts import LEDGER_RUN_SCHEMA_VERSION, SIDECAR_FILE, read_run_ledger
 from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.training.features.gate import Analysis, feature_set
 from core_modelling.training.records.ledger_run import (
@@ -44,8 +44,7 @@ CANDIDATES = [*ENTERED, "held_f", "excl_f", "fwd"]
 MONOTONE = {"bal": "increasing", "tenure": "increasing", "grade": "decreasing",
             "noise": "decreasing", "held_f": "increasing", "excl_f": "increasing"}  # fmt: skip
 KEPT = ["tenure"]
-META = {"run_id": "r007", "data_definition_hash": "d" * 64,
-        "analysis": {"eda": "e1", "feature_checks": "f1"}}  # fmt: skip
+META = {"run_id": "r007", "data_definition_hash": "d" * 64}
 ENTRIES = [
     build_entry(1, "flag", finding="time_alignment.client_constant", features=["tenure", "held_f"]),
     build_entry(2, "keep", features=["tenure"], findings=["time_alignment.client_constant"],
@@ -192,7 +191,8 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
     with pytest.raises(FileExistsError, match="written once"):
         save_run_ledger(ledger, str(tmp_path), META)
     sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
-    assert sidecar["ledger_run_schema_version"] == 5 and sidecar["analysis"] == META["analysis"]
+    assert sidecar["ledger_run_schema_version"] == LEDGER_RUN_SCHEMA_VERSION
+    assert META.items() <= sidecar.items() and "analysis" not in sidecar
     (tmp_path / SIDECAR_FILE).write_text(json.dumps({**sidecar, "ledger_run_schema_version": 1}))
     with pytest.raises(ValueError, match="ledger_run_schema_version 1.*train a new run"):
         read_run_ledger(str(tmp_path))
@@ -298,7 +298,7 @@ def test_the_gate_refuses_a_protect_on_no_candidate_and_warns_on_one_out_of_forc
     """A `training.selection.protect` name that is no candidate is refused; a protected candidate
     outside the feature set in force (held, lineage) stays out with one warning naming each with
     its verdict; the gate's log entry lists `protect`."""
-    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {})
+    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {}, {})
     with pytest.raises(ValueError, match=r"training.selection.protect names \['ghost'\]"):
         feature_set(analysis, _resolved(variant, selection={"protect": ["ghost"]}), ENTRIES)
     protect = ["held_f", "fwd", "noise"]
@@ -428,13 +428,31 @@ def test_every_view_builds_for_both_tasks(task: str, variant: Callable[..., UseC
     assert set(calibration) == {"methods", "summary"}
     assert ("offset" in calibration["summary"]) == (task == "binary")
     signoff = _signoff(variant)
-    signed: Entry = build_entry(4, "sign_off", stage="sign_off", run_id="r007",
-                                signature=feature_signature(FINAL), features=FINAL)  # fmt: skip
-    for entry, line in ((None, "not signed off"), (signed, "signed off by entry #4 on run r007")):
+    for entry, line in ((None, "not signed off"), (_signed_entry("r007"), "by entry #4 (someone")):
         view = signoff_view(signoff, entry)
         assert set(view) == {"status", "sections", "warnings"} and line in view["status"]
         assert list(view["sections"]) == ["model", "held", "excluded", "declared_not_in_model"]
     assert isinstance(search_progress_chart(_one_trial(), "rmse"), go.Figure)
+
+
+def _signed_entry(run: str) -> Entry:
+    """Entry 4: a person's sign-off of `run`'s final features, each numeric and undirected."""
+    signed = [{"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in FINAL]
+    return build_entry(4, "sign_off", stage="sign_off", run_id=run, features=FINAL,
+                       signed_features=signed, signature=feature_signature(signed))  # fmt: skip
+
+
+def test_the_signoff_view_names_its_entry_and_signature_never_the_run(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A signed view names the entry, who, when and the signature it covers, and none of its
+    text or tables names the signed run: `register` copies the report into a version."""
+    signed = _signed_entry("r003")
+    view = signoff_view(_signoff(variant), signed)
+    parts = [view["status"], view["warnings"], *view["sections"].values()]
+    html = "".join(part if isinstance(part, str) else part.to_html() for part in parts)
+    assert f"which covers feature signature {short(signed.signature)}" in view["status"]
+    assert "r003" not in html
 
 
 def _one_trial() -> pd.DataFrame:

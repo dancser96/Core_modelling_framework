@@ -460,6 +460,7 @@ def test_the_drift_reference_is_accepted_by_psi(
         feature_checks_meta={},
         ledger=tables["ledger"],
         tokens={"eda": "a", "feature_checks": "b"},
+        reports={"eda": b"<html></html>", "feature_checks": b"<html></html>"},
     )
     save_analysis(str(tmp_path / "analysis"), analysis, ["income", "channel"])
     test = rows.loc[(rows["part"] == "test") & rows["period"].isin(["2024-01", "2024-02"])]

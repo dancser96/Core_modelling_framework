@@ -8,9 +8,12 @@ stored state after entry `to_seq` (the entries after it stay as the trail). The 
 change the three feature lists, which the replay writes last from the effective entries (the ones
 no revert undid): `features.excluded` and `features.kept` from `decisions_in_force`, the one walk
 of what exclude, include and keep mean, and `features.held` from the open flags (`open_flags`),
-which Training leaves out (D-134). The other operations are the trail; `signed_off` reads the
-sign-off in force for a feature list. `check_resolved` refuses a config that was only loaded
-where the resolved one is needed, and `dump_resolved` is the resolved config's one YAML form.
+which Training leaves out (D-134). The other operations are the trail, `register` among them
+(the run, the version it became and the model hash). A `sign_off` stores each final feature as
+the feature signature covers it (`signed_features`), so its signature is recomputed from the
+entry alone; `signed_off` reads the sign-off in force for a signature. `check_resolved` refuses a
+config that was only loaded where the resolved one is needed, and `dump_resolved` is the
+resolved config's one YAML form.
 Storage, writing and the public functions live in `audit_log.py`.
 """
 
@@ -39,6 +42,8 @@ Op = Literal[
 FEATURE_OPS = {"exclude", "include", "keep", "flag"}  # the ones that change the input
 Finding = Annotated[str, Field(pattern=r"^[a-z_]+\.[a-z_]+$")]  # `<step>.<finding>`
 RUN_NUMBER = r"^r\d{3,}$"  # `r007`: a run's number, never given twice in a use case (D-088)
+VERSION_NUMBER = r"^v\d{3,}$"  # `v003`: a registered version's number, never reused
+MODEL_HASH = r"^[0-9a-f]{64}$"  # the bundle's model hash, a full SHA-256
 # A `run` entry's operands by its stage: Feature Checks' lists the periods it compared (D-088),
 # Training's names its run, Evaluation's the run and the validation period it scored.
 RUN_OPERANDS = ("periods", "run_id", "validation_period")
@@ -50,8 +55,9 @@ RUN_OPERANDS_BY_STAGE: dict[str, set[str]] = {
 
 # Setting path → the stage that reruns from it. Never listed: the data definition and `decision`
 # (declared before any result, the metric with it, §4.3); `data.split`, `training.seed` and
-# `training.path`, since a test score must not pick its own sample or seed. `inference` and
-# `monitoring` wait for M2.4 and M4. A new schema field is not loggable until it is added here.
+# `training.path`, since a test score must not pick its own sample or seed; `monitoring` waits
+# for M4, and `product` and `activity` are labels a new config sets. A new schema field is not
+# loggable until it is added here.
 LOGGABLE_SETTINGS: dict[str, str] = {
     "automation_level": "eda",  # a level move reruns every stage from EDA (D-132)
     "features.kinds": "eda",  # how a column is read; outside the data-definition hash
@@ -122,10 +128,23 @@ class By(StrictModel):
     id: str
 
 
+class SignedFeature(StrictModel):
+    """One final feature as a sign-off covers it (`identities.SIGNED_KEYS`): how it enters the
+    model, so a retrain that keeps all four stays covered."""
+
+    name: str
+    kind: Literal["numeric", "ordered", "unordered"]
+    levels: list[str] | None  # an ordered categorical's declared level order, else null
+    monotone: Literal["increasing", "decreasing"] | None  # as `training.monotone` declares it
+
+
 # Each operand → the operations that take it; any other operation given it is refused. A
-# `sign_off` holds the run, the feature signature and the final list (`features`), D-125.
+# `sign_off` holds the run, the feature signature, the final list (`features`) and each final
+# feature as the signature covers it (`signed_features`), D-125; a `register` the run, the
+# version it became and the model hash.
 OPS_BY_OPERAND: dict[str, set[str]] = {
     "features": {*FEATURE_OPS, "sign_off"},
+    "signed_features": {"sign_off"},
     "path": {"set"},
     "from_value": {"set"},
     "to_value": {"set"},
@@ -133,8 +152,10 @@ OPS_BY_OPERAND: dict[str, set[str]] = {
     "finding": {"flag"},
     "findings": {"keep"},
     "periods": {"run"},
-    "run_id": {"run", "sign_off"},
+    "run_id": {"run", "sign_off", "register"},
     "signature": {"sign_off"},
+    "version": {"register"},
+    "model_hash": {"register"},
     "validation_period": {"run"},
     "replayed_to": {"run"},
     "resolved_input_hash": {"run"},
@@ -168,6 +189,9 @@ class Entry(StrictModel):
     log_schema_version: int
     run_id: str | None = None  # the run number (`r007`) of a Training or Evaluation run, a sign-off
     signature: str | None = None  # sign_off: the feature signature of the list it approves
+    signed_features: list[SignedFeature] | None = None  # sign_off: what the signature covers
+    version: str | None = None  # register: the version the run became (`v003`)
+    model_hash: str | None = None  # register: the registered bundle's model hash
     validation_period: str | None = None  # Evaluation's run: the label of the period it scored
     replayed_to: int | None = None
     resolved_input_hash: str | None = None
@@ -205,20 +229,61 @@ class Entry(StrictModel):
 
     @model_validator(mode="after")
     def _check_sign_off(self) -> "Entry":
-        """A `sign_off` names its run and the list it approves, with the list's signature
-        (`feature_signature`), so the sign-off covers exactly that list (D-125)."""
+        """A `sign_off` is a person's (`CLAUDE.md` §4.13). It names its run and the list it
+        approves, with each final feature as the signature covers it (`signed_features`, the
+        same names in the same order) and the signature recomputed from them
+        (`feature_signature`), so the sign-off covers exactly that list (D-125). One stored
+        without `signed_features` was written before the signature covered more than the
+        names: it loads, and `signed_off` never matches it."""
         if self.op != "sign_off":
             return self
+        if self.by.kind != "person":
+            raise ValueError(
+                f"entry {self.seq}: a sign_off is a person's, never a {self.by.kind}'s "
+                f"({self.by.id!r}): a person signs off the final features"
+            )
         if not (self.run_id and self.signature):
             raise ValueError(
-                f"entry {self.seq}: op 'sign_off' needs `run_id`, `signature` and `features` (the "
-                "final list it approves)"
+                f"entry {self.seq}: op 'sign_off' needs `run_id` and `signature` (the feature "
+                "signature of the list it approves)"
             )
-        if self.signature != feature_signature(self.features):
+        if self.signed_features is None:
+            return self
+        names = [feature.name for feature in self.signed_features]
+        if names != self.features:
+            raise ValueError(
+                f"entry {self.seq}: a sign_off with `signed_features` needs `features` with the "
+                f"same names in the same order; signed_features name {names}, features are "
+                f"{self.features}"
+            )
+        recomputed = feature_signature([feature.model_dump() for feature in self.signed_features])
+        if self.signature != recomputed:
             raise ValueError(
                 f"entry {self.seq}: the sign_off's signature {short(self.signature)} is not the "
-                f"signature of its features ({short(feature_signature(self.features))}); write "
-                "feature_signature(features)"
+                f"signature of its signed_features ({short(recomputed)}); write "
+                "feature_signature(signed_features)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_register(self) -> "Entry":
+        """A `register` names its run, the version it became (`v` and three digits or more) and
+        the model hash (a full SHA-256); the run number's shape is checked by `_check_run_entry`,
+        so the two validators together cover a `register` entry."""
+        if self.op != "register":
+            return self
+        if not (self.run_id and self.version and self.model_hash):
+            raise ValueError(
+                f"entry {self.seq}: op 'register' needs `run_id`, `version` and `model_hash`"
+            )
+        if not re.fullmatch(VERSION_NUMBER, self.version):
+            raise ValueError(
+                f"entry {self.seq}: version {self.version!r} is not a version number such as 'v003'"
+            )
+        if not re.fullmatch(MODEL_HASH, self.model_hash):
+            raise ValueError(
+                f"entry {self.seq}: model_hash {self.model_hash!r} is not a full SHA-256 (64 "
+                "lowercase hex characters)"
             )
         return self
 
@@ -241,7 +306,7 @@ class Entry(StrictModel):
                     f"entry {self.seq}: a {self.stage} `run` entry needs {sorted(needed)}; "
                     f"missing {missing}, not taken {extra}"
                 )
-        if self.op in ("run", "sign_off") and self.run_id is not None:
+        if self.op in ("run", "sign_off", "register") and self.run_id is not None:
             if not re.fullmatch(RUN_NUMBER, self.run_id):
                 raise ValueError(
                     f"entry {self.seq}: run_id {self.run_id!r} is not a run number such as 'r007'"
@@ -407,9 +472,11 @@ def held_features(entries: list[Entry]) -> list[str]:
 def signed_off(entries: list[Entry], signature: str) -> Entry | None:
     """The latest effective `sign_off` entry (no revert undid it) for the feature list with this
     signature, else None: a sign-off covers every run of the data definition whose final list
-    has the same signature, earlier ones included, whatever its budget or family (D-125)."""
+    has the same signature, earlier ones included, whatever its budget or family (D-125). Only
+    an entry with `signed_features` matches, since only its signature was recomputed on load."""
     effective = effective_entries(entries)
-    matches = [e for e in effective if e.op == "sign_off" and e.signature == signature]
+    matches = [e for e in effective if e.op == "sign_off" and e.signed_features is not None
+               and e.signature == signature]  # fmt: skip
     return matches[-1] if matches else None
 
 

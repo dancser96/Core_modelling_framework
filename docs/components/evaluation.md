@@ -1,9 +1,9 @@
 # Evaluation
 **Status:** built 2026-11-17 (M2.3 major step 3); the audit of 2026-11-22 applied 2026-11-23;
 the EDS's joint review of Training and Evaluation is open, its first iteration applied
-2026-11-24; the M2.4 changes (the one-page card, the card's and the drift reference's records
-without the run's number, titles without run numbers) specified 2026-12-15, built in M2.4 step
-2 · **Legacy:** `src/evaluate.py`, `src/importance.py`, `src/analysis.py`
+2026-11-24; the one-page card, the card's and the drift reference's records without the run's
+number and the titles without run numbers built 2026-12-15 (M2.4 step 2), for the EDS's
+review · **Legacy:** `src/evaluate.py`, `src/importance.py`, `src/analysis.py`
 **Related:** [model bundle](model_bundle.md) (the run folder, the bundle, `score_rows`, the
 hashes) · [environment](environment.md) (where scoring runs) · [training](training.md) (writes the run) · [dataset](dataset.md) (Evaluation's frames,
 `carry`, `eligible_rows`) · [reporting](reporting.md) (the views, the charts, the model
@@ -173,8 +173,9 @@ with today's evaluation settings, without training again (D-036, D-139).
   Training settings digest and sources digest equal the resolved config's ([config](config.md#the-modelling-fields)
   owns what each digest covers). Changing an evaluation setting or a baseline therefore never
   orphans a trained run. It returns the run and the newer runs it passed over. When the run
-  taken is not the newest, it prints them with why, and Evaluation stores them as the warning
-  `newer_runs_passed_over`; with none, the error lists the latest runs and why each was passed
+  taken is not the newest, it prints them with why, and Evaluation stores the warning
+  `newer_runs_passed_over` with their count only (`newer_runs`), since the warning reaches the
+  report and the card; with none, the error lists the latest runs and why each was passed
   over.
 - `run="r007"` (CLI `--run r007`) evaluates a named run with the current evaluation settings.
   It is refused when its data definition, its client split (`data.split`) or its sources differ
@@ -601,7 +602,8 @@ D-038: pooled metrics hide within-segment skill.
 ### What the report states
 The views, their order and their charts are [reporting](reporting.md)'s; the page has four
 parts:
-- **Summary** (view 1): the run, its model and what it was scored on; the headline metrics per
+- **Summary** (view 1): the model, by its short hash and the day it was trained, and what it
+  was scored on; the headline metrics per
   part with their intervals; the choices (D-032), with the baselines, the single feature, the
   intervals and the explanation cut; the baselines table; the limits of these numbers; the
   warnings, Evaluation's first, then Training's under "From Training".
@@ -646,7 +648,7 @@ warning never changes what a run does. Training's warnings and their table:
 
 | Code | When it fires | What to do |
 |---|---|---|
-| `newer_runs_passed_over` | `find_run` passed over newer runs of the data definition (`runs`: each with why) | name the run meant in `run`; `list_runs` shows every run |
+| `newer_runs_passed_over` | `find_run` passed over newer runs of the data definition (`newer_runs`: how many; `find_run` printed their numbers and why) | name the run meant in `run`; `list_runs` shows every run |
 | `single_feature_baseline_not_chosen` | `single_feature` is configured, but no feature qualifies | declare a categorical's order in `features.order`, or drop `single_feature` from `decision.baselines` |
 | `single_feature_baseline_has_nulls` | the chosen feature is null on train (`feature`, `train_null_share`) | read the model's lead over this baseline as an upper bound |
 | `nulls_not_in_train` | final features hold nulls at scoring and none in train (`features`) | read their contributions with care; point the nulls upstream if they should not occur |
@@ -689,9 +691,10 @@ The comparison report over many runs and the sweeps are M4's.
 Under `<use_case>/06_models/r007/evaluation/`, written whole by one `write_stage` call; a rerun
 replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
 - `evaluation.json` (the commit marker; its content is assembled by `build_result` in
-  `evaluation/records/meta.py`): the stamp (`schema_version` 4, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
+  `evaluation/records/meta.py`): the stamp (`schema_version` 5, `STAGE_SCHEMA_VERSIONS["evaluation"]`;
   `stage`, `framework_version`, `written_at`, `tables`), the config's identity
-  (`stage_identity`), and the keys below. Version 4 holds the warnings as records, the
+  (`stage_identity`), and the keys below. Version 5 holds a report whose audit-log appendix names no run, the warnings as records (the
+  passed-over warning with its values), `trained_at` as the manifest has it, the
   permutation table's columns with its `level`, the effects table's `agreeing_share`,
   `opposing_share` and `against_eda`, and the carried `training_drop_refit` with its `level`;
   `read_stage` refuses an evaluation stored under another version, so it is run again.
@@ -715,13 +718,13 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
   - `in_sample_concordance_cells`: train's in-sample concordance on test's cells (regression;
     null for binary);
   - `training` (Training's metrics), `training_warnings` (Training's warning records, as
-    `training.json` holds them), `trained_at`, `training_seconds`;
+    `training.json` holds them), `trained_at` (the manifest's `written_at`), `training_seconds`;
   - `python_on`: where scoring ran (`driver` or `executors`, the environment file's
     `spark.python_on`); the scores are the same in both;
   - `timings.seconds`: the laps `open`, `scoring`, `tables`, `explanation`, `views`, `card`;
   - `earlier_validations`: `seq, time, run_id, validation_period` of each earlier Evaluation
     `run` entry in the audit log;
-  - `drift_reference_schema_version` (2), as in the drift reference's sidecar below;
+  - `drift_reference_schema_version`, as in the drift reference's sidecar below;
   - `warnings`: Evaluation's warning records, the only place they are written
     ([Evaluation's warnings](#evaluations-warnings)).
 - `tables/` (parquet; a table name two steps write fails loud, `_merge_tables`):
@@ -739,31 +742,29 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
     included (`reference_score_counts`, which refuses a null or NaN score;
     [monitoring](monitoring.md)).
 - `_drift_reference.json` (`DRIFT_REFERENCE_FILE`), the drift reference's sidecar, written in
-  the same stage write: `drift_reference_schema_version` (2), the `model_hash` and `run_id` it
-  is the yardstick of (from M2.4 step 2 without `run_id`, [model
-  bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)),
-  `framework_version` and `written_at`. Nothing reads it until Monitoring is built, which must
-  check it. The reference lives inside `evaluation/`, so a re-evaluation replaces it;
-  `register` copies it byte for byte into the version, so a registered model's yardstick
-  cannot move under one `model_hash` (specified, M2.4 step 2;
-  [lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
+  the same stage write; it names the model by its `model_hash` and no run, and its keys and
+  format are [monitoring](monitoring.md#the-drift-reference-written-by-evaluation-d-054)'s.
+  Nothing reads it until Monitoring is built, which must check it. The reference lives inside
+  `evaluation/`, so a re-evaluation replaces it; the registered copy keeps it byte for byte,
+  so a registered model's yardstick cannot move under one `model_hash`
+  ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
 - `scores/`: the scores table (Spark parquet).
 - `report.html`: the model results report ([reporting](reporting.md)).
 - `model_card.json` and `model_card.html`: the card. `reporting/card.py` owns
-  `CARD_SCHEMA_VERSION` (3) and `CARD_SECTIONS`, and `render_card` refuses a card of another
-  version; [reporting](reporting.md) owns the sections' content. `build_card` takes the
-  `RunFolder` that `check_card_inputs` read, or reads it itself through `open_run_folder`, and
-  refuses pieces of different runs or models, and a config other than the one Evaluation ran
-  with. It writes `framework_versions.card`, the version that wrote the card, beside the
-  training version; the data section's `rows_per_period` holds per-period rows only, with
-  `rows_pooled` and `rows_validation_test_clients` beside it. What every score is conditional
-  on and the score's column are declared constants (`CONDITIONAL_ON`, `SCORE_COLUMN`), not
-  read from the run; so are the keys it copies from Training
-  ([reporting](reporting.md#the-model-card)). From M2.4 step 2 the card's record names no run
-  and carries `product` and `activity`, and the card's pieces are tied by their hashes
-  ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
-- `model_card_page.html`: the one-page card, rendered from `model_card.json`
-  ([reporting](reporting.md#the-one-page-card); specified, M2.4 step 2).
+  `CARD_SCHEMA_VERSION` and `CARD_SECTIONS`, and `render_card` refuses a card of another
+  version; [reporting](reporting.md#the-model-card) owns the format and the sections' content.
+  `build_card` takes the `RunFolder` that `check_card_inputs` read, or reads it itself through
+  `open_run_folder`, and refuses pieces of different runs or models, and a config other than
+  the one Evaluation ran with. The card names no run
+  ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)):
+  `details` carries `product` and `activity` from the config Evaluation ran with, and
+  `framework_versions` the manifest's version beside the one that wrote the card. What every
+  score is conditional on and the score's column are declared constants (`CONDITIONAL_ON`,
+  `SCORE_COLUMN`), not read from the run; so are the keys it copies from Training. The model
+  key, `sign_off` and `lifecycle` stay empty here and are filled in the registered copy only
+  ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
+- `model_card_page.html`: the one-page card, `render_card_page` of the same record
+  ([reporting](reporting.md#the-one-page-card)).
 - `log.json` (the frames' steps and the samples' collect) and `resolved_config.yml`.
 
 The audit log then gains a `run` entry of stage `evaluation` with the run and the scored

@@ -7,9 +7,12 @@ environment. `next_run_id` counts the folders and every run the use case's audit
 a number an entry names is never given again, also after its folder is deleted; a crashed run
 that wrote no entry and whose folder was deleted leaves no trace. Evaluation
 finds its run with `find_run`; a person reads `list_runs` and `show_run`, which print what the
-files hold (`run.json`, each stage json's flat `summary`, the audit log) and compute nothing of
-their own, and records the feature sign-off with `sign_off`, which names the list it hashes.
-A run folder is the local tier, on `roots.data` (`local_path`, D-144).
+files hold (`run.json`, each stage json's flat `summary`, the audit log, its sign-off and
+`register` entries among them) and compute nothing of their own, and records the feature
+sign-off with `sign_off`, which names the list it hashes and how each feature enters the model.
+`signing_entry` and `register_entry` give a run's sign-off in force and its latest `register`
+entry, which `register` reads. A run folder is the local tier, on
+`roots.data` (`local_path`, D-144).
 """
 
 import getpass
@@ -35,10 +38,13 @@ from core_modelling.config.identities import (
     data_definition_hash,
     feature_signature,
     short,
+    signed_features,
 )
 from core_modelling.config.replay import RUN_NUMBER, Entry, check_resolved, signed_off
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, data_path, models_dir
+from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
+from core_modelling.model.encoder import check_encoder
 
 RUN_SCHEMA_VERSION = 2  # 2: the key `analysis` (was `stage2`)
 RUN_KEYS = ("run_schema_version", "run_id", "use_case", "entity", "started_at", "started_by",
@@ -50,6 +56,7 @@ CREATE_ATTEMPTS = 5
 CRASHED = "no run.json: the run crashed before it was written; inspect or remove the folder"
 FIXED_COLUMNS = ["run", "started_at", "started_by", "data_definition"]
 STATE_COLUMNS = ["trained", "evaluated", "signed_off"]
+REGISTERED = "registered"  # list_runs' column after the states: the version the run became, or ""
 UNREADABLE = "unreadable"  # list_runs' last column: why the run cannot be read, "" when it can
 RECORD_FIX = ("read the run with the framework version that trained it (the use case's pin, "
               "raised when that is newer), or train a new run")  # fmt: skip
@@ -145,14 +152,6 @@ def create_run(
         f"create_run: {CREATE_ATTEMPTS} run numbers in a row were taken under {models}; look "
         "for a folder whose name differs only in case or form from a run number"
     )
-
-
-def _read_json(path: Path) -> dict:
-    """A run's json file as stored, or {} when it is not there; a truncated one, or one holding
-    no JSON object, fails naming it."""
-    if not path.is_file():
-        return {}
-    return read_json(path, f"inspect or remove the run folder {path.parent}")
 
 
 def _summary(folder: Path, stage: str) -> dict:
@@ -304,21 +303,34 @@ def _check_named_run(
     return run
 
 
-def _readable_bundle(folder: Path) -> tuple[tuple[str, list[str]] | None, str]:
-    """A trained run's feature signature, computed from `bundle/bundle.json`'s final list, and
-    the list, with ""; else None and why not: a bundle json that cannot be read, a manifest
-    whose `feature_signature` is missing, of another hash version or not the list's."""
-    bundle = folder / "bundle"
+def _readable_bundle(folder: Path) -> tuple[tuple[str, list[dict]] | None, str]:
+    """A trained run's feature signature, computed from `bundle/bundle.json`'s encoder and
+    recipe (`signed_features`), and the signed features, with ""; else None and why not: a
+    bundle json that is missing or cannot be read, a manifest of another format, a bundle that
+    lacks its encoder or the recipe's monotone directions, an encoder `check_encoder` refuses,
+    or a manifest whose `feature_signature` is missing, of another hash version or not the
+    bundle's."""
+    bundle, fix = folder / "bundle", f"inspect or remove the run folder {folder}"
+    absent = [name for name in ("bundle.json", "manifest.json") if not (bundle / name).is_file()]
+    if absent:
+        return None, (f"{bundle} has no {' or '.join(absent)}: the bundle is incomplete; train "
+                      "the run again")  # fmt: skip
     try:
-        features = _read_json(bundle / "bundle.json").get("features")
-        manifest = _read_json(bundle / "manifest.json")
+        content = read_json(bundle / "bundle.json", fix)
+        manifest = read_json(bundle / "manifest.json", fix)
     except ValueError as err:
         return None, str(err)
+    version = manifest.get("manifest_schema_version")
+    if version != MANIFEST_SCHEMA_VERSION:
+        return None, (f"{bundle}: the manifest's manifest_schema_version is {version}, this "
+                      f"version reads {MANIFEST_SCHEMA_VERSION}: {RECORD_FIX}")  # fmt: skip
     recorded = manifest.get("feature_signature")
-    if not features or recorded is None:
+    encoder, recipe = content.get("encoder"), content.get("recipe")
+    complete = isinstance(encoder, dict) and isinstance(recipe, dict) and "monotone" in recipe
+    if not complete or not recorded:
         return None, (
-            f"{bundle} lacks bundle.json's features or the manifest's feature_signature: the run "
-            "is not a complete trained run; train a new run"
+            f"{bundle} lacks bundle.json's encoder or recipe, or the manifest's "
+            "feature_signature: the run is not a complete trained run; train a new run"
         )
     if manifest.get("hash_version") != HASH_VERSION:
         return None, (
@@ -326,38 +338,84 @@ def _readable_bundle(folder: Path) -> tuple[tuple[str, list[str]] | None, str]:
             f"{manifest.get('hash_version')}, this version computes {HASH_VERSION}: train a new "
             "run, or use the framework version that trained it"
         )
-    signature = feature_signature(features)
+    try:
+        check_encoder(content["encoder"])
+    except ValueError as err:
+        return None, f"{bundle}: bundle.json's encoder cannot be read: {err}"
+    signed = signed_features(content["encoder"], content["recipe"]["monotone"])
+    signature = feature_signature(signed)
     if recorded != signature:
         return None, (
             f"{bundle}: the manifest's feature_signature {short(recorded)} is not the signature "
             f"of bundle.json's features ({short(signature)}): the bundle was changed; train a "
             "new run"
         )
-    return (signature, features), ""
+    return (signature, signed), ""
 
 
-def _signed_features(folder: Path) -> tuple[str, list[str]]:
-    """`_readable_bundle`'s signature and list; a bundle it cannot read fails with why."""
+def _signed_features(folder: Path) -> tuple[str, list[dict]]:
+    """`_readable_bundle`'s signature and signed features; a bundle it cannot read fails with
+    why."""
     signed, reason = _readable_bundle(folder)
     if signed is None:
         raise ValueError(reason)
     return signed
 
 
-def _signing_entry(
-    env: EnvironmentConfig, cfg: UseCaseConfig, record: dict, signature: str
-) -> Entry | None:
-    """The effective `sign_off` entry covering a trained run's feature `signature`, read from
-    the audit log of its `run.json`'s (`record`) data definition; None for an unsigned run."""
+def _log_entries(env: EnvironmentConfig, cfg: UseCaseConfig, record: dict) -> list[Entry]:
+    """The audit log of a run's `run.json`'s (`record`) data definition, read once."""
     log = data_path(env, cfg.use_case, "04_feature", short(record["data_definition_hash"]),
                     "decisions")  # fmt: skip
-    return signed_off(read_entries(log), signature)
+    return read_entries(log)
+
+
+def _latest_register(entries: list[Entry], run: str) -> Entry | None:
+    """The latest `register` entry of `run` among `entries`; None for a run never registered.
+    A revert leaves it in force: the version stays published."""
+    registered = [e for e in entries if e.op == "register" and e.run_id == run]
+    return registered[-1] if registered else None
+
+
+def _entity_run(
+    env: EnvironmentConfig, cfg: UseCaseConfig, entity: str, run: str
+) -> tuple[dict, Path]:
+    """A run's `run.json` and folder (`read_run`); a run trained on another entity fails naming
+    both."""
+    record = read_run(env, cfg, run)
+    if record["entity"] != entity:
+        raise ValueError(
+            f"run {record['run_id']} was trained on entity {record['entity']!r}, not {entity!r}"
+        )
+    return record, local_path(models_dir(env, cfg, record["run_id"]))
+
+
+def signing_entry(
+    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str
+) -> Entry | None:
+    """The effective `sign_off` entry whose feature signature is the run's bundle's (each final
+    feature's name in order, kind, declared level order and monotone direction), from the audit
+    log of the run's data definition; None for a run no sign-off covers. An incomplete run, one
+    of another entity or one whose bundle cannot be read (`_readable_bundle`) fails with why."""
+    record, folder = _entity_run(env, cfg, entity, _canonical_run(run))
+    if not _is_trained(folder):
+        raise ValueError(f"run {record['run_id']} is incomplete: {folder} has no training/")
+    return signed_off(_log_entries(env, cfg, record), _signed_features(folder)[0])
+
+
+def register_entry(
+    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str
+) -> Entry | None:
+    """The latest `register` entry of the run in the audit log of its data definition; None for
+    a run never registered. A run of another entity fails naming both."""
+    record, _ = _entity_run(env, cfg, entity, _canonical_run(run))
+    return _latest_register(_log_entries(env, cfg, record), record["run_id"])
 
 
 def _summary_columns(training: dict, evaluation: dict) -> dict:
     """The two stages' `summary` blocks as one row's columns, a key prefixed with its stage only
     when both blocks hold it or it is a fixed column."""
-    taken = (set(training) & set(evaluation)) | set(FIXED_COLUMNS + STATE_COLUMNS + [UNREADABLE])
+    taken = set(training) & set(evaluation)
+    taken |= set(FIXED_COLUMNS + STATE_COLUMNS + [REGISTERED, UNREADABLE])
     return {
         (f"{stage}_{key}" if key in taken else key): value
         for stage, block in (("training", training), ("evaluation", evaluation))
@@ -371,14 +429,16 @@ def _list_row(
     """One run folder's row of `list_runs` from its `run.json` (`record`); a folder whose
     `run.json` cannot be read (`record` None) has blank identity columns, false states and why
     in `UNREADABLE`, and a trained run whose bundle cannot be read (`_readable_bundle`) is not
-    signed off, with why there."""
+    signed off, with why there. `REGISTERED` is the version the run became, "" when none."""
     if record is None:
         blank = dict.fromkeys(FIXED_COLUMNS[1:], "")
         states = dict.fromkeys(STATE_COLUMNS, False)
-        return {"run": folder.name, **blank, **states, UNREADABLE: unreadable}
+        return {"run": folder.name, **blank, **states, REGISTERED: "", UNREADABLE: unreadable}
     trained = _is_trained(folder)
+    entries = _log_entries(env, cfg, record)
     signed, unreadable = _readable_bundle(folder) if trained else (None, "")
-    entry = None if signed is None else _signing_entry(env, cfg, record, signed[0])
+    entry = None if signed is None else signed_off(entries, signed[0])
+    registered = _latest_register(entries, record["run_id"])
     return {"run": folder.name, "started_at": record["started_at"],
             "started_by": record["started_by"],
             "data_definition": short(record["data_definition_hash"]),
@@ -386,25 +446,26 @@ def _list_row(
             "trained": trained,
             "evaluated": (folder / "evaluation" / "evaluation.json").is_file(),
             "signed_off": entry is not None,
+            REGISTERED: registered.version if registered else "",
             UNREADABLE: unreadable}  # fmt: skip
 
 
 def list_runs(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> pd.DataFrame:
     """The use case's runs on `entity`, one row per run folder, newest first: `FIXED_COLUMNS`,
-    every key of Training's and Evaluation's `summary`, `STATE_COLUMNS`, then `UNREADABLE`. A
-    folder without `training/` is an incomplete run, its states false; a folder whose `run.json`
-    this version cannot read (none, a crash before it was written; truncated; another
-    `run_schema_version`) is listed for every entity, with why, and so is a trained run whose
-    bundle cannot be read."""
+    every key of Training's and Evaluation's `summary`, `STATE_COLUMNS`, `REGISTERED`, then
+    `UNREADABLE`. A folder without `training/` is an incomplete run, its states false; a folder
+    whose `run.json` this version cannot read (none, a crash before it was written; truncated;
+    another `run_schema_version`) is listed for every entity, with why, and so is a trained run
+    whose bundle cannot be read."""
     rows = []
     for folder in _run_folders(env, cfg):
         record, unreadable = _readable_record(folder)
         if record is None or record["entity"] == entity:
             rows.append(_list_row(env, cfg, folder, record, unreadable))
-    edges = FIXED_COLUMNS + STATE_COLUMNS + [UNREADABLE]
+    edges = FIXED_COLUMNS + STATE_COLUMNS + [REGISTERED, UNREADABLE]
     table = pd.DataFrame(rows, columns=None if rows else edges)
     middle = [column for column in table.columns if column not in edges]
-    return table[FIXED_COLUMNS + middle + STATE_COLUMNS + [UNREADABLE]]
+    return table[FIXED_COLUMNS + middle + STATE_COLUMNS + [REGISTERED, UNREADABLE]]
 
 
 def _lines(block: dict) -> list[str]:
@@ -424,20 +485,24 @@ def _stage_lines(folder: Path, stage: str, done: bool, missing: str) -> list[str
 
 def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) -> str:
     """A run's record as a short page of plain text: what went in, what Training did, what
-    Evaluation found, the three states with the signing entry, where the files are. It prints
-    what the files hold and computes nothing."""
+    Evaluation found, the four states with the signing and the `register` entry, where the files
+    are. It prints what the files hold and computes nothing."""
     run = _canonical_run(run)
-    record = read_run(env, cfg, run)
-    if record["entity"] != entity:
-        raise ValueError(f"run {run} was trained on entity {record['entity']!r}, not {entity!r}")
-    folder = local_path(models_dir(env, cfg, run))
+    record, folder = _entity_run(env, cfg, entity, run)
     trained = _is_trained(folder)
     evaluated = (folder / "evaluation" / "evaluation.json").is_file()
-    entry = _signing_entry(env, cfg, record, _signed_features(folder)[0]) if trained else None
+    entries = _log_entries(env, cfg, record)
+    entry = signed_off(entries, _signed_features(folder)[0]) if trained else None
     signing = (
         f"yes, entry {entry.seq} by {entry.by.id} at {entry.time}, signing {entry.run_id}: "
         f"{entry.reason}"
         if entry
+        else "no"
+    )
+    register = _latest_register(entries, run)
+    registered = (
+        f"{register.version}, entry {register.seq} by {register.by.id} at {register.time}"
+        if register
         else "no"
     )
     return "\n".join([
@@ -447,7 +512,7 @@ def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) 
         "", "What Evaluation found",
         *_stage_lines(folder, "evaluation", evaluated, "not evaluated"),
         "", "States", f"  trained: {trained}", f"  evaluated: {evaluated}",
-        f"  signed off: {signing}", "", "Files", f"  {folder}",
+        f"  signed off: {signing}", f"  registered: {registered}", "", "Files", f"  {folder}",
         *[f"  {p.name}{'/' if p.is_dir() else ''}" for p in sorted(folder.iterdir())],
     ])  # fmt: skip
 
@@ -455,11 +520,12 @@ def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) 
 def sign_off(
     cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str, reason: str
 ) -> Entry:
-    """Record a person's feature sign-off for a trained run (D-031): the final list of
-    `bundle/bundle.json` and its signature, which the manifest must record, with the reason. It
-    covers every run of the same data definition with the same signature (D-125 (c)). A person
-    signs off, never an LLM (`CLAUDE.md` §4.13). A run that is incomplete or of another data
-    definition is refused."""
+    """Record a person's feature sign-off for a trained run (D-031): the final features of
+    `bundle/bundle.json`, each with its kind, declared level order and monotone direction, and
+    their signature, which the manifest must record, with the reason. It covers every run of the
+    same data definition with the same signature (D-125 (c)), so a retrain that changes only
+    hyperparameters too. A person signs off, never an LLM (`CLAUDE.md` §4.13). A run that is
+    incomplete or of another data definition is refused."""
     run = _canonical_run(run)
     record = read_run(env, cfg, run)
     expected = data_definition_hash(cfg, entity)
@@ -472,6 +538,5 @@ def sign_off(
     folder = local_path(models_dir(env, cfg, run))
     if not _is_trained(folder):
         raise ValueError(f"sign-off refused: run {run} is incomplete ({folder} has no training/)")
-    signature, features = _signed_features(folder)
-    return record_sign_off(cfg, entity, env, run_id=run, signature=signature, features=features,
-                           reason=reason)  # fmt: skip
+    _, signed = _signed_features(folder)
+    return record_sign_off(cfg, entity, env, run_id=run, signed_features=signed, reason=reason)

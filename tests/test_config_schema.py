@@ -14,6 +14,11 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 
 from core_modelling.config import UseCaseConfig, load_config
+from core_modelling.config.identities import (
+    config_hash,
+    data_definition_hash,
+    resolved_input_hash,
+)
 from core_modelling.config.levels import (
     LEVEL_DEFAULTS,
     LEVELS,
@@ -215,6 +220,30 @@ def test_unknown_key_fails_naming_it(tmp_path: Path, raw: dict) -> None:
     raw["training"]["max_iters"] = 10
     message = _error(tmp_path, raw)
     assert "profile" in message and "max_iters" in message
+
+
+@pytest.mark.parametrize("section", [{"model": "production"}, None], ids=["filled", "empty"])
+def test_inference_section_refused_by_name(tmp_path: Path, raw: dict, section: dict | None) -> None:
+    """The removed `inference` section is refused saying it is gone, also when it is empty: the
+    version that scores is an argument of the scoring call (D-143)."""
+    raw["inference"] = section
+    assert "the inference section is gone" in _error(tmp_path, raw)
+
+
+@pytest.mark.parametrize("field", ["product", "activity"])
+def test_product_and_activity_move_the_config_hash_only(
+    tmp_path: Path, raw: dict, field: str
+) -> None:
+    """A label for the scores' consumers moves the config hash and leaves the data-definition
+    and resolved-input hashes, so setting one moves no EDA or Feature Checks folder and needs no
+    retrain."""
+    unset = _load(tmp_path, raw)
+    raw[field] = "credit_card"
+    labelled = _load(tmp_path, raw)
+    assert getattr(unset, field) is None and getattr(labelled, field) == "credit_card"
+    assert config_hash(labelled) != config_hash(unset)
+    assert data_definition_hash(labelled, "entity_a") == data_definition_hash(unset, "entity_a")
+    assert resolved_input_hash(labelled) == resolved_input_hash(unset)
 
 
 def test_a_yaml_or_schema_error_names_the_file(tmp_path: Path, raw: dict) -> None:

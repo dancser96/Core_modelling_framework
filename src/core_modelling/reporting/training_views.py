@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 from pandas.io.formats.style import Styler
 
 from core_modelling.config import UseCaseConfig
+from core_modelling.config.identities import short
 from core_modelling.config.replay import Entry
 from core_modelling.reporting import blocks
 from core_modelling.reporting.charts import apply_theme
@@ -318,8 +319,10 @@ def wrong_sign_warnings(signoff: pd.DataFrame) -> list[dict]:
 
 def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict:
     """The sign-off blocks: `status` (a line: whether this feature list is signed off, and by
-    which entry), `sections` (section → its table, or a line when empty, in `SECTIONS` order)
-    and `warnings` (the wrong-sign warning, `wrong_sign_warnings`, as a numbered list)."""
+    which entry, who, when and the feature signature it covers; never the signed run, since
+    `register` copies the report into a version, which names no run), `sections` (section → its
+    table, or a line when empty, in `SECTIONS` order) and `warnings` (the wrong-sign warning,
+    `wrong_sign_warnings`, as a numbered list)."""
     if signed is None:
         status = paragraph(
             "This feature list is not signed off: a person signs off the final list before the "
@@ -327,8 +330,9 @@ def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict:
         )
     else:
         status = paragraph(
-            f"This feature list is signed off by entry #{signed.seq} on run {signed.run_id} "
-            f"({signed.time}): {signed.reason}"
+            f"This feature list is signed off by entry #{signed.seq} ({signed.by.id}, "
+            f"{signed.time}), which covers feature signature {short(signed.signature)}: "
+            f"{signed.reason}"
         )
     return {
         "status": status,
@@ -358,7 +362,7 @@ def _metrics_table(metrics: dict) -> Styler:
 
 
 def training_views(
-    run: str,
+    manifest: dict,
     opening: dict,
     warnings: list[dict],
     tables: dict[str, pd.DataFrame],
@@ -369,9 +373,10 @@ def training_views(
     metrics: dict,
 ) -> dict:
     """One run's views by key, what notebook 04 shows and Evaluation's report embeds: `opening`
-    (the feature set in force, from the gate's log entry `opening`), `warnings` (the run's
-    warning records), `search` (its `progress` chart, then its `summary` per family and the
-    `best` family's parameters), `selection`,
+    (the model, named by its short hash and the day the bundle's `manifest` was written, never
+    the run's number, and the feature set in force, from the gate's log entry `opening`),
+    `warnings` (the run's warning records), `search` (its `progress` chart, then its `summary`
+    per family and the `best` family's parameters), `selection`,
     `calibration` (with the train-side `metrics`), `signoff` and `explanation` (the `importance`
     bars and the `beeswarm` on the explanation sample). `tables` are Training's, `signed` the
     `sign_off` entry covering the final list, if any, `best` and `metrics` `training.json`'s."""
@@ -379,9 +384,11 @@ def training_views(
     final = run_ledger.loc[run_ledger["selected"], "feature"].tolist()
     sample = tables["explanation_sample"]
     contributions = sample_contributions(sample, final)
+    entity, trained = resolved.housekeeping["entity"], manifest["written_at"][:10]
+    model = f"Model {short(manifest['model_hash'])} of {resolved.use_case} on {entity}"
     return {
         "opening": paragraph(
-            f"Run {run}: {opening['features']} features in force; held "
+            f"{model}, trained {trained}: {opening['features']} features in force; held "
             f"{', '.join(opening['held']) or 'none'}; excluded "
             f"{', '.join(opening['excluded']) or 'none'}; kept "
             f"{', '.join(opening['kept']) or 'none'}. Feature Checks' run held "

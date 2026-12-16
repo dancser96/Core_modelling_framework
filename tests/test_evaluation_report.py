@@ -48,6 +48,13 @@ from core_modelling.reporting.theme import THEME
 from core_modelling.statistics.score_cells import PARTS
 
 NO_DECISIONS = pd.DataFrame(columns=COLUMNS)  # the audit log's table, empty: the page's checks
+SMALL_META = {  # what render_views reads of the run's meta
+    "entity": "entity_a",
+    "model_hash": "a" * 64,
+    "trained_at": "2026-12-15T10:00:00",
+    "timings": {"seconds": {"scoring": 1.0}},
+    "choices": {"objective": "binary"},
+}
 
 
 def _metric_rows(rows: list[tuple]) -> pd.DataFrame:
@@ -290,8 +297,7 @@ def test_a_new_view_is_one_row_of_the_views(
     with no second structure to edit."""
     row = {"title": "A new view", "section": "extended", "view": lambda *_: []}
     monkeypatch.setitem(VIEWS, "new_view", row)
-    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}},
-            "choices": {"objective": "binary"}}  # fmt: skip
+    meta = SMALL_META
     views = {ALWAYS: [paragraph("the summary")], "new_view": [paragraph("shown")]}
     log = [{"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}]
     page = render_views(views, meta, cc_config, log, NO_DECISIONS)
@@ -301,8 +307,7 @@ def test_a_new_view_is_one_row_of_the_views(
 def test_the_page_ends_with_the_appendix(cc_config: UseCaseConfig) -> None:
     """The rendered page holds the appendix, opening with how to read the report: the resolved
     config, the audit log, the frames collected and the timings."""
-    meta = {"run_id": "r001", "entity": "entity_a", "timings": {"seconds": {"scoring": 1.0}},
-            "choices": {"objective": "binary"}}  # fmt: skip
+    meta = SMALL_META
     collect = {"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}
     log = [{"step": "join", "source": "spine"}, collect]
     views = {ALWAYS: [paragraph("the summary")]}

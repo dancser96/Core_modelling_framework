@@ -9,8 +9,11 @@ in `replay.py`; this module stores and writes entries and holds the public funct
 `__main__`), `read_resolved_config` for a saved resolved config, `load_entries`, a log's checked
 entries, and `record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature
 Checks', Training's and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that
-already records a rerun). The log is on the workspace's disk (`roots.data`,
-D-144).
+already records a rerun). `record_register` writes the `register` entry once a version is
+published, and `export_log` gives the whole log as one document, the version's
+`decisions.json`. Every writer leaves `definition.json` beside the log folder, once: what the
+data definition holds, so a log whose config is lost can still be told apart and re-keyed. The
+log is on the workspace's disk (`roots.data`, D-144).
 """
 
 import copy
@@ -28,12 +31,14 @@ import yaml
 from pydantic import ValidationError
 
 from core_modelling import __version__
-from core_modelling.artifacts import local_path, utc_now, write_json
+from core_modelling.artifacts import json_text, local_path, read_json, utc_now, write_json
 from core_modelling.config import load_config
 from core_modelling.config.identities import (
     HASH_VERSION,
     config_hash,
     data_definition_hash,
+    data_definition_parts,
+    feature_signature,
     resolved_input_hash,
     short,
 )
@@ -42,6 +47,7 @@ from core_modelling.config.migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS,
 from core_modelling.config.replay import (
     LOGGABLE_SETTINGS,
     RUN_NUMBER,
+    VERSION_NUMBER,
     By,
     Entry,
     check_candidates,
@@ -62,25 +68,37 @@ from core_modelling.periods import Period, period_spec
 __all__ = [
     "Entry",
     "LOGGABLE_SETTINGS",
+    "export_log",
     "load_entries",
     "read_resolved_config",
     "record_decision",
+    "record_register",
     "resolve_config",
     "show_decisions",
 ]
 
 LOG_SCHEMA_VERSION = 1
-RUN_ENTRY_ATTEMPTS = 5  # a Training or Evaluation `run` entry that loses its seq takes the next
-# What a missing `run` entry changes (the run numbers `create_run` counts, the validation
-# periods a later Evaluation lists as already scored), and what to do about it
+LOG_EXPORT_SCHEMA_VERSION = 1  # `decisions.json`, the whole log as one document
+DEFINITION_SCHEMA_VERSION = 1  # `definition.json`, never rewritten, so its format is numbered
+DEFINITION = "definition.json"  # beside the log folder, written once
+# A Training or Evaluation `run` entry, or a `register` entry, that loses its seq takes the next
+RUN_ENTRY_ATTEMPTS = 5
+# What a missing entry written after the fact changes (the run numbers `create_run` counts, the
+# validation periods a later Evaluation lists as already scored, the run a version links to),
+# and what to do about it
 RUN_ENTRY_EFFECT = {
-    "training": "Its number is then kept only by its folder: delete the folder and the next run "
+    "training": "The run is complete on disk and list_runs lists it; only the audit log lacks "
+    "the entry. Its number is then kept only by its folder: delete the folder and the next run "
     "takes the number again. Do not train again for it, which would make a new run.",
-    "evaluation": "Later Evaluation runs and their model cards will not list this run's "
+    "evaluation": "The run is complete on disk and list_runs lists it; only the audit log lacks "
+    "the entry. Later Evaluation runs and their model cards will not list this run's "
     "validation period among the periods already scored. Evaluating the run again rewrites "
     "evaluation/ and writes the entry.",
+    "register": "The version is published and stays; only this workspace's log lacks its entry. "
+    "Run `register` on the run again, which finds the version by its model hash and writes the "
+    "entry.",
 }
-COLUMNS = ["seq", "time", "by", "stage", "op", "what", "reason", "evidence"]
+COLUMNS = ["seq", "time", "by", "stage", "op", "run", "what", "reason", "evidence"]
 
 logger = logging.getLogger(__name__)
 
@@ -119,13 +137,16 @@ def read_entries(log_dir: str) -> list[Entry]:
     return entries
 
 
-def read_run_ids(log_dir: str) -> list[str]:
-    """The run numbers a log folder's entries name (`run_id`), read leniently: only that field,
-    so an entry a newer framework version wrote does not stop `create_run`. A file that is not
-    JSON, or a `run_id` that is not a run number, fails naming the file, since a number must
-    never be given twice."""
+def _read_numbers(
+    log_dir: str, field: str, pattern: str, expected: str, op: str | None = None
+) -> list[str]:
+    """The values of one field (`run_id`, `version`) a log folder's entries hold, of every entry
+    or only of `op`'s, read leniently: only that field and the op, so an entry a newer framework
+    version wrote does not stop the count. A file that is not JSON, or a value that does not
+    match `pattern` (`expected` says what it should be), fails naming the file, since a number
+    must never be given twice."""
     folder = local_path(log_dir)
-    run_ids = []
+    numbers = []
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
             data = json.loads(path.read_text())
@@ -133,13 +154,39 @@ def read_run_ids(log_dir: str) -> list[str]:
             raise ValueError(f"audit log entry {path} is not valid JSON: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError(f"audit log entry {path} is not a JSON object")
-        run_id = data.get("run_id")
-        if run_id is None:
+        number = data.get(field)
+        if number is None or (op is not None and data.get("op") != op):
             continue
-        if not isinstance(run_id, str) or not re.fullmatch(RUN_NUMBER, run_id):
-            raise ValueError(f"audit log entry {path}: run_id {run_id!r} is not a run number")
-        run_ids.append(run_id)
-    return run_ids
+        if not isinstance(number, str) or not re.fullmatch(pattern, number):
+            raise ValueError(f"audit log entry {path}: {field} {number!r} is not {expected}")
+        numbers.append(number)
+    return numbers
+
+
+def read_run_ids(log_dir: str) -> list[str]:
+    """The run numbers a log folder's entries name (`run_id`), read leniently (`_read_numbers`),
+    for `create_run`."""
+    return _read_numbers(log_dir, "run_id", RUN_NUMBER, "a run number such as 'r007'")
+
+
+def read_registered_versions(log_dir: str) -> list[str]:
+    """The version numbers a log folder's `register` entries name (`version`), read leniently
+    (`_read_numbers`), for the next version's number."""
+    return _read_numbers(
+        log_dir, "version", VERSION_NUMBER, "a version such as 'v003'", op="register"
+    )
+
+
+def export_log(log_dir: str) -> bytes:
+    """The whole log as one JSON document, `decisions.json`: `log_export_schema_version` and
+    `entries`, each entry as stored; read back with `Entry.model_validate` it equals
+    `read_entries(log_dir)`."""
+    entries = [
+        entry.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        for entry in read_entries(log_dir)
+    ]
+    document = {"log_export_schema_version": LOG_EXPORT_SCHEMA_VERSION, "entries": entries}
+    return json_text(document, "decisions.json").encode("utf-8")
 
 
 def load_entries(
@@ -404,6 +451,47 @@ def _revert_fields(cfg: UseCaseConfig, current: dict, entries: list[Entry], to_s
     return {"to_seq": to_seq, "stage": entries[to_seq].stage}
 
 
+def _definition(cfg: UseCaseConfig, entity: str) -> dict:
+    """`definition.json`'s content: its format number, the full data-definition hash with its
+    hash version, the config's schema version, the framework version, the use case, the entity
+    and the fields the hash is taken over (`hashed_fields`, `data_definition_parts`)."""
+    return {"definition_schema_version": DEFINITION_SCHEMA_VERSION,
+            "data_definition_hash": data_definition_hash(cfg, entity), "hash_version": HASH_VERSION,
+            "schema_version": cfg.schema_version, "framework_version": __version__,
+            "use_case": cfg.use_case, "entity": entity,
+            "hashed_fields": data_definition_parts(cfg, entity)}  # fmt: skip
+
+
+def _start_log(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> str:
+    """The log folder of the use case on `entity`, with `definition.json` written beside it when
+    it is not there yet (by the writer that starts the log, or the first to write to a log that
+    predates the file), never rewritten; one already there is checked (`_check_definition`)."""
+    log_dir = audit_log_dir(env, cfg, entity)
+    folder = local_path(log_dir).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    if (folder / DEFINITION).exists():
+        _check_definition(folder / DEFINITION, data_definition_hash(cfg, entity))
+        return log_dir
+    try:
+        write_json(_definition(cfg, entity), folder / DEFINITION, exclusive=True)
+    except FileExistsError:
+        pass  # another writer started the log meanwhile
+    return log_dir
+
+
+def _check_definition(path: Path, expected: str) -> None:
+    """An existing `definition.json` parses and names the folder's data definition (`expected`,
+    the full hash): one truncated by a crash, or of another definition, fails naming the file
+    and the fix, which is safe since the file is derived from the config."""
+    fix = f"delete {path}; the next entry writes it again from the config"
+    recorded = read_json(path, fix).get("data_definition_hash")
+    if recorded != expected:
+        raise ValueError(
+            f"{path} names data definition {short(str(recorded))}, not this folder's "
+            f"{short(expected)}: {fix}"
+        )
+
+
 def _try_write(entry: Entry, log_dir: str) -> bool:
     """Create `<seq>.json`, never overwriting; False when another writer took the number."""
     folder = local_path(log_dir)
@@ -479,7 +567,7 @@ def record_decision(
         log_schema_version=LOG_SCHEMA_VERSION,
         **fields,
     )
-    return _write_entry(entry, audit_log_dir(env, cfg, entity))
+    return _write_entry(entry, _start_log(cfg, entity, env))
 
 
 def _is_period_label(label: str, spec: Period) -> bool:
@@ -532,7 +620,7 @@ def record_stage_entry(
     number and the label of the validation period it scored (labels as `periods.PERIODS` writes
     them). Whether a flag entry is due, its finding's feature set having changed, is the stage's
     call. Training's and Evaluation's `run` entry, written after the stage's artifacts, moves to
-    the next seq when another writer takes its own (`_append_run_entry`); any other entry
+    the next seq when another writer takes its own (`_append_with_retries`); any other entry
     fails then."""
     if op not in ("flag", "run"):
         raise ValueError(f"a stage writes `flag` or `run` entries, not {op!r}")
@@ -569,9 +657,9 @@ def record_stage_entry(
         log_schema_version=LOG_SCHEMA_VERSION,
         **{name: value for name, value in operands.items() if value is not None},
     )
-    log_dir = audit_log_dir(env, cfg, entity)
+    log_dir = _start_log(cfg, entity, env)
     if op == "run" and stage != "feature_checks":
-        return _append_run_entry(cfg, entity, env, fields, log_dir)
+        return _append_with_retries(cfg, entity, env, fields, log_dir)
     entries = load_entries(cfg, entity, env, warn_if_missing=False)
     return _write_entry(Entry(seq=len(entries) + 1, time=utc_now(), **fields), log_dir)
 
@@ -592,14 +680,15 @@ def find_evaluation_entry(
     return same[-1] if same else None
 
 
-def _append_run_entry(
+def _append_with_retries(
     cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, fields: dict, log_dir: str
 ) -> Entry:
-    """Append Training's or Evaluation's `run` entry (`fields` all but `seq` and `time`) at the
-    end of the log; when another writer takes that seq meanwhile, at the new end, up to
-    `RUN_ENTRY_ATTEMPTS` times. Safe because no check reads these entries' place in the log:
-    their `replayed_to` and resolved-input hash name the input the run read, whatever their
-    seq. A `flag` is decided against the log, and Feature Checks' periods block a move of the
+    """Append an entry written after the fact (`fields` all but `seq` and `time`): Training's or
+    Evaluation's `run` entry, or the `register` entry, at the end of the log; when another
+    writer takes that seq meanwhile, at the new end, up to `RUN_ENTRY_ATTEMPTS` times. Safe
+    because no check reads these entries' place in the log: a run's `replayed_to` and
+    resolved-input hash name the input it read, and a `register` changes nothing at replay. A
+    `flag` is decided against the log, and Feature Checks' periods block a move of the
     validation period that may land meanwhile (D-088), so neither is retried."""
     for _ in range(RUN_ENTRY_ATTEMPTS):
         entries = load_entries(cfg, entity, env, warn_if_missing=False)
@@ -608,10 +697,31 @@ def _append_run_entry(
             return entry
     raise RuntimeError(
         f"audit log {log_dir}: entry {entry.seq} was written by another writer meanwhile, "
-        f"{RUN_ENTRY_ATTEMPTS} times in a row, so the {fields['stage']} `run` entry of run "
-        f"{fields['run_id']} was not written. The run is complete on disk and list_runs lists "
-        f"it; only the audit log lacks the entry. {RUN_ENTRY_EFFECT[fields['stage']]}"
+        f"{RUN_ENTRY_ATTEMPTS} times in a row, so the {fields['stage']} `{fields['op']}` entry "
+        f"of run {fields['run_id']} was not written. {RUN_ENTRY_EFFECT[fields['stage']]}"
     )
+
+
+def record_register(
+    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str, version: str, model_hash: str
+) -> Entry:
+    """Append the `register` entry, by the current user id on stage `register`, once `run` is
+    published as `version`: the run, the version and the model hash. It changes nothing at
+    replay, and it takes the next free seq with retries like Training's `run` entry, since the
+    version is already published when it is written."""
+    fields = dict(
+        by=By(kind="person", id=getpass.getuser()),
+        stage="register",
+        op="register",
+        reason=f"registered as {version}",
+        data_definition_hash=data_definition_hash(cfg, entity),
+        hash_version=HASH_VERSION,
+        log_schema_version=LOG_SCHEMA_VERSION,
+        run_id=run,
+        version=version,
+        model_hash=model_hash,
+    )
+    return _append_with_retries(cfg, entity, env, fields, _start_log(cfg, entity, env))
 
 
 def record_sign_off(
@@ -620,14 +730,14 @@ def record_sign_off(
     env: EnvironmentConfig,
     *,
     run_id: str,
-    signature: str,
-    features: list[str],
+    signed_features: list[dict],
     reason: str,
 ) -> Entry:
     """Append a person's `sign_off` entry (D-031, D-125 (c)), by the current user id on stage
-    `sign_off`: the run, the feature signature and the final list it approves. `runs.sign_off`
-    reads them from the run folder and calls it; a person signs off, never an LLM (`CLAUDE.md`
-    §4.13)."""
+    `sign_off`: the run, the final list it approves, by name (`features`) and as the signature
+    covers it (`signed_features`: each feature's name, kind, declared level order and monotone
+    direction), and their feature signature. `runs.sign_off` reads them from the run's bundle
+    and calls it; a person signs off, never an LLM (`CLAUDE.md` §4.13)."""
     if not reason.strip():
         raise ValueError("a sign-off needs a non-empty reason")
     entries = load_entries(cfg, entity, env, warn_if_missing=False)
@@ -642,23 +752,27 @@ def record_sign_off(
         hash_version=HASH_VERSION,
         log_schema_version=LOG_SCHEMA_VERSION,
         run_id=run_id,
-        signature=signature,
-        features=features,
+        signature=feature_signature(signed_features),
+        features=[feature["name"] for feature in signed_features],
+        signed_features=signed_features,
     )
-    return _write_entry(entry, audit_log_dir(env, cfg, entity))
+    return _write_entry(entry, _start_log(cfg, entity, env))
 
 
 def _what(entry: Entry) -> str:
     """The features (a flag led by its finding, a keep followed by the findings it settles),
-    `path: from → to`, `to #n` for a revert, a sign-off's run, list size and signature, or a
-    run's number, the periods it compared and the validation period it scored."""
+    `path: from → to`, `to #n` for a revert, a sign-off's list size and signature, a
+    registration's version and model, or the periods a run compared and the validation period
+    it scored; never the run's number, which has its own column."""
     if entry.op == "revert":
         return f"to #{entry.to_seq}"
     if entry.op == "flag":
         return f"{entry.finding}: {', '.join(entry.features) or 'none (closes the finding)'}"
     if entry.op == "sign_off":
         signature = short(entry.signature)
-        return f"{entry.run_id}: {len(entry.features)} features (signature {signature})"
+        return f"{len(entry.features)} features (signature {signature})"
+    if entry.op == "register":
+        return f"{entry.version} (model {short(entry.model_hash)})"
     if entry.features:
         settles = f" (settles {', '.join(entry.findings)})" if entry.findings else ""
         return ", ".join(entry.features) + settles
@@ -669,11 +783,12 @@ def _what(entry: Entry) -> str:
         first, last = min(entry.periods), max(entry.periods)
         periods = f"periods {first}" if first == last else f"periods {first} … {last}"
     scored = f"scored on {entry.validation_period}" if entry.validation_period else ""
-    return " ".join(part for part in (entry.run_id, periods, scored) if part)
+    return " ".join(part for part in (periods, scored) if part)
 
 
 def show_decisions(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> pd.DataFrame:
-    """The log as a table, one row per entry: who, stage, op, what, reason and evidence."""
+    """The log as a table, one row per entry: who, stage, op, run (the run's number, "" for an
+    entry without one), what, reason and evidence."""
     rows = [
         {
             "seq": entry.seq,
@@ -681,6 +796,7 @@ def show_decisions(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> p
             "by": f"{entry.by.kind} {entry.by.id}",
             "stage": entry.stage,
             "op": entry.op,
+            "run": entry.run_id or "",
             "what": _what(entry),
             "reason": entry.reason,
             "evidence": "; ".join(entry.evidence),

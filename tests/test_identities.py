@@ -11,8 +11,10 @@ from core_modelling.config.identities import (
     HASH_VERSION,
     config_hash,
     data_definition_hash,
+    feature_signature,
     resolved_input_hash,
     short,
+    signed_features,
     target_spec_hash,
 )
 from core_modelling.config.replay import set_at
@@ -29,6 +31,18 @@ GOLDEN = {
 # The example's data-definition digest before it joined the extract (`features: [retail_mart]`),
 # pinned since 10-26: per-source key names left plain-name configs' hashes where they were.
 PLAIN_DATA_DEFINITION = "87db23cd29669a7e625562449f7aab0121b2e9847943fff60249b89be0f1a6b5"
+# An encoder of one feature per kind, its `training.monotone` and their signature, pinned 12-15
+# when the signature came to cover each final feature's kind, level order and direction.
+ENCODER = {
+    "unordered": "codes",
+    "features": [
+        {"name": "income", "kind": "numeric", "raw_type": "number"},
+        {"name": "tier", "kind": "ordered", "levels": ["low", "mid", "high"], "raw_type": "text"},
+        {"name": "region", "kind": "unordered", "levels": ["north", "south"], "raw_type": "text"},
+    ],
+}
+MONOTONE = {"income": "increasing"}
+GOLDEN_SIGNATURE = "603b61d599a88ef8c80b8d3f046c63f5522524b1670507c6baecee78db017f16"
 
 
 @pytest.fixture
@@ -167,3 +181,60 @@ def test_plain_source_names_dump_as_before_and_own_keys_move_both_hashes(
     own = {"source": "retail_holdings", "keys": {"unit_id": "customer_no"}}
     keyed = _variant(plain, f"entities.{ENTITY}.sources.targets", own)
     assert _changed(plain, keyed) == {"config", "data_definition", "target_spec", "resolved_input"}
+
+
+def _signature(encoder: dict, monotone: dict[str, str]) -> str:
+    """The feature signature of an encoder and its monotone directions."""
+    return feature_signature(signed_features(encoder, monotone))
+
+
+def _with_feature(position: int, **changes: object) -> dict:
+    """The example encoder with one feature's entry changed."""
+    features = [dict(entry) for entry in ENCODER["features"]]
+    features[position].update(changes)
+    return {**ENCODER, "features": features}
+
+
+def test_signed_features_keep_the_encoders_order_and_only_declared_levels() -> None:
+    """Each final feature in the model's order with its kind, the declared level order of an
+    ordered categorical (an unordered one's levels are fitted, so null) and its direction."""
+    assert signed_features(ENCODER, MONOTONE) == [
+        {"name": "income", "kind": "numeric", "levels": None, "monotone": "increasing"},
+        {"name": "tier", "kind": "ordered", "levels": ["low", "mid", "high"], "monotone": None},
+        {"name": "region", "kind": "unordered", "levels": None, "monotone": None},
+    ]
+
+
+def test_golden_feature_signature() -> None:
+    """The example encoder's signature is pinned; a failure means its canonical form changed, and
+    every sign-off stored so far stops matching (re-pin before the December pre-release)."""
+    assert _signature(ENCODER, MONOTONE) == GOLDEN_SIGNATURE
+
+
+def test_feature_signature_moves_with_kind_levels_direction_and_order() -> None:
+    """Another kind, level order, direction or feature order is another signed list."""
+    signature = _signature(ENCODER, MONOTONE)
+    moved = [
+        _signature(_with_feature(0, kind="ordered", levels=["0", "1"]), MONOTONE),
+        _signature(_with_feature(1, levels=["high", "mid", "low"]), MONOTONE),
+        _signature(ENCODER, {"income": "decreasing"}),
+        _signature(ENCODER, {**MONOTONE, "tier": "increasing"}),
+        _signature({**ENCODER, "features": ENCODER["features"][::-1]}, MONOTONE),
+    ]
+    assert signature not in moved and len(set(moved)) == len(moved)
+
+
+def test_feature_signature_ignores_what_the_sign_off_does_not_cover() -> None:
+    """Fitted unordered levels, the raw type, the unordered encoding and a direction declared for
+    a feature that is not final leave the signature alone."""
+    signature = _signature(ENCODER, MONOTONE)
+    assert _signature(_with_feature(2, levels=["east"]), MONOTONE) == signature
+    assert _signature(_with_feature(0, raw_type="boolean"), MONOTONE) == signature
+    assert _signature({**ENCODER, "unordered": "native"}, MONOTONE) == signature
+    assert _signature(ENCODER, {**MONOTONE, "dropped": "decreasing"}) == signature
+
+
+def test_feature_signature_refuses_a_record_with_other_keys() -> None:
+    """A signed feature holds exactly the four keys a sign-off covers."""
+    with pytest.raises(ValueError, match=r"exactly \['name', 'kind', 'levels', 'monotone'\]"):
+        feature_signature([{"name": "income", "kind": "numeric", "levels": None}])

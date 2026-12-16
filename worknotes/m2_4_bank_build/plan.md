@@ -5,7 +5,7 @@ _Written 2026-12-14, approved by the EDS on 2026-12-15 with its defaults as writ
 question, the cells) · the plan's own defaults, A183–A219, are in §11 · checked on 2026-12-14 by a fresh-context review against the settled design,
 the code it names and its own file ownership; its findings are applied_
 
-**Where it stands (2026-12-15): approved; step 1 is being built.** Four
+**Where it stands (2026-12-15): approved; step 1 is built and in review, step 2 is being built.** Four
 major steps, each ending in the EDS's review with a review guide: the spec and the ground; the
 records and register; inference; for users and the move. Thirty-two minor steps, each ending in
 a review subagent. Each major step is a batch with its own chat: it owns its files, and what the
@@ -16,8 +16,8 @@ the rest (§7).
 
 | Major step | State | Chat (handover) | Review 1 | Review 2 | Closed |
 |---|---|---|---|---|---|
-| 1 The spec and the ground | building since 2026-12-15 | `m2-4-s1` | | | |
-| 2 The records and register | — | `m2-4-s2` | | | |
+| 1 The spec and the ground | built 2026-12-15; review 1's fixes are in | `m2-4-s1` | 2026-12-15 | | |
+| 2 The records and register | built 2026-12-15, in the EDS's review ([guide](review_2.md)) | `m2-4-s2` | | | |
 | 3 Inference | — | `m2-4-s3` | | | |
 | 4 For users and the move | — | `m2-4-s4` | | | |
 
@@ -153,10 +153,12 @@ section lists what the next step builds on.
   entries that are the run's own, by number; the decisions made after it trained; the headline
   metrics as long rows; what scoring compares against (A198: the physical sources the model
   was trained on, each source's matched share, the eligible rows per period of the window, the
-  train split's rate or mean, each final feature's null and unseen share in train); a SHA-256
+  train split's rate or mean, each final feature's null and unseen share on the test split, A224); a SHA-256
   per file. It names no run.
-- **Reading a version** (`lifecycle/versions.py`): `open_version(env, spark, use_case,
-  version=None)` returns the record, the bundle and the resolved config, each verified;
+- **Reading a version** (`lifecycle/versions.py`): `with open_version(env, spark, use_case,
+  version=None) as version:` gives the record, the bundle and the resolved config, each
+  verified, and `version.folder`, the verified local copy that exists inside the block
+  (scoring takes `<folder>/bundle`; A223);
   `list_registered(env, spark, use_cases=None)`; `fetch_registered(env, spark, use_case,
   version, to)`.
 - The test fixtures `registered_card` and `registered_regression` (the `unit` preset) are part
@@ -431,11 +433,12 @@ step 1, or on its defaults)
 - Builds:
   - `next_version(env, spark, use_case: str, logged: list[str]) -> str`: one above the highest
     of the version folders and of the versions the log names;
-  - `publish_version(env, spark, use_case: str, staged: str, logged: list[str]) -> str`: the
+  - `publish_version(env, spark, use_case: str, staged: str, version: str) -> str` (the caller
+    chooses the number with `next_version`, since nothing is rewritten: A207): the
     staged local folder copied to a temporary folder beside the versions, read back and every
     file's SHA-256 checked, then renamed into place by `rename_exclusive`; when another person
-    took the number meanwhile, the record is rewritten with the next one and the rename tried
-    again, five times at most;
+    took the number meanwhile, it fails naming the number and publishes nothing (A207: no
+    rewrite, no retry; `register` is run again);
   - `open_version(env, spark, use_case: str, version: str | None = None) -> RegisteredVersion`
     (a small dataclass: the use case, the version, the record, the bundle, the resolved
     config): the record, the bundle and the resolved config copied to a temporary local folder
@@ -604,6 +607,10 @@ step 3's, §3; all three are reviewed here)
   their configs to registered versions, one batch and a reinference, in both modes, through
   the notebooks and the command line, each stage's own laps timed. Its fix list is closed
   before the step is reviewed.
+- The EDS tries the functionality and walks the whole workflow once, after this last step
+  (2026-12-16). The "To try" lists of [review 1](review_1.md) §3 and
+  [review 2](review_2.md) §3, and step 3's when written, are kept for it and gathered into
+  one list here; none is deleted when its review closes.
 
 **m4.6 The close** · main thread
 - The full suite and the four families' slow test; `doc-sync` with the secondary docs
@@ -762,7 +769,7 @@ reachable is the overlap of each review with the next build.
   `m2-4` closes when this plan is approved.
 - **A198.** `register` freezes into `registration.json` what the checks at scoring compare
   against (the physical sources, each source's matched share, the eligible rows per period,
-  the train split's rate, each final feature's null and unseen share in train), collected from
+  the train split's rate, each final feature's null and unseen share on the test split, A224), collected from
   the run folder. Q827 and Q833 list those comparisons; the settled record of Q814 did not yet
   name the values they need, and a version is all that scoring reads.
 - **A199.** m3.1 splits the join of the feature sources and the eligibility out of
@@ -830,12 +837,64 @@ reachable is the overlap of each review with the next build.
     which `tests/test_environment.py` holds.
   - **A219.** The environment check lists every pin of `requirements.txt` (pyyaml and jinja2
     too), and a test holds `CHECKED_VERSIONS` equal to the pins.
+  - **A220–A222, taken while step 2 was built (2026-12-15).**
+    - **A220.** `product` and `activity` stay out of the resolved-input hash too (beside
+      `housekeeping`), so a label set after training needs no retrain; `register` freezes the
+      config's labels as they stand at registration.
+    - **A221.** The retired `inference:` section (two lines) was removed from the EDS's
+      untracked `conf/local/cc_acquisition.yml`, which would otherwise be refused at load.
+    - **A222.** When the log's `register` entry cannot be written after a version is
+      published, running `register` on the run again finds the version by its model hash and
+      writes the missing entry, instead of refusing.
+    - **A223.** `open_version` is a `with` block: it keeps the verified local copy of the
+      version while the block runs and removes it after, since `score_rows` (frozen in step
+      1) reads a bundle from a folder. Every open copies and verifies the whole version.
   - Smaller, in the contract tables: `registered_by` and `scored_by` are the session's Hadoop
     user, while `run.json`'s `started_by` stays the operating system's; versions sort by
     number and batches by the time in the id; D-052's link from a refit to its parent is
     named by the parent's `model_hash`, since a run's number does not travel into a version;
     "the four reports" of D-142 (d) are EDA's, Feature Checks', the model results report and
     the card.
+- **A220–A225, taken while step 2 was built (2026-12-15)**; the review guide
+  ([review 2](review_2.md)) lists them with what to veto:
+  - **A220.** `product` and `activity` stay out of the resolved-input hash, so a label set
+    after training reruns nothing. `register` takes both from the config passed in, into the
+    record and the registered copy of the card, and compares that config with the run on the
+    entity and the data-definition hash only.
+  - **A221.** The retired `inference:` section is removed from the EDS's own untracked
+    `conf/local/cc_acquisition.yml`, which the config's loader would otherwise refuse.
+  - **A222.** `register` run again writes the missing log entry for a version already
+    published with this run's own model (same entity, data definition, resolved input and
+    training time). A model another run or workspace registered is refused, since the model
+    hash covers the model alone.
+  - **A223.** `open_version` is a `with` block that keeps the verified local copy while it
+    runs.
+  - **A224.** The scoring reference's per-feature `null_share` and `unseen_share` are the
+    test split's, from Evaluation's features table, where C2 said "in train": the train frame
+    is counted after sampling, so its null share depends on outcomes under negative
+    downsampling, and a categorical's train unseen share is zero by construction.
+  - **A225.** The registered card's `sign_off` block also holds `later_decisions`, and both
+    card pages print one line per item beside the sign-off (extends A208). A decision later
+    than the sign-off refuses the run (the EDS, 2026-12-16), so the list holds the decisions
+    between training and the sign-off.
+  - **A226.** `register` reads every record of the use case strictly: a version whose record
+    is missing or of another format blocks later registrations of that use case, loudly.
+  - **A227.** A damaged version is never repaired: train the run again and register the new
+    run, since the log still names the old run as registered.
+  - **A228.** The log's reader refuses a `sign_off` whose `by.kind` is not `person`.
+  - **A229.** EDA 6, Feature Checks 5, Training 6, Evaluation 5: reports written before name
+    runs in their audit-log appendix and would travel into a version.
+  - **A230.** The record's `matched_share` is flat, for the joined feature sources only.
+  - **A231.** The encoder's `raw_type` is null when train held no value; a categorical of
+    mixed value types in train is refused at fit.
+  - **A232.** The one-page card ranks features by their out-of-fold contribution share in
+    train and cuts nothing to fit.
+  - **A233.** `init <folder> --config <name>`; an existing file is left alone, the dev-only
+    notebooks stay behind.
+  - **A234.** An existing `definition.json` is read at every write and refused when it does
+    not parse or names another data definition.
+  - **A235.** A note on `register` is one line.
+  - **A236.** The passed-over warning gives a count; the 1→0 occurrences column is `closures`.
 
 **Risks.**
 1. **The transport meets a real NameNode only inside.** Both exclusive operations ran there on

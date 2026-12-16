@@ -4,8 +4,8 @@ by client, the client-constant shares, the population counts against Target Fact
 the window's effective clients, the compared periods with and without a
 validation period, the `eda.bins: null` guard over both passes and exactness, the edges rule
 through the `Bucketizer` (T25) on the eligible rows, `-0.0`, null and NaN in the null bin, the
-level pooling and its ceiling, reserved level names, the refusals and the kinds from the Spark
-schema.
+level pooling and its ceiling, reserved level names, the pinned encoding folds, the refusals
+and the kinds from the Spark schema.
 
 The unit preset gives the real frames (`conftest.py`'s, built once for the session); the lag and
 client-constant semantics, the level pooling and the Bucketizer corner cases run on hand-made
@@ -53,6 +53,8 @@ MONTH = PERIODS["month"]
 FEATURES = ["age", "segment", "income"]  # a numeric, a categorical, a numeric with nulls
 MONTHS = [MONTH.from_index(MONTH.index(date(2025, 1, 31)) + i) for i in range(4)]  # Jan … Apr
 ROWS_SCHEMA = "unit_id string, period date, x double, target double"  # a double 0/1 flag
+# The encoding fold of clients c00 … c11, one digit per client (Spark 3.5.8)
+ENCODING_FOLDS_PIN = "300233421342"
 
 
 @pytest.fixture(scope="module")
@@ -472,6 +474,18 @@ def test_reserved_level_names_are_quoted_and_a_nan_level_is_the_null_bin(
     assert by_bin["f"].to_dict() == {"1.5": 4, NULL_BIN: 2}
     assert cells.loc[cells["bin"] == "'null'", "is_null"].eq(False).all()
     assert cells.loc[cells["bin"] == NULL_BIN, "is_null"].all()
+
+
+def test_the_encoding_folds_are_pinned(spark: SparkSession) -> None:
+    """The client folds a categorical's window cells carry are pinned, so an upgrade that
+    changes the draw fails here instead of moving the cross-fitted encodings: twelve clients,
+    each with a level of its own, and each level's fold in client order."""
+    m0 = MONTHS[0]
+    rows = [(f"c{u:02d}", m0, f"l{u:02d}", u % 2) for u in range(12)]
+    frame = spark.createDataFrame(rows, "unit_id string, period date, c string, target int")
+    levels = {"c": [f"l{u:02d}" for u in range(12)]}
+    cells = count_cells(frame, {}, levels, [], None, [m0], MONTH).sort_values("bin")
+    assert len(cells) == 12 and "".join(map(str, cells["fold"])) == ENCODING_FOLDS_PIN
 
 
 def test_passes_refuse_an_empty_window_nothing_to_count_and_a_non_binary_flag(

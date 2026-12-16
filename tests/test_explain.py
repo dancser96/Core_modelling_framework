@@ -1,10 +1,11 @@
 """Evaluation's explanation tables: the contributions sum to the margin, an ignored feature has
 a flat partial dependence, a feature null on every sample row leaves it, and the feature table's
-flag, on small bundles fitted here (no Spark). Two tests run in real local Spark (their names
-hold `spark`; the main thread runs them): the samples repeat, the permutation sample holds the
-explanation sample's rows and the waterfall rows are marked, and the encoding shares equal a
-pandas count. Permutation importance is `test_permutation.py`'s, the effect features
-`test_effects.py`'s.
+flag, on small bundles fitted here (no Spark); every numpy stream in use (the explanation
+samples, the selection noise, the permutations, the charts' rows and jitter) is pinned. Three
+tests run in real local Spark (their names hold `spark`; the main thread runs them): the samples
+repeat, the permutation sample holds the explanation sample's rows and the waterfall rows are
+marked; the samples' hash order is pinned; and the encoding shares equal a pandas count.
+Permutation importance is `test_permutation.py`'s, the effect features `test_effects.py`'s.
 """
 
 from datetime import date
@@ -50,6 +51,41 @@ from core_modelling.sources import KEYS
 # `flat` is constant in train, so no family splits on it: the feature the model ignores
 FEATURES = ["income", "flat", "channel", "rating", "age"]
 FLAT_KINDS = {**KINDS, "flat": "numeric"}
+# The clients u0 … u7 of eight test rows in the samples' hash order (Spark 3.5.8,
+# `training.seed` 42)
+EXPLANATION_ORDER_PIN = "u3 u5 u7 u2 u4 u6 u1 u0"
+# Each numpy stream in use (numpy 2.4.6): the seed, the draw and its pinned values. `choice`
+# draws a large share and a small one by different algorithms, so Training's explanation sample
+# is pinned at two train sizes.
+NUMPY_STREAMS = {
+    "Training's explanation sample of 1,000,000 train rows": (
+        42, lambda rng: rng.choice(1_000_000, 5_000, replace=False)[:5],
+        [197279, 946300, 224157, 245999, 677887],
+    ),
+    "Training's explanation sample of 100,000 train rows": (
+        42, lambda rng: rng.choice(100_000, 5_000, replace=False)[:5],
+        [47367, 64461, 97743, 70940, 20116],
+    ),
+    "the beeswarm's and the dependence scatter's rows": (
+        0, lambda rng: rng.choice(5_000, 1_500, replace=False)[:5],
+        [618, 1213, 3571, 1349, 2877],
+    ),
+    "the selection noise (draw 1, per row)": (
+        [42, 1], lambda rng: rng.random(3),
+        [0.7935026873922878, 0.24595865734140498, 0.40442633394152905],
+    ),
+    "the training report's beeswarm order within a bin": (
+        0, lambda rng: rng.random(3),
+        [0.6369616873214543, 0.2697867137638703, 0.04097352393619469],
+    ),
+    "the permutation shuffles": (
+        42, lambda rng: rng.permutation(50_000)[:5], [712, 24774, 45142, 27119, 21139],
+    ),
+    "the dependence scatter's jitter": (
+        0, lambda rng: rng.uniform(-0.3, 0.3, 3),
+        [0.08217701239287258, -0.13812797174167782, -0.2754158856382832],
+    ),
+}  # fmt: skip
 
 
 def _with_flat(frame: pd.DataFrame, constant: bool) -> pd.DataFrame:
@@ -170,6 +206,15 @@ def test_the_feature_table_flags_nulls_at_scoring_that_train_never_had() -> None
         feature_table(contributions, shares, unknown)
 
 
+@pytest.mark.parametrize("use", NUMPY_STREAMS)
+def test_every_numpy_stream_in_use_is_pinned(use: str) -> None:
+    """Each numpy draw the explanation samples, the selection and the charts make is pinned, so a
+    numpy release that changes a stream fails here instead of drawing other rows, noise or
+    order."""
+    seed, draw, pinned = NUMPY_STREAMS[use]
+    np.testing.assert_array_equal(draw(np.random.default_rng(seed)), pinned)
+
+
 def _spark_rows(spark: SparkSession, bundle: Bundle) -> tuple[pd.DataFrame, object]:
     """Evaluation-like rows: 300 test rows and 100 validation rows (some with a channel and a
     rating unseen in train), as pandas and as a Spark frame."""
@@ -218,6 +263,20 @@ def test_spark_the_samples_repeat_and_the_waterfall_rows_are_marked(
     assert marked.loc["typical", "sampled"]
     assert marked.loc["highest", "score"] == test["score"].max()
     assert abs(marked.loc["cut", "score"] - cut) == (test["score"] - cut).abs().min()
+
+
+def test_spark_the_samples_hash_order_is_pinned(
+    spark: SparkSession, cc_config: UseCaseConfig
+) -> None:
+    """The order the explanation and permutation samples take test rows in is pinned, so an
+    upgrade that changes the keys' hash fails here instead of explaining other rows: eight test
+    rows' clients in that order."""
+    assert cc_config.training.seed == 42
+    rows = [(f"u{u}", date(2024, 1, 1), 0.1 * u, 0.1 * u, 0.1 * u) for u in range(8)]
+    schema = "unit_id string, period date, margin double, score_raw double, score double"
+    chosen, _ = explain._chosen_rows(spark.createDataFrame(rows, schema), cc_config, 0.35)
+    ordered = chosen.orderBy(explain.ORDER, *KEYS).select("unit_id").collect()
+    assert " ".join(row["unit_id"] for row in ordered) == EXPLANATION_ORDER_PIN
 
 
 def test_spark_encoding_shares_equal_a_pandas_count(spark: SparkSession, tmp_path: Path) -> None:

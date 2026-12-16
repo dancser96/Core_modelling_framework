@@ -5,13 +5,16 @@ The target source (`entities.<e>.sources.targets`, else the spine) is read keyed
 and its type and values suit the task (`TASK_SPECS`), and the source has every period from the
 observation window's first to the last labelled period + w (`last_labelled_period`). With
 `data.target.rule` set, the task's rule compares the value at t with the forward window
-t+1 … t+w of the same unit (`build_targets`). Without a rule, the upstream `column` is the
-target, refused when it has values in the source's last w periods, where no such target can be
-known yet. Targets are built over every row of the source, lazily in Spark, so every period
-with a complete window carries its label; the dataset selects the eligible rows and joins them
-(docs/components/target_factory.md). The lineage, the columns the target was built from, is
-excluded from the candidates (T12). `run_target_factory` reads the source once and prints and
-returns a `TargetSummary`.
+t+1 … t+w of the same unit (`build_targets`). A NaN in the target column is no label, like a
+null: it is read as a null once, before the task's column check, so the rule, the checks and
+every later `target is not null` filter hold on both routes, and its count is logged and printed
+with a pointer upstream (`CLAUDE.md` §3: shown, never repaired). Without a rule, the upstream
+`column` is the target, refused when it has values in the source's last w periods, where no
+such target can be known yet. Targets are built over every row of the source, lazily in Spark,
+so every period with a complete window carries its label; the dataset selects the eligible rows
+and joins them (docs/components/target_factory.md). The lineage, the columns the target was
+built from, is excluded from the candidates (T12). `run_target_factory` reads the source once
+and prints and returns a `TargetSummary`.
 """
 
 from dataclasses import dataclass
@@ -20,7 +23,7 @@ from datetime import date
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType
+from pyspark.sql.types import BooleanType, DoubleType, FloatType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig
@@ -63,15 +66,39 @@ def build_targets(source: DataFrame, cfg: UseCaseConfig) -> DataFrame:
     )
 
 
-def _check_target_column(source: DataFrame, cfg: UseCaseConfig, name: str) -> None:
-    """The target column is in the source and the task can read it (a 0/1 flag, an amount)."""
+def _check_target_column(source: DataFrame, cfg: UseCaseConfig, name: str, log: dict) -> DataFrame:
+    """The source with its target column checked: the column is in the source, its NaN are read
+    as nulls (`_read_nan_as_null`), and the task can read what remains (a 0/1 flag, an amount)."""
     column = cfg.data.target.column
     if column not in source.columns:
         raise ValueError(
             f"target source {name!r} has no target column {column!r}; its columns: "
             f"{source.columns} (a source column named like a key is read as `source_<name>`)"
         )
+    source = _read_nan_as_null(source, cfg, name, log)
     TASK_SPECS[cfg.task]["check_target_column"](source, column, name)
+    return source
+
+
+def _read_nan_as_null(source: DataFrame, cfg: UseCaseConfig, name: str, log: dict) -> DataFrame:
+    """The source with a NaN in a float or double target column read as a null (no label, like a
+    null): when there is any, their count goes to the source's `log` as `nan_as_null` and is
+    printed with its share of the rows; without one, or in another column type (which holds no
+    NaN), the source comes back as it is."""
+    column = cfg.data.target.column
+    if not isinstance(source.schema[column].dataType, FloatType | DoubleType):
+        return source
+    value = F.col(column)
+    nan_rows, rows = source.agg(F.count(F.when(F.isnan(value), True)), F.count(F.lit(1))).first()
+    if not nan_rows:
+        return source
+    log["nan_as_null"] = nan_rows
+    print(
+        f"source {name!r}: {nan_rows:,} of {rows:,} rows hold NaN in the target column "
+        f"{column!r} ({nan_rows / rows:.2%}), read as no label like a null; a missing value "
+        "should be null upstream, where the source is written"
+    )
+    return source.withColumn(column, F.when(~F.isnan(value), value))
 
 
 def _check_upstream_tail(source: DataFrame, cfg: UseCaseConfig, log: dict) -> None:
@@ -112,8 +139,8 @@ def _read_target_source(
     cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, dict]:
     """`entity`'s target source (the spine when `targets` is omitted), keyed and checked: the
-    target column readable by the task, every period up to the last labelled period + w, and an
-    upstream target's tail; with the source's log."""
+    target column readable by the task, its NaN read as null, every period up to the last
+    labelled period + w, and an upstream target's tail; with the source's log."""
     if entity not in cfg.entities:
         raise ValueError(f"unknown entity {entity!r}: the config has {sorted(cfg.entities)}")
     _check_target_names(cfg)
@@ -121,7 +148,7 @@ def _read_target_source(
     # without a target source, the first feature source (the spine, D-129)
     entry = sources.features[0] if sources.targets is None else sources.targets
     source, log = read_keyed_source(cfg, entity, entry, env, spark)
-    _check_target_column(source, cfg, source_name(entry))
+    source = _check_target_column(source, cfg, source_name(entry), log)
     # Every period up to the last labelled period + w: a gap nulls the w targets before it, a
     # source ending earlier leaves its labels immature (one unbroken range; real panels have it).
     spec = period_spec(cfg)

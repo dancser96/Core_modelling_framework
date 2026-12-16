@@ -23,6 +23,7 @@ from flaml.automl.model import (
 )
 
 from core_modelling.model.catboost_family import RUN_METADATA_KEYS
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION
 from core_modelling.model.families import FAMILIES, check_monotone, check_params, check_searched
 from core_modelling.model.family_inputs import check_order
 
@@ -63,7 +64,7 @@ LOG_LINK = ("tweedie", "poisson")
 def _encoder(unordered: str = "native") -> dict:
     """The test frame's encoder, built by hand in the encoder's plain-data shape."""
     return {
-        "schema_version": 1,
+        "schema_version": ENCODER_SCHEMA_VERSION,
         "unordered": unordered,
         "min_level_client_count": 50,
         "features": [

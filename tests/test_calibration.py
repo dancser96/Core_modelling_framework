@@ -4,7 +4,8 @@ An error here makes every score silently wrong, so each number is checked agains
 simulation planted or against an independent maximum-likelihood fit: Platt recovers a known
 pair and leaves a calibrated margin alone, beta drops a negative term and refits, the offset
 follows the method of sampling, the level factor's interval is a client bootstrap that a rerun
-draws again and that warns when a few rows decide the level, every allowed method of each task
+draws again, from weights pinned to their SHA-256 and SplitMix64 values, and that warns when a
+few rows decide the level, every allowed method of each task
 gives a calibration the bundle accepts, and an anti-predictive model stops Training. Training's
 own step that fits the fold models and calibrates is run on a small frame too: its calibration
 is the fit on the fold models' out-of-fold margins of the train rows, never on in-sample ones.
@@ -24,12 +25,15 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import TASK_CHOICES
 from core_modelling.dataset import Frames
 from core_modelling.model.calibration import check_calibration, check_order_kept
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION
 from core_modelling.model.families import FAMILIES
 from core_modelling.run_artifacts import CALIBRATION_COLUMNS
 from core_modelling.statistics.calibration import (
     UNPENALISED,
+    _client_keys,
     _client_weights,
     _half_total_rows,
+    _splitmix64,
     fit_beta,
     fit_platt,
     level_factor,
@@ -57,6 +61,12 @@ ROWS_PER_CLIENT = 4
 NO_SAMPLING = {"method": None}
 # A LightGBM that overfits 1,200 rows: deep trees on few rows each, at a high rate
 OVERFIT = {"n_estimators": 60, "num_leaves": 16, "learning_rate": 0.2, "min_child_samples": 5}
+# The level factor's pinned draw: `printf 12345:level_factor | shasum -a 256` starts with the
+# key's 16 hex digits; SplitMix64's reference outputs 1 … 3 from the state 0; client `12345`'s
+# weights in replicates 0 … 19
+PINNED_KEY = 0xE65CE7855BA14C54
+SPLITMIX_FROM_ZERO = [0xE220A8397B1DCDAF, 0x6E789E6AA1B965F4, 0x06C45D188009454F]
+PINNED_WEIGHTS = "11020111120041001011"
 
 
 def _binary_rows(a: float, b: float, seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -231,16 +241,21 @@ def test_a_level_factor_without_an_interval_names_its_replicates() -> None:
     assert warning["values"] == {"factor": 1.2, "zero_replicates": 7}
 
 
+def _weights(clients: pd.Series, replicate: int) -> np.ndarray:
+    """The level factor's weights of the client ids (as text) in `replicate`."""
+    return _client_weights(_client_keys(clients), replicate)
+
+
 def test_a_clients_rows_share_one_weight_and_a_rerun_draws_the_same_interval() -> None:
     """A client's rows move together in each replicate and its weight does not depend on the
     other clients, so a rerun, on any rows, gives the same interval; the weights are Poisson(1),
     and the interval is the one the rows give weighted row by row with their client's weight."""
     clients = pd.Series(["c1", "c1", "c2", "c3", "c3", "c3"])
     for replicate in range(20):
-        weights = _client_weights(clients, replicate)
+        weights = _weights(clients, replicate)
         assert weights[0] == weights[1] and weights[3] == weights[4] == weights[5]
-        assert _client_weights(pd.Series(["c9", "c3"]), replicate)[1] == weights[3]
-    many = _client_weights(pd.Series(np.arange(50_000)).astype(str), 0)
+        assert _weights(pd.Series(["c9", "c3"]), replicate)[1] == weights[3]
+    many = _weights(pd.Series(np.arange(50_000)).astype(str), 0)
     assert many.mean() == pytest.approx(1.0, abs=0.02)
     assert many.var() == pytest.approx(1.0, abs=0.03)
     predicted, y, clients = _amounts(spikes=3)
@@ -248,11 +263,37 @@ def test_a_clients_rows_share_one_weight_and_a_rerun_draws_the_same_interval() -
     assert level == level_factor(predicted, y, clients)
     text, by_row = pd.Series(clients).astype(str), []
     for replicate in range(200):
-        weights = _client_weights(text, replicate)
+        weights = _weights(text, replicate)
         by_row.append(weights @ y / (weights @ predicted))
     assert [level["low"], level["high"]] == pytest.approx(np.quantile(by_row, [0.025, 0.975]))
     with pytest.raises(ValueError, match="1 of 20,000 rows have a null client"):
         level_factor(predicted, y, np.where(np.arange(ROWS) == 7, None, clients))
+
+
+def test_the_level_factor_weights_are_pinned() -> None:
+    """The draw is pinned, so a change of hash, mix or inverse CDF fails here instead of moving
+    every interval: the client's key is SHA-256's, the mix SplitMix64's reference outputs, and
+    one client's weights over 20 replicates are the pinned ones."""
+    key = _client_keys(pd.Series(["12345"]))
+    assert key.dtype == np.uint64 and key.tolist() == [PINNED_KEY]
+    zero = np.zeros(1, dtype=np.uint64)
+    assert [int(_splitmix64(zero, step)[0]) for step in (1, 2, 3)] == SPLITMIX_FROM_ZERO
+    weights = [_client_weights(key, replicate)[0] for replicate in range(20)]
+    assert "".join(str(int(weight)) for weight in weights) == PINNED_WEIGHTS
+
+
+def test_a_clients_weights_repeat_across_calls_and_differ_across_replicates() -> None:
+    """Two calls give every client the same key and weights; over 50,000 clients two
+    replicates' weights are uncorrelated (|r| < 0.02, about four standard errors) and differ for
+    most clients, and one client's weights vary over the replicates."""
+    clients = pd.Series(np.arange(50_000)).astype(str)
+    keys = _client_keys(clients)
+    np.testing.assert_array_equal(_client_keys(clients), keys)
+    first, second = _client_weights(keys, 0), _client_weights(keys, 1)
+    np.testing.assert_array_equal(_client_weights(keys, 0), first)
+    assert abs(np.corrcoef(first, second)[0, 1]) < 0.02
+    assert (first != second).mean() > 0.6  # Poisson(1) twice: equal with probability 0.31
+    assert len({_client_weights(keys[:1], replicate)[0] for replicate in range(200)}) > 2
 
 
 CASES = [("binary", "log_loss", method) for method in TASK_CHOICES["binary"]["calibration_methods"]]
@@ -409,8 +450,9 @@ def test_training_calibrates_on_its_own_out_of_fold_margins(
     cfg = _config(variant, task, objective, method)
     train, X = _small_train(task)
     y, clients, folds = train["target"].to_numpy(), train["unit_id"].to_numpy(), train[["cv_fold"]]
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 50,
-               "features": [{"name": name, "kind": "numeric"} for name in X.columns]}  # fmt: skip
+    features = [{"name": name, "kind": "numeric", "raw_type": "number"} for name in X.columns]
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 50, "features": features}  # fmt: skip
     power = cfg.training.tweedie_variance_power
     fixed = FAMILIES["lgbm"].fixed_params(task, objective, encoder, {}, 7, 1, power)
     params = {**fixed, **OVERFIT}

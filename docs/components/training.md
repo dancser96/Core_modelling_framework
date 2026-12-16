@@ -1,9 +1,9 @@
 # Training
 **Status:** built 2026-11-16 (M2.3 major step 2; the spec settled 2026-11-13); the audit of
 2026-11-22 applied 2026-11-23; the EDS's review iterations 1 and 2 applied 2026-11-24 and
-2026-12-09; the EDS's joint review of Training and Evaluation is open; the M2.4 changes (the
-copy of EDA's and Feature Checks' reports, the pinned draws, the level factor's new hash, the
-wider sign-off signature) specified 2026-12-15, built in M2.4 step 2 ·
+2026-12-09; the EDS's joint review of Training and Evaluation is open; the copy of EDA's and
+Feature Checks' reports, the pinned draws, the level factor's hash and the wider sign-off
+signature built 2026-12-15 (M2.4 step 2), for the EDS's review ·
 **Legacy:** `src/run.py`, `src/dataset.py`, `src/calibration.py`, `src/contract.py`
 **Related:** [model bundle](model_bundle.md) (the run folder, the bundle, the encoder, the
 calibration's shape, the hashes) · [config](config.md#the-modelling-fields) (every field
@@ -188,7 +188,8 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
   keeps; a screen that leaves no feature takes no run number.
 - **The run folder:** a folder Training wrote meets the run folder's contract, and one whose
   `training.json` lacks a nested key is refused by name; the `analysis/` copy reads back, and a
-  copy of another version is refused.
+  copy of another version is refused; after an EDA rerun the copy still holds the reports the
+  run trained against.
 - **Calibration:** separated margins and an anti-predictive model stop Training; a fit the
   bundle's rule refuses stops it too; the offset follows the method of sampling.
 - **The run:** the run folder holds every artifact; two runs give one `model_hash` and the frame
@@ -211,8 +212,8 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
 4. **Fail loud, no fallbacks:** no hidden retry, no silent default. A warning never changes what
    the run does.
 5. **Reproducible:** a trial budget and `training.seed` give the same trials, model and
-   `model_hash` on the same machine and library versions (D-094 (d)). From M2.4 step 2 every
-   seeded draw is pinned by golden values under the pinned Spark
+   `model_hash` on the same machine and library versions (D-094 (d)). Every seeded draw is
+   pinned by golden values under the pinned Spark
    ([config](config.md#the-seeded-and-hash-based-draws)).
 6. **Single node:** the train frame is collected and trained in pandas ([dataset](dataset.md));
    a Spark-native engine would be another entry behind `FAMILIES`, not built in Phase 2.
@@ -230,7 +231,9 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
    tokens (`read_ledger(…, expect={"eda": …, "feature_checks": …})`). The ledger and EDA's
    `cells`, `edges`, `bins` and `levels` must hold every column the run's `analysis/` copy keeps
    (`check_analysis_columns`, [what Training writes](#what-training-writes)), else the gate
-   refuses before the run number and names the table and the columns.
+   refuses before the run number and names the table and the columns. Each stage's folder must
+   hold its `report.html`, which the copy keeps too (`_read_reports`); a missing one is refused
+   naming the stage to rerun.
 2. **The panel** (`check_panel`): Training recomputes the per-period `eligible_rows`,
    `known_target` and `positive_rows` on every client in the window, before the client split,
    and compares them with EDA's population table in `eda.json` (D-088), both ways: a window
@@ -830,12 +833,12 @@ can defend.
    cross-fitted by fold, since a fold's subset can separate the labels where the whole does not.
 7. **The regression level factor** (`mean`) is the total observed over the total predicted on
    the out-of-fold predictions. It is stored with its interval (a client bootstrap of 200
-   replicates, each client's Poisson(1) weight drawn from pandas' fixed hash of the client, so
-   a client's rows move together and a rerun draws the same interval) and the number of
-   rows that hold half of the target's total. pandas promises no stable hash, so from M2.4
-   step 2 the weights come from SHA-256 of the salted client text, taken once per client, with
-   a fixed integer mix per replicate; the intervals move once. The factor
-   is never winsorised: capping the target made the
+   replicates, each client's Poisson(1) weight drawn from its client alone, so a client's rows
+   move together and a rerun draws the same interval) and the number of rows that hold half of
+   the target's total. A client's key is the first 8 bytes, big-endian, of the SHA-256 of
+   `client:level_factor`, mixed with SplitMix64 per replicate, so the interval depends on
+   no hash of Python, pandas or Spark ([config](config.md#the-seeded-and-hash-based-draws)).
+   The factor is never winsorised: capping the target made the
    level worse than no correction (0.90 against 1.00, measured). The run warns
    (`level_factor_wide`) when the interval is wider than ±5%: the level of this target is
    decided by a few rows, so the factor, and any model's level, is uncertain; consider a capped
@@ -980,38 +983,41 @@ The run folder's layout is [model bundle](model_bundle.md#the-run-folder)'s. Tra
 1. `run.json` first, through `create_run` (step 3 of the flow), never again.
 2. `bundle/` (step 9).
 3. `ledger_run.parquet` with its sidecar ([feature ledger](feature_ledger.md#the-per-run-part)),
-   at `ledger_run_schema_version` 5. It adds one warning to the run's, a final feature the
+   at `ledger_run_schema_version` 6. It adds one warning to the run's, a final feature the
    final model never split on (`feature_without_split`): a protected one, or any when pruning
    is off, since the `unused` rule drops the others.
 4. `analysis/`, the run's own copy of what it read from EDA and Feature Checks, so an EDA rerun
-   never changes this run (D-139 (b)). From M2.4 step 2 it also holds EDA's and Feature Checks'
-   `report.html`, so a registered version ships the reports the run was trained against
-   ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)). The copy has its own format, `analysis_copy_schema_version` 1
-   (`ANALYSIS_COPY_SCHEMA_VERSION`), and `save_analysis` writes exactly the columns
-   `ANALYSIS_COLUMNS` freezes per table, so a later EDA or ledger column changes no copy:
+   never changes this run (D-139 (b)). The copy has its own format,
+   `analysis_copy_schema_version` 2 (`ANALYSIS_COPY_SCHEMA_VERSION`), and `save_analysis`
+   writes exactly the columns `ANALYSIS_COLUMNS` freezes per table, so a later EDA or ledger
+   column changes no copy:
    - `ledger.parquet`: every candidate's feature ledger row (the sign-off table lists the held
      and excluded ones too), without the ledger's sidecar;
    - EDA's `cells`, `edges`, `bins` and `levels` tables, the rows of the final features only;
      `bins` and `levels` keep the group columns both tasks share and drop regression's extra
      ones (the median and the non-zero columns), which nothing reads;
+   - `eda_report.html` and `feature_checks_report.html` (`ANALYSIS_REPORTS`): the two stages'
+     `report.html` byte for byte, as the gate read them, under names that name no run, so a
+     registered version ships the reports the run was trained against;
    - `_analysis.json`: `analysis_copy_schema_version`, which `read_analysis_copy` checks with the
-     columns before anything reads the copy; and, as provenance never checked, the versions it
-     was copied from (`eda_schema_version` as read, `ledger_schema_version`) and `runs`, the
-     two EDA and Feature Checks run tokens. A later EDA schema bump therefore leaves earlier
-     runs readable. A copy of another version, or without one, is refused with "train the run
-     again".
+     columns and the two reports before anything reads the copy; and, as provenance never
+     checked, the versions it was copied from (`eda_schema_version` as read,
+     `ledger_schema_version`) and `runs`, the two EDA and Feature Checks run tokens. A later
+     EDA schema bump therefore leaves earlier runs readable. A copy of another version, or
+     without one, is refused with "train the run again".
 5. `training/`, last, through a temporary folder like every stage folder (D-136):
-   - `training.json`, at Training's stage format 5 (`STAGE_SCHEMA_VERSIONS["training"]` in
-     `artifacts.py`): the warnings as records, the `analysis/` copy's name, the `drop_refit`
-     table with its `level` and the `unused` rule's rows. A run trained before is trained
-     again: the reader refuses its `training.json`, naming the version and the rerun. Its keys:
+   - `training.json`, at Training's stage format 6 (`STAGE_SCHEMA_VERSIONS["training"]` in
+     `artifacts.py`): the warnings as records, the `drop_refit` table with its `level` and the
+     `unused` rule's rows, and no run tokens (`run.json` holds them). A run trained at another
+     format is trained again: the reader refuses its `training.json`, naming the version and
+     the rerun. Its keys:
 
      | Key | Holds |
      |---|---|
      | the stamp | `schema_version`, `stage`, `framework_version`, `written_at`, `tables` |
      | the identity | the resolved config's hashes, `entity`, `replayed_to`, the settings Training reads with their digest, the sources with their digest (`stage_identity`) |
-     | `run_id`, `analysis` | the run, and the EDA and Feature Checks run tokens it was trained against |
-     | `summary` | the flat block `list_runs` shows as columns and `show_run` displays: `family`, `features`, `feature_signature`, `trials`, `oof_<metric>` (a key named by the decision's metric, e.g. `oof_log_loss`), `recipe_hash`, `model_hash`, `seconds` (the laps' sum, without the write of `training/` itself) |
+     | `run_id` | the run, which ties `training.json` to `run.json` ([model bundle](model_bundle.md#the-run-folders-contract)); the EDA and Feature Checks run tokens are `run.json`'s |
+     | `summary` | the flat block `list_runs` shows as columns and `show_run` displays: `family`, `features`, `feature_signature`, `trials`, `oof_<metric>` (a key named by the decision's metric, e.g. `oof_log_loss`), `recipe_hash`, `model_hash` (the 12-character form, which ties `training.json` to the bundle), `seconds` (the laps' sum, without the write of `training/` itself) |
      | `best` | the best `family` and its `parameters` (no thread count) |
      | `search` | one row per family, as item 14 of [the search](#the-search) |
      | `search_space` | the leaves each family searched, ranges and constants |
@@ -1100,12 +1106,15 @@ them in the order a run reaches them; Evaluation's own are
    constrained feature outside the model.
 3. **Where it shows:** notebook 04 and a section of the model results report; notebook 05 guides
    the sign-off itself.
-4. **What the `sign_off` entry covers:** the run, the feature signature and the final list; it
-   covers every run of the same data definition with the same signature, earlier ones
-   included (a person defends a feature list), and the view of
-   such a run names the signed model by its short hash and when it was trained, never by a run
-   number. From M2.4 step 2 the signature also covers each feature's kind, declared level
-   order and monotone direction, and no report prints a run's number ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
+4. **What the `sign_off` entry covers:** the run, the final list and its feature signature:
+   each final feature in the model's order with its kind, declared level order and monotone
+   direction, so a retrain that changes only hyperparameters stays covered ([model
+   bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
+   It covers every run of the same data definition with the same signature, earlier ones
+   included (a person defends a feature list). The view's status line names the sign-off by
+   its entry number, who signed and when, and the short signature it covers, never the run;
+   the reports' titles and opening lines name the model by its short hash, and their
+   audit-log appendix has no `run` column ([reporting](reporting.md#the-model-results-report)).
    Rejecting a feature is an `exclude` entry with stage `sign_off` and a retrain
    ([config](config.md#decision-audit-log-d-125), D-125). `register` needs the sign-off and
    names a final feature excluded or held after training without refusing
@@ -1357,7 +1366,7 @@ def train_metrics(metric: str, task: str, y: np.ndarray, fold: np.ndarray, margi
                   calibration: dict, in_sample: np.ndarray) -> dict: ...
 
 # run_bundle.py
-def write_run_bundle(folder: str, resolved, run: str, data: TrainData, search: Search,
+def write_run_bundle(folder: str, resolved, data: TrainData, search: Search,
                      final: FinalModel, calibration: dict, train: pd.DataFrame,
                      threads: int) -> dict: ...                  # the manifest
 
@@ -1388,7 +1397,7 @@ def selection_view(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> dict: .
 def calibration_view(calibration: pd.DataFrame, task: str) -> dict: ...
 def wrong_sign_warnings(signoff: pd.DataFrame) -> list[dict]: ...
 def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict: ...
-def training_views(run: str, opening: dict, warnings: list[dict],
+def training_views(manifest: dict, opening: dict, warnings: list[dict],
                    tables: dict[str, pd.DataFrame], run_ledger: pd.DataFrame, resolved,
                    signed: Entry | None, best: dict, metrics: dict) -> dict: ...
 def importance_bar(contributions: pd.DataFrame, compare: pd.DataFrame | None = None,

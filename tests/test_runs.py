@@ -13,10 +13,12 @@ from core_modelling import runs
 from core_modelling.__main__ import main
 from core_modelling.artifacts import write_json
 from core_modelling.config import UseCaseConfig, load_config
-from core_modelling.config.audit_log import record_stage_entry, resolve_config
-from core_modelling.config.identities import HASH_VERSION, feature_signature
+from core_modelling.config.audit_log import record_register, record_stage_entry, resolve_config
+from core_modelling.config.identities import HASH_VERSION, feature_signature, signed_features
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir
 from core_modelling.evaluation.compare import _check_runs
+from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION
 from core_modelling.runs import (
     _canonical_run,
     create_run,
@@ -83,19 +85,31 @@ def _train(
     run: str,
     features: list[str] = FEATURES,
     manifest: dict | None = None,
+    *,
+    kinds: dict[str, dict] | None = None,
+    monotone: dict[str, str] | None = None,
+    parameters: dict | None = None,
 ) -> Path:
     """Mark a run trained by hand: `training/training.json` with a summary, and the bundle's
-    `bundle.json` with the final list and its manifest, by default with the list's signature
-    and the current hash version."""
+    `bundle.json` with the final list, its encoder (numeric features, a feature's entry in
+    `kinds` replacing its defaults) and its recipe's monotone directions and parameters, and the
+    manifest with their signature and the current versions, each replaced by `manifest`'s."""
     folder = Path(models_dir(env, cfg, run))
     (folder / "training").mkdir(parents=True)
     (folder / "bundle").mkdir()
     summary = {"family": "lgbm", "features": len(features)}
     (folder / "training" / "training.json").write_text(json.dumps({"summary": summary}))
-    signed = {"feature_signature": feature_signature(features), "hash_version": HASH_VERSION}
-    manifest = signed if manifest is None else manifest
+    kinds = kinds or {}
+    entries = [{"name": name, "kind": "numeric", "raw_type": "number", **kinds.get(name, {})}
+               for name in features]  # fmt: skip
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": entries}
+    recipe = {"parameters": parameters or {"num_leaves": 31}, "monotone": monotone or {}}
+    signature = feature_signature(signed_features(encoder, recipe["monotone"]))
+    manifest = {"manifest_schema_version": MANIFEST_SCHEMA_VERSION, "feature_signature": signature,
+                "hash_version": HASH_VERSION} | (manifest or {})  # fmt: skip
+    content = {"features": features, "encoder": encoder, "recipe": recipe}
     (folder / "bundle" / "manifest.json").write_text(json.dumps(manifest))
-    (folder / "bundle" / "bundle.json").write_text(json.dumps({"features": features}))
+    (folder / "bundle" / "bundle.json").write_text(json.dumps(content))
     return folder
 
 
@@ -202,7 +216,7 @@ def test_incomplete_crashed_and_truncated_runs(
     """No runs give the fixed columns; a run without `training/` lists with its states false; a
     folder without `run.json` is described as a crash; a truncated stage json fails naming its
     file."""
-    columns = runs.FIXED_COLUMNS + runs.STATE_COLUMNS + [runs.UNREADABLE]
+    columns = runs.FIXED_COLUMNS + runs.STATE_COLUMNS + [runs.REGISTERED, runs.UNREADABLE]
     assert list(list_runs(cfg, ENTITY, env).columns) == columns
     _new_run(env, resolved)
     (row,) = list_runs(cfg, ENTITY, env).to_dict("records")
@@ -347,12 +361,42 @@ def test_a_sign_off_covers_the_runs_of_its_feature_list(
     entry = sign_off(cfg, ENTITY, env, "r1", "each defensible")
     assert (entry.op, entry.by.kind, entry.stage) == ("sign_off", "person", "sign_off")
     assert (entry.run_id, entry.features) == ("r001", FEATURES)
-    assert entry.signature == feature_signature(FEATURES)
+    numeric = [
+        {"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in FEATURES
+    ]
+    assert [feature.model_dump() for feature in entry.signed_features] == numeric
+    assert entry.signature == feature_signature(numeric)
     table = list_runs(cfg, ENTITY, env)
     signed = dict(zip(table["run"], table["signed_off"], strict=True))
     assert signed == {"r004": False, "r003": False, "r002": True, "r001": True}
     assert table.columns[4:6].tolist() == ["family", "features"]
     assert "signed off: yes, entry 1" in show_run(cfg, ENTITY, env, "r2")
+
+
+def test_a_sign_off_covers_a_retrain_that_changes_only_hyperparameters(
+    env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
+) -> None:
+    """A retrain with other hyperparameters stays covered (`signing_entry`, `list_runs`); the same
+    names with another kind, another level order or another direction each need a new
+    sign-off."""
+    tier = {"kind": "ordered", "levels": ["low", "mid", "high"], "raw_type": "text"}
+    flipped = {**tier, "levels": tier["levels"][::-1]}
+    up, down = {"income": "increasing"}, {"income": "decreasing"}
+    variants = [
+        {"kinds": {"age": tier}, "monotone": up},
+        {"kinds": {"age": tier}, "monotone": up, "parameters": {"num_leaves": 63}},
+        {"monotone": up},  # age numeric
+        {"kinds": {"age": flipped}, "monotone": up},
+        {"kinds": {"age": tier}, "monotone": down},
+    ]
+    for variant in variants:
+        _train(env, cfg, _new_run(env, resolved), **variant)
+    sign_off(cfg, ENTITY, env, "r1", "each defensible")
+    covered = {run: runs.signing_entry(cfg, ENTITY, env, run) is not None for run in
+               ("r001", "r002", "r003", "r004", "r005")}  # fmt: skip
+    assert covered == {"r001": True, "r002": True, "r003": False, "r004": False, "r005": False}
+    table = list_runs(cfg, ENTITY, env)
+    assert dict(zip(table["run"], table["signed_off"], strict=True)) == covered
 
 
 def test_a_sign_off_refuses_a_manifest_that_does_not_name_its_list(
@@ -362,25 +406,44 @@ def test_a_sign_off_refuses_a_manifest_that_does_not_name_its_list(
     `sign_off`, and `list_runs` lists that run as not signed off with why, without stopping the
     listing; one of another hash version is refused naming the version, not as a changed
     bundle."""
-    _train(
-        env,
-        cfg,
-        _new_run(env, resolved),
-        ["zzz"],
-        {"feature_signature": "sig1", "hash_version": HASH_VERSION},
-    )
+    _train(env, cfg, _new_run(env, resolved), ["zzz"], {"feature_signature": "sig1"})
     with pytest.raises(ValueError, match="is not the signature of bundle.json's features"):
         sign_off(cfg, ENTITY, env, "r1", "looks fine")
-    _train(env, cfg, _new_run(env, resolved), FEATURES, {})
-    with pytest.raises(ValueError, match="lacks bundle.json's features or the manifest's"):
+    _train(env, cfg, _new_run(env, resolved), FEATURES, {"feature_signature": None})
+    lacks = "lacks bundle.json's encoder or recipe, or the manifest's feature_signature"
+    with pytest.raises(ValueError, match=lacks):
         sign_off(cfg, ENTITY, env, "r2", "looks fine")
     listed = list_runs(cfg, ENTITY, env).set_index("run")
     assert not listed.loc["r002", "signed_off"] and listed.loc["r002", "trained"]
-    assert "lacks bundle.json's features or the manifest's" in listed.loc["r002", runs.UNREADABLE]
-    later = {"feature_signature": feature_signature(FEATURES), "hash_version": HASH_VERSION + 1}
-    _train(env, cfg, _new_run(env, resolved), FEATURES, later)
+    assert lacks in listed.loc["r002", runs.UNREADABLE]
+    _train(env, cfg, _new_run(env, resolved), FEATURES, {"hash_version": HASH_VERSION + 1})
     with pytest.raises(ValueError, match=f"computed under hash_version {HASH_VERSION + 1}"):
         sign_off(cfg, ENTITY, env, "r3", "looks fine")
+    _train(env, cfg, _new_run(env, resolved), FEATURES, {"manifest_schema_version": 1})
+    with pytest.raises(ValueError, match="manifest_schema_version is 1, this version reads"):
+        sign_off(cfg, ENTITY, env, "r4", "looks fine")
+    (_train(env, cfg, _new_run(env, resolved)) / "bundle" / "manifest.json").unlink()
+    with pytest.raises(ValueError, match="has no manifest.json: the bundle is incomplete"):
+        sign_off(cfg, ENTITY, env, "r5", "looks fine")
+
+
+def test_list_runs_and_show_run_name_the_registered_version(
+    env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
+) -> None:
+    """A run with a `register` entry shows its version in `registered` and in `show_run`; a run
+    without one shows "" and "no"."""
+    for _ in range(2):
+        _train(env, cfg, _new_run(env, resolved))
+    record_register(cfg, ENTITY, env, "r001", "v001", "a" * 64)
+    table = list_runs(cfg, ENTITY, env)
+    assert dict(zip(table["run"], table["registered"], strict=True)) == {"r002": "", "r001": "v001"}
+    assert "registered: v001, entry 1 by " in show_run(cfg, ENTITY, env, "r1")
+    assert "registered: no" in show_run(cfg, ENTITY, env, "r2")
+    assert runs.register_entry(cfg, ENTITY, env, "r1").version == "v001"
+    assert runs.register_entry(cfg, ENTITY, env, "r2") is None
+    _hand_run(env, cfg, "r003", entity="entity_b")
+    with pytest.raises(ValueError, match="run r003 was trained on entity 'entity_b', not"):
+        runs.register_entry(cfg, ENTITY, env, "r3")
 
 
 def test_summary_keys_both_stages_hold_are_prefixed(

@@ -364,8 +364,10 @@ and that `eda.bins: null` gives the exact values.
   test (ML audit). The join prints, per source, the share of spine rows it matches,
   and the join log keeps its matched rows per period (EDA's "Sources per period" reads them).
   Every join entry, every role's, lists the source's non-key columns as read (`columns`, after
-  `renamed`); `build_frames` maps each candidate and lineage column to its source from them
-  (`meta["column_sources"]`, the ledger's `source`; the feature sources first, so a column is a
+  `renamed`), and copies from the source's log, only when present, `renamed`, `keys`,
+  `missing_periods` and `nan_as_null` (a target source's count of NaN read as null in its
+  target column, [target factory](target_factory.md#interface)); `build_frames` maps each
+  candidate and lineage column to its source from them (`meta["column_sources"]`, the ledger's `source`; the feature sources first, so a column is a
   target source's only when no feature source has it). A candidate in no entry fails loud; a
   lineage column of an upstream target may have none. A feature source that matches no spine row at all is refused, naming the source and
   both raw id types: the ids are compared as strings, so an empty match means two id systems,
@@ -557,8 +559,8 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
    per-task spec (D-050); a failure raises with the numbers. Shared: every window period and the
    validation period has eligible rows, a unique `(unit_id, period)`, and the **null callout**,
    never a stop: the share of the target source's rows in the window with a complete target
-   window, **before eligibility**, that held a null in the target column (the log entry names
-   that `population`), computed by Target Factory and stored per use case in the model input's
+   window, **before eligibility**, that held a null in the target column, a NaN read as null
+   included (the log entry names that `population`), computed by Target Factory and stored per use case in the model input's
    sidecar (no `null_in_window` column reaches the panel) and, above 0, a callout starting "x%
    of the target source's rows in the window with a complete target window (before
    eligibility) had a null in …": a null never counts as an event, so the nulls may hide
@@ -755,8 +757,9 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   `framework_version`, `built_at`, `entity`, `model_input`, `use_cases` in order, the meta of
   `load_panel`, `columns`, `log`: the join log). The file's name starts with `_` so Spark's
   listing skips it, and never with `_metadata`, which Spark reads as a parquet summary (T21).
-  Prints the path and returns it. `MODEL_INPUT_SCHEMA_VERSION` (4) is bumped when the sidecar's keys, the log entries' keys, a column's meaning or the split's
-  draw change, so an older table is refused by name; until release 1.0 the migration of a model
+  Prints the path and returns it. `MODEL_INPUT_SCHEMA_VERSION` (4) is bumped when a key a reader needs, a column's meaning or
+  the split's draw changes, so an older table is refused by name; an optional log key whose
+  absence means what every older table holds (`nan_as_null`) does not move it; until release 1.0 the migration of a model
   input is its rebuild from the sources, which `read_model_input_metadata` asks for, and
   `record_decision` refuses feature decisions until it is rebuilt (the artifact inventory in
   [architecture](../architecture.md#artifact-inventory)).

@@ -35,7 +35,7 @@ flags, and where they are written. The content is a few health and drift measure
 
 ## The drift reference (written by Evaluation, D-054)
 The only part of Monitoring that exists. Layer 2's
-yardstick, one per run: Evaluation writes it into the run's `evaluation/` folder
+yardstick, one per model: Evaluation writes it into the run's `evaluation/` folder
 (`evaluation/records/drift_reference.py::build_drift_reference(analysis, counts, features)`, called by
 [evaluation](evaluation.md)), and it belongs to the bundle's `model_hash`, which
 `evaluation.json` records ([model bundle](model_bundle.md)). One Spark aggregate of its own:
@@ -70,12 +70,13 @@ EDA already counted every feature on every eligible row, and the score side
 6. **Fails loud** when a final feature has no cells in the copy or in a test period, when a
    level falls outside its bins, when the score counts hold no test row, or when a scored test
    row has a null or NaN score (`reference_score_counts`).
-7. **Versioned** (`CLAUDE.md` §2): `DRIFT_REFERENCE_SCHEMA_VERSION = 2` (the score side
-   counts every scored test row, a null target included, and the sidecar exists), stamped as
-   `drift_reference_schema_version` in `evaluation.json` and in the reference's own sidecar,
-   `evaluation/_drift_reference.json`, which also names the `model_hash`, the run, the
-   framework version and the time, so the reference says which model it belongs to without
-   the stage json. Nothing reads it yet: Monitoring checks it when it is built. An Evaluation
+7. **Versioned** (`CLAUDE.md` §2): `DRIFT_REFERENCE_SCHEMA_VERSION = 3` (the score side
+   counts every scored test row, a null target included; the sidecar names the model by
+   `model_hash` alone), stamped as `drift_reference_schema_version` in `evaluation.json` and in
+   the reference's own sidecar, `evaluation/_drift_reference.json`. The sidecar holds
+   `drift_reference_schema_version`, `model_hash`, `framework_version` and `written_at`, so the
+   reference says which model it belongs to without the stage json; it names no run, since the
+   reference travels into a registered version. Nothing reads it yet: Monitoring checks it when it is built. An Evaluation
    rerun rewrites the reference with `evaluation/`; register takes its own snapshot of it, so
    a production model's yardstick cannot move (M2.4, not built).
 

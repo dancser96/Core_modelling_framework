@@ -2,6 +2,7 @@
 the flags and the held set, every refusal of `record_decision`, the stage writer, the storage
 rules and the `decide` command."""
 
+import hashlib
 import json
 import logging
 import shutil
@@ -24,17 +25,22 @@ from core_modelling.config.audit_log import (
     Entry,
     _is_period_label,
     _write_entry,
+    export_log,
     find_evaluation_entry,
     load_entries,
     read_entries,
+    read_registered_versions,
     read_resolved_config,
     record_decision,
+    record_register,
+    record_sign_off,
     record_stage_entry,
     resolve_config,
     show_decisions,
 )
 from core_modelling.config.identities import (
     HASH_VERSION,
+    canonical_json,
     data_definition_hash,
     feature_signature,
     resolved_input_hash,
@@ -78,7 +84,6 @@ NEVER_LOGGABLE = (
     "decision",
     "training.seed",
     "training.path",
-    "inference",
     "monitoring",
 )
 
@@ -444,23 +449,102 @@ def test_resolved_housekeeping_records_the_environment(
     ] * 2
 
 
+def test_definition_json_is_written_once_and_never_rewritten(
+    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """The first writer leaves `definition.json` beside the log folder: its format number, the
+    full hash, its version, the config's schema version, the use case, the entity and the hashed
+    fields, which hash to it; a later writer leaves the file as it is."""
+    record_decision(config_path, ENTITY, exclude=LEAKS, reason="leak", env_path=str(env_path))
+    path = Path(audit_log_dir(env, cfg, ENTITY)).parent / "definition.json"
+    definition = json.loads(path.read_text())
+    full = data_definition_hash(cfg, ENTITY)
+    assert (definition["data_definition_hash"], definition["hash_version"]) == (full, HASH_VERSION)
+    assert (definition["use_case"], definition["entity"]) == (cfg.use_case, ENTITY)
+    assert (definition["definition_schema_version"], definition["schema_version"]) == (
+        1,
+        cfg.schema_version,
+    )
+    hashed = canonical_json(definition["hashed_fields"]).encode("utf-8")
+    assert hashlib.sha256(hashed).hexdigest() == full
+    marked = json.dumps({**definition, "written": "first"})
+    path.write_text(marked)
+    record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r001", reason="run")
+    record_register(cfg, ENTITY, env, "r001", "v001", "a" * 64)
+    assert path.read_text() == marked
+
+
+def test_an_exported_log_reads_back_as_its_entries(
+    worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """`export_log` is the whole log as one document, `decisions.json`, unedited."""
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    document = json.loads(export_log(log_dir))
+    assert document["log_export_schema_version"] == 1
+    assert [Entry.model_validate(entry) for entry in document["entries"]] == read_entries(log_dir)
+
+
+def test_a_register_entry_changes_nothing_in_the_resolved_config(
+    worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A `register` entry is the trail: the next entry, holding the run, the version and the model
+    hash, and the resolved config is the same after it; the lenient reader names its version
+    and reads `version` from `register` entries only."""
+    before = resolve_config(cfg, ENTITY, env)
+    entry = record_register(cfg, ENTITY, env, "r001", "v001", "a" * 64)
+    after = resolve_config(cfg, ENTITY, env)
+    assert (entry.seq, entry.op, entry.stage, entry.by.kind) == (
+        13,
+        "register",
+        "register",
+        "person",
+    )
+    assert (entry.run_id, entry.version, entry.model_hash) == ("r001", "v001", "a" * 64)
+    assert after.model_dump(exclude={"housekeeping"}) == before.model_dump(exclude={"housekeeping"})
+    assert after.housekeeping["resolved_input_hash"] == before.housekeeping["resolved_input_hash"]
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    (Path(log_dir) / "0014.json").write_text('{"op": "retire", "version": "old"}')
+    assert read_registered_versions(log_dir) == ["v001"]
+    (Path(log_dir) / "0015.json").write_text('{"op": "register", "version": "old"}')
+    with pytest.raises(ValueError, match=r"version 'old' is not a version such as 'v003'"):
+        read_registered_versions(log_dir)
+
+
 def test_show_decisions_has_one_row_per_entry(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Twelve rows with the `what` column filled for every kind of entry: a flag led by its
-    finding, a keep followed by the findings it settles, a run by its number, its periods or the
-    period it scored."""
+    """Twelve rows with the `what` column filled for every kind of entry but a Training run,
+    which has only its number in `run`: a flag led by its finding, a keep followed by the
+    findings it settles, a run's periods or the period it scored."""
     table = show_decisions(cfg, ENTITY, env)
-    assert list(table.columns) == ["seq", "time", "by", "stage", "op", "what", "reason", "evidence"]
+    columns = ["seq", "time", "by", "stage", "op", "run", "what", "reason", "evidence"]
+    assert list(table.columns) == columns
     assert table["seq"].tolist() == list(range(1, 13))
-    assert (table["what"] != "").all()
+    assert table.index[table["what"] == ""].tolist() == [7, 10]  # the two Training runs
     assert table.loc[2, "what"] == f"{LEAK}: {', '.join(LEAKS)}"
     assert table.loc[2, "by"] == "stage feature_checks"
     assert table.loc[4, "what"] == "periods 2025-03 … 2026-02"
     assert table.loc[6, "what"] == f"{', '.join(UNSTABLE)} (settles {UNSTABLE_FINDING})"
     assert table.loc[9, "what"] == "training.max_iter: 200 → 300"
-    assert table.loc[7, "what"] == "r001" and table.loc[5, "evidence"] == "#3"
-    assert table.loc[8, "what"] == "r001 scored on 2025-11"
+    assert table.loc[7, "run"] == "r001" and table.loc[5, "evidence"] == "#3"
+    assert (table.loc[8, "run"], table.loc[8, "what"]) == ("r001", "scored on 2025-11")
+
+
+def test_show_decisions_names_a_run_in_its_own_column_only(
+    worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A `run`, a `sign_off` and a `register` entry hold their run's number in `run` and in no
+    other cell, so a report can leave the column out; a sign-off on a log that predates
+    `definition.json` leaves one, like every writer."""
+    definition = Path(audit_log_dir(env, cfg, ENTITY)).parent / "definition.json"
+    definition.unlink()
+    signed = _numeric(["age"])
+    record_sign_off(cfg, ENTITY, env, run_id="r003", signed_features=signed, reason="reviewed")
+    assert definition.exists()
+    record_register(cfg, ENTITY, env, "r003", "v001", "a" * 64)
+    table = show_decisions(cfg, ENTITY, env).astype(str)
+    assert table.loc[table["op"].isin(["sign_off", "register"]), "run"].tolist() == ["r003"] * 2
+    assert not table.drop(columns="run").map(lambda cell: "r00" in cell).any().any()
 
 
 def test_saved_resolved_config_names_its_entries_and_loads_back(
@@ -1191,10 +1275,17 @@ def test_stale_set_under_a_step_the_config_does_not_run(
         resolve_config(cfg, ENTITY, env)
 
 
-def _sign_off(cfg: UseCaseConfig, seq: int, run: str, features: list[str]) -> Entry:
-    """A person's `sign_off` of a run's final list, with its signature, on the sign-off stage."""
-    return _entry(cfg, seq, op="sign_off", stage="sign_off", run_id=run, features=features,
-                  signature=feature_signature(features))  # fmt: skip
+def _numeric(names: list[str]) -> list[dict]:
+    """Final features as a sign-off covers them: numeric, no level order, no direction."""
+    return [{"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in names]
+
+
+def _sign_off(cfg: UseCaseConfig, seq: int, run: str, signed: list[dict]) -> Entry:
+    """A person's `sign_off` of a run's final features as the signature covers them, with their
+    names and signature, on the sign-off stage."""
+    names = [feature["name"] for feature in signed]
+    return _entry(cfg, seq, op="sign_off", stage="sign_off", run_id=run, features=names,
+                  signed_features=signed, signature=feature_signature(signed))  # fmt: skip
 
 
 def _run(cfg: UseCaseConfig, seq: int, stage: str, **operands: object) -> Entry:
@@ -1205,8 +1296,8 @@ def _run(cfg: UseCaseConfig, seq: int, stage: str, **operands: object) -> Entry:
 
 def test_a_sign_off_covers_later_runs_of_the_same_feature_list(cfg: UseCaseConfig) -> None:
     """The sign-off in force for a signature covers a later run with the same final list (a higher
-    budget), not a changed list; a revert past it undoes it (D-125)."""
-    signed, changed = ["age", "income"], ["age"]
+    budget), not a changed list or a changed direction; a revert past it undoes it (D-125)."""
+    signed, changed = _numeric(["age", "income"]), _numeric(["age"])
     log = [
         _run(cfg, 1, "training", run_id="r001"),
         _sign_off(cfg, 2, "r001", signed),
@@ -1216,6 +1307,8 @@ def test_a_sign_off_covers_later_runs_of_the_same_feature_list(cfg: UseCaseConfi
     sig = feature_signature(signed)
     assert signed_off(log, sig).run_id == "r001"  # r002 kept the list: still covered
     assert signed_off(log, feature_signature(changed)) is None  # a changed list: its own
+    directed = [{**signed[0], "monotone": "increasing"}, signed[1]]
+    assert signed_off(log, feature_signature(directed)) is None  # a new direction: its own
     log.append(_entry(cfg, 5, op="revert", to_seq=1))
     assert signed_off(log, sig) is None
     log.append(_sign_off(cfg, 6, "r003", signed))
@@ -1223,22 +1316,83 @@ def test_a_sign_off_covers_later_runs_of_the_same_feature_list(cfg: UseCaseConfi
 
 
 def test_a_sign_off_names_its_run_signature_and_list(cfg: UseCaseConfig) -> None:
-    """Each of the three is required, the signature is the list's and the run is a run
-    number."""
+    """Each of the three is required, the signed features carry the list's names in its order,
+    the signature is theirs and the run is a run number."""
+    signed = _numeric(["age", "income"])
     for missing in ("run_id", "signature"):
-        fields = {"run_id": "r001", "signature": feature_signature(["age"]), "features": ["age"]}
+        fields = {"run_id": "r001", "signature": feature_signature(signed), "features": ["age"]}
         del fields[missing]
-        with pytest.raises(ValidationError, match="op 'sign_off' needs `run_id`, `signature`"):
+        with pytest.raises(ValidationError, match="op 'sign_off' needs `run_id` and `signature`"):
             _entry(cfg, op="sign_off", stage="sign_off", **fields)
     with pytest.raises(ValidationError, match="op 'sign_off' needs a non-empty `features`"):
         _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", signature="s", features=[])
-    with pytest.raises(ValidationError, match="is not the signature of its features"):
+    with pytest.raises(ValidationError, match="same order; .* features are \\['income', 'age'\\]"):
+        _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", features=["income", "age"],
+               signed_features=signed, signature=feature_signature(signed))  # fmt: skip
+    with pytest.raises(ValidationError, match="is not the signature of its signed_features"):
         _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", features=["age", "income"],
-               signature=feature_signature(["age"]))  # fmt: skip
+               signed_features=signed, signature=feature_signature(signed[:1]))  # fmt: skip
     with pytest.raises(ValidationError, match="run_id 'r7' is not a run number such as 'r007'"):
-        _sign_off(cfg, 1, "r7", ["age"])
+        _sign_off(cfg, 1, "r7", _numeric(["age"]))
+    with pytest.raises(ValidationError, match="entry 1: a sign_off is a person's, never a stage's"):
+        _entry(cfg, op="sign_off", stage="sign_off", by={"kind": "stage", "id": "training"},
+               run_id="r001", features=["age", "income"], signed_features=signed,
+               signature=feature_signature(signed))  # fmt: skip
     with pytest.raises(ValidationError, match="op 'set' takes no `signature`"):
         _entry(cfg, op="set", path="training.max_iter", to=300, signature="s")
+
+
+def test_a_stored_sign_off_alone_recomputes_its_signature(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """The entry file holds each signed feature's name, kind, level order and direction, so its
+    signature is recomputed from the file alone; a fresh log gets `definition.json` too."""
+    tier = {"name": "tier", "kind": "ordered", "levels": ["low", "high"], "monotone": None}
+    signed = [tier, {**_numeric(["age"])[0], "monotone": "increasing"}]
+    record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=signed, reason="reviewed")
+    log_dir = Path(audit_log_dir(env, cfg, ENTITY))
+    stored = json.loads((log_dir / "0001.json").read_text())
+    assert (stored["features"], stored["signed_features"]) == (["tier", "age"], signed)
+    assert feature_signature(stored["signed_features"]) == stored["signature"]
+    assert (log_dir.parent / "definition.json").exists()
+
+
+def test_a_truncated_or_foreign_definition_json_stops_the_next_write(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """An existing `definition.json` is read, not only found: truncated, or naming another data
+    definition, it stops the next write naming the file and the fix; deleted, the next entry
+    writes it again as it was."""
+    signed = _numeric(["age"])
+    record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=signed, reason="reviewed")
+    path = Path(audit_log_dir(env, cfg, ENTITY)).parent / "definition.json"
+    written = path.read_text()
+    path.write_text(written[:20])
+    with pytest.raises(ValueError, match=r"definition.json is not valid JSON .*: delete "):
+        record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=signed, reason="again")
+    path.write_text(json.dumps({**json.loads(written), "data_definition_hash": "f" * 64}))
+    with pytest.raises(ValueError, match="names data definition ffffffffffff, not this folder's"):
+        record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=signed, reason="again")
+    path.unlink()
+    record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=signed, reason="again")
+    assert path.read_text() == written
+    assert len(read_entries(audit_log_dir(env, cfg, ENTITY))) == 2
+
+
+def test_a_sign_off_stored_before_signed_features_loads_and_covers_nothing(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A `sign_off` whose signature was taken over the names alone still loads, so the log reads,
+    and matches no signature taken over signed features; nor does one without `signed_features`
+    that carries such a signature, since nothing recomputed it."""
+    current = feature_signature(_numeric(["age"]))
+    person = {"kind": "person", "id": "someone"}
+    for seq, signature in ((1, "0" * 64), (2, current)):
+        _write_json(cfg, env, seq, by=person, stage="sign_off", op="sign_off", run_id="r001",
+                    features=["age"], signature=signature)  # fmt: skip
+    entries = read_entries(audit_log_dir(env, cfg, ENTITY))
+    assert [entry.signed_features for entry in entries] == [None, None]
+    assert signed_off(entries, current) is None
 
 
 @pytest.mark.parametrize(

@@ -48,7 +48,7 @@ from pyspark.sql import SparkSession
 from core_modelling.artifacts import StageResult, lap, stage_identity, write_stage
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import load_entries, record_stage_entry, resolve_config
-from core_modelling.config.identities import feature_signature, short
+from core_modelling.config.identities import short
 from core_modelling.config.replay import Entry, signed_off
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
@@ -187,8 +187,8 @@ def run_training(
     )  # fmt: skip
     seconds["drop_refit"], clock = lap(clock)
     manifest = write_run_bundle(
-        models_dir(env, opened.resolved, opened.run, "bundle"), opened.resolved, opened.run, data,
-        search, final, oof.calibration, opened.frames.train, threads,
+        models_dir(env, opened.resolved, opened.run, "bundle"), opened.resolved, data, search,
+        final, oof.calibration, opened.frames.train, threads,
     )  # fmt: skip
     seconds["bundle"], clock = lap(clock)
     run_ledger = _save_run_ledger(opened, data, oof.contributions, final.description, env)
@@ -395,7 +395,7 @@ def _save_run_ledger(
     )  # fmt: skip
     _warning(opened, ledger_warnings(run_ledger))
     _warning(opened, client_noise_warnings(run_ledger, data.selection))
-    sidecar = {"run_id": opened.run, "analysis": opened.analysis.tokens,
+    sidecar = {"run_id": opened.run,
                "data_definition_hash": resolved.housekeeping["data_definition_hash"]}  # fmt: skip
     save_run_ledger(run_ledger, models_dir(env, resolved, opened.run), sidecar)
     return run_ledger
@@ -437,9 +437,9 @@ def _build_result(
     # what the numbers depend on
     versions = {library: library_version(library) for library in LIBRARIES}
     meta |= {"judged_model": oof.judged, "threads": threads, "library_versions": versions}
-    signed = signed_off(opened.entries, feature_signature(list(data.X.columns)))
+    signed = signed_off(opened.entries, manifest["feature_signature"])
     views = training_views(
-        opened.run, opened.opening, opened.warnings, tables, run_ledger, resolved, signed,
+        manifest, opened.opening, opened.warnings, tables, run_ledger, resolved, signed,
         meta["best"], metrics,
     )  # fmt: skip
     return StageResult(tables=tables, ledger=run_ledger, log=opened.log, meta=meta, paths={},
@@ -454,12 +454,10 @@ def _stage_meta(
     manifest: dict,
     env: EnvironmentConfig,
 ) -> dict:
-    """`training.json` without the timings: the identity (`stage_identity`), the run and the
-    EDA and Feature Checks runs it was trained against, the flat `summary` `list_runs` and
-    `show_run` display, the best family and its parameters, the per-family search table, the space
-    each family searched, the train-side metrics, the final features, the sampling record, the fold
-    counts
-    and the warning records."""
+    """`training.json` without the timings: the identity (`stage_identity`), the run, the flat
+    `summary` `list_runs` and `show_run` display, the best family and its parameters, the
+    per-family search table, the space each family searched, the train-side metrics, the final
+    features, the sampling record, the fold counts and the warning records."""
     resolved, final = opened.resolved, list(data.X.columns)
     searched = search_summary(search.trials, metrics["metric"])
     summary = {
@@ -474,7 +472,6 @@ def _stage_meta(
     return {
         **stage_identity(resolved, "training", env),
         "run_id": opened.run,
-        "analysis": opened.analysis.tokens,
         "summary": summary,
         "best": {"family": search.family, "parameters": search.recorded_parameters},
         "search": searched.to_dict("records"),

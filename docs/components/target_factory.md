@@ -1,5 +1,5 @@
 # Target Factory
-**Status:** built thin (M2.1, 2026-10-26); the occurrences per period and `TargetSummary` added 2026-11-06; the rule `flag_goes_down` specified 2026-12-15, built in M2.4 step 2 · **Legacy:** `src/rollups.py`, `notebooks/Data_Creation.ipynb` (crunch name: Data Creation)
+**Status:** built thin (M2.1, 2026-10-26); the occurrences per period and `TargetSummary` added 2026-11-06; the rule `flag_goes_down` and the NaN reading of a target column built 2026-12-15 (M2.4 step 2) · **Legacy:** `src/rollups.py`, `notebooks/Data_Creation.ipynb` (crunch name: Data Creation)
 **Related:** [config](config.md) (the target spec) · [dataset](dataset.md) (frames, the model input) ·
 [environment](environment.md) (source resolution) · [feature checks](feature_checks.md) (lineage exclusion, the
 leakage screen) · [monitoring](monitoring.md) (labels) · D-020, D-021, D-029, D-050, D-054, D-091, D-129, D-131,
@@ -47,9 +47,8 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
      0 from the flag rule. Acquisition is one target whether the client never held the product
      or churned, since a churned client is a non-holder at t; build it from the flag, not the
      status column, so lineage exclusion keeps the status's churned signal. A flag going down
-     (churn, closing a product) is the mirror rule. M2.1 builds the
-     flag rule (`flag_goes_up`, a 0/1 column) with lineage, and M2.4 step 2 its mirror,
-     `flag_goes_down` (specified); the count rule (`count_goes_up`:
+     (churn, closing a product) is the mirror rule. The two flag rules are built, with lineage:
+     `flag_goes_up` (a 0/1 column) and its mirror `flag_goes_down`; the count rule (`count_goes_up`:
      some forward count exceeds the count at t; the oracle's loan-opening kind uses
      month-on-month steps and is aligned when the rule is built),
      the amount rules and the thresholds on sums are separate rules by release 1.0 (M4,
@@ -68,8 +67,11 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
    average is the share of the target source's rows in the window with a complete target
    window, before eligibility, that held a null: the summary shows it (`null_value_share`), the
    model input's sidecar stores it per use case, and the dataset's contract check calls it out
-   above 0, naming that population. A source that codes a value as null (0 for a
-   non-holder) fills it upstream; the framework does not. A
+   above 0, naming that population. A NaN in a float or double target column is no label, like
+   a null: Target Factory reads it as a null once, before the task's column check, so the rule,
+   the checks and every later null filter treat both alike, built or upstream, and it logs and
+   prints the count with a pointer upstream (shown, never repaired, D-029). A source that codes
+   a value as null (0 for a non-holder) fills it upstream; the framework does not. A
    target already decided at the observation period (e.g. a loan closing, set by its maturity:
    the target equals an as-of column row for row) is useless, and the template says so with the
    loan example; the framework doesn't check it here, since Target Factory never looks at the
@@ -116,16 +118,17 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   - binary, `flag_goes_up` (D-029 (c)): 1 if some flag in t+1 … t+w exceeds the flag at t
     (0 at t, 1 later), else 0; a holder at t gets 0. Null when the flag at t is null or no
     forward flag is known (SQL semantics: a null never counts). The column must be boolean, or
-    numeric with only 0, 1 and nulls;
-  - binary, `flag_goes_down` (specified, M2.4 step 2): the mirror, 1 if the flag is 1 at t and
-    0 in some period of t+1 … t+w, else 0; a non-holder at t gets 0. The same null rules and
-    column check as `flag_goes_up`, and a client with no row in the target window has no label,
-    as under every rule. Where closing the product removes the client's row instead of setting
-    the flag to 0, the source has to code the closed state as 0 upstream; the summary's share of
-    incomplete windows shows how often that happens. Tested on a constructed frame: goes down,
-    stays up, null at t, no forward flag known, no row in the window;
+    numeric with only 0, 1 and nulls (a NaN is already read as a null, `load_targets` below);
+  - binary, `flag_goes_down`: the mirror, `value > min(value)` over t+1 … t+w, so 1 if the
+    flag is 1 at t and 0 in some forward period, else 0; a non-holder at t gets 0. The same null
+    rules and column check as `flag_goes_up`, and a client with no row in the target window has
+    no label, as under every rule. Where closing the product removes the client's row instead of
+    setting the flag to 0, the source has to code the closed state as 0 upstream; the summary's
+    share of incomplete windows shows how often that happens. Tested on a constructed frame:
+    goes down, stays up, a non-holder, null at t, no forward flag known, no row in the window;
   - regression, `forward_sum`: the sum of the known values over t+1 … t+w; null when none is
-    known. The column must be numeric, without NaN.
+    known. The column must be numeric (a NaN is already read as a null; an infinite amount is
+    refused by the contract check).
 - `periods.PERIODS` (`periods.py`, one plain dict, no config import): per `time.period` a
   `Period` spec with the period index (consecutive periods → consecutive integers) and its
   inverse (as the period's end), the start and the end, the same two in Spark, the label
@@ -170,8 +173,11 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   sidecar, and the dataset's contract check calls it out above 0; the column itself never
   reaches the panel).
 - `load_targets(cfg, entity, env, spark) -> tuple[DataFrame, dict]`: the target source (the spine
-  when `targets` is omitted) read keyed and checked before anything is built: the target column
-  exists and passes the task's check, and the source has every period from
+  when `targets` is omitted) read keyed and checked before anything is built, in this order:
+  the target column exists; in a float or double column, its NaN are read as nulls
+  (`_read_nan_as_null`), the count logged under `nan_as_null` in the source's log and printed
+  with its share of the rows, pointing upstream; what remains passes the task's column check
+  (both inside `_check_target_column`); and the source has every period from
   `observation_window.first` to the last labelled period + `w` by index (`check_periods_covered`,
   `until` = `time.validation_period + target_window`, or `time.observation_window.last +
   target_window` when the validation period is null: `last_labelled_period(cfg)`; a gap would
@@ -196,10 +202,12 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
     over the window's periods; null after the window's last, since a gap period's target window
     reaches into the validation period's outcomes (`CLAUDE.md` §4.2, §4.4);
   - `occurrences` (`summarise_occurrences` in the per-task spec): when the events happen, per
-    period of the target source, label-free and before eligibility. Binary: `conversions`, rows
-    whose flag is 1 while it was 0 at the unit's previous consecutive period (a unit's first row
-    and a row after a gap never count; the source's first period's conversions are unknowable,
-    so null), and `flag_rows`; regression: `total_amount` (the column's sum, nulls skipped) and
+    period of the target source, label-free and before eligibility. Binary: the rule's own event
+    (`BINARY_EVENTS`, rule → column, flag before and after): `conversions` under `flag_goes_up`,
+    rows whose flag is 1 while it was 0 at the unit's previous consecutive period, or `closures`
+    under `flag_goes_down`, rows whose flag is 0 while it was 1 (a unit's first row and a row
+    after a gap never count; the source's first period's events are unknowable, so null), and
+    `flag_rows`; regression: `total_amount` (the column's sum, nulls skipped) and
     `nonzero_rows`. The outcome columns are null after the window's last period + `w`: later
     outcomes are later labels', the validation period's among them (when v = tk + w the
     validation period's own row shows the flag that is the last training label's outcome; its
@@ -220,9 +228,12 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   move for a week and a day, the index round trip for all three periods, `missing_periods`
   across a year end for weeks, and the id cast (an integer id reads back as a string). The
   synthetic flags are never null, so the null semantics are tested on hand-made panels only.
-  The occurrences: the conversions equal the 0 → 1 transitions on a hand-made source (a first
-  row and a row after a gap never count), the regression totals the column's sums, and on the
-  `unit` preset the conversions per period equal the oracle's acquisitions.
+  The occurrences: the conversions equal the 0 → 1 transitions and the closures the 1 → 0
+  ones on a hand-made source (a first row and a row after a gap never count), the regression
+  totals the column's sums, and on the `unit` preset the conversions per period equal the
+  oracle's acquisitions. A few NaN in the target column give exactly the targets nulls in their
+  place give, under a rule and upstream, for both tasks, and are counted in the log; a column of
+  NaN only fails as no known target (a rule) or the tail check (upstream).
 
 ## Open questions
 - How a use case reads from the feature store, and how that work splits with the feature store

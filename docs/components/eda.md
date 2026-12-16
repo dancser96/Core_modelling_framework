@@ -777,9 +777,10 @@ Call flow: Level 2's numbered list. Reading order for review: `statistics/concor
   fresh sidecar) and the stage folder written last, `report.html` passed as one of
   `write_stage`'s `texts` so the rename commits it with the rest; `eda.json` is the commit
   marker:
-  - `eda.json` (`schema_version: 5`: the json carries the sources' digest, its settings digest
-    covers `decision.type` and `decision.n`, not the whole `decision`, and its tables include
-    `edges`; another version is refused by `read_stage`: rerun EDA, then Feature Checks, once per
+  - `eda.json` (`schema_version: 6`: the json carries the sources' digest, its settings digest
+    covers `decision.type` and `decision.n`, not the whole `decision`, its tables include
+    `edges`, and the report's audit-log appendix names no run, so a registered version can hold
+    the report; another version is refused by `read_stage`: rerun EDA, then Feature Checks, once per
     use case; `stage`, `tables`, plus the stamped framework
     version and time): `artifacts.stage_identity(resolved, "eda", env)`, that is `entity`,
     `config_hash`, `data_definition_hash`, `resolved_input_hash`, `hash_version`, `replayed_to`, `settings_digest`

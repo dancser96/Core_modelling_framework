@@ -79,9 +79,9 @@ In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.p
 - CLI: `python -m core_modelling run <config>… [--stages …] [--entity …] [--run …] [--env …]`, `decide`
   ([config](config.md)) with `--keep`, `--findings` and `--sign-off --run r007`, `runs` and
   `show-run` (these three need `--entity`; requirement 1); `__main__` parses and calls.
-  Specified for M2.4: `register`, `registered`, `infer`, `check` and `init`. `init` makes a new
-  use case's folder, with its config from the template and the shipped notebooks copied out of
-  the clone, and refuses to overwrite (D-137); each command's arguments are in its owner doc.
+  `check`, `register`, `registered` and `init` are built; `infer` is specified for M2.4. `init`
+  makes a new use case's folder, with its config from the template and the guided notebooks
+  copied out of the clone, and leaves an existing file alone (D-137); each command's arguments are in its owner doc.
 - Public API of M2.2: `run_eda`, `run_feature_checks`, `StageResult` and
   `pivot_target` (the table in [architecture](../architecture.md#public-api)); the stage
   functions return a `StageResult` that the notebooks display.

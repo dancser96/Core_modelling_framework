@@ -88,9 +88,6 @@ evaluation:
   slices: {top_pct: [0.01, 0.10], top_n: [10000]}
   skip_views: []
 
-inference:
-  model: production
-
 monitoring:
   drift: {psi_max: 0.25}
   outcome_join: true

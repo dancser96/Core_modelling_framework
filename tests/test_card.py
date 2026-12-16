@@ -2,12 +2,14 @@
 variant (the session fixtures of `conftest.py`, Spark), it holds every section in order under
 its schema version, survives a JSON round trip, carries the bundle's final features and every
 metric row, and is the same built from Evaluation's result in memory as from the written folder.
-The page renders a card read back from JSON, names every section and embeds no script. The
-helpers' tests (the considerations, Evaluation's warning records, the refusals, the page of a
-small card) need no Spark.
+The page renders a card read back from JSON, names every section and embeds no script, and the
+one-page card shows its seven blocks with the registered fields "not registered". The helpers'
+tests (the considerations, Evaluation's warning records, the refusals, the page of a small card,
+the one-page card of a filled and of an empty registration) need no Spark.
 """
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,9 +29,23 @@ from core_modelling.evaluation.records.card import (
     _warning_codes,
     build_card,
 )
-from core_modelling.evaluation.records.meta import _against_eda_warnings, _cut_warnings
+from core_modelling.evaluation.records.meta import (
+    _against_eda_warnings,
+    _cut_warnings,
+    _passed_over_warnings,
+)
 from core_modelling.model.bundle import Bundle, load_bundle
-from core_modelling.reporting.card import CARD_SCHEMA_VERSION, CARD_SECTIONS, render_card
+from core_modelling.reporting.blocks import warnings_block
+from core_modelling.reporting.card import (
+    CARD_SCHEMA_VERSION,
+    CARD_SECTIONS,
+    NOT_REGISTERED,
+    PAGE_FEATURES,
+    PAGE_HEADINGS,
+    PAGE_WARNINGS,
+    render_card,
+    render_card_page,
+)
 from core_modelling.run_artifacts import _check_run_pieces, _read_run_json
 from core_modelling.runs import RUN_SCHEMA_VERSION
 from core_modelling.stage_warnings import WARNING_KEYS, build_warning
@@ -58,8 +74,8 @@ def _headings() -> list[str]:
 
 def test_card_holds_every_section_and_survives_json(evaluated: StageResult) -> None:
     """The schema version, then the sections in order; sign-off and lifecycle empty, the model
-    key None; Training's warnings among the considerations by code; the JSON round trip changes
-    nothing."""
+    key None, no run named (the card travels into a registered version); Training's warnings
+    among the considerations by code; the JSON round trip changes nothing."""
     card, _, _ = _written_card(evaluated)
     trained = [item["code"] for item in card["considerations"] if item["stage"] == "training"]
     assert trained == [warning["code"] for warning in evaluated.meta["training_warnings"]]
@@ -67,6 +83,8 @@ def test_card_holds_every_section_and_survives_json(evaluated: StageResult) -> N
     assert card["schema_version"] == CARD_SCHEMA_VERSION
     assert card["sign_off"] == {} and card["lifecycle"] == {}
     assert card["details"]["model_key"] is None
+    assert not {"run_id", "parent_run", "parent_metrics"} & set(card["details"])
+    assert {"product", "activity"} <= set(card["details"])
     assert json.loads(json.dumps(card, allow_nan=False)) == card
 
 
@@ -113,6 +131,16 @@ def test_render_card_names_every_section_without_script(evaluated: StageResult) 
     assert all(f">{heading}</h2>" in page for heading in _headings())
 
 
+def test_the_one_page_card_shows_its_seven_blocks_unregistered(evaluated: StageResult) -> None:
+    """The one-page card of a card read back from JSON: the seven blocks in order, the version
+    and the sign-off `not registered` (a run folder's card), no script."""
+    card, _, _ = _written_card(evaluated)
+    page = render_card_page(json.loads(json.dumps(card)))
+    assert re.findall(r'<section id="(\w+)">', page) == list(PAGE_HEADINGS)
+    assert page.count(f">{NOT_REGISTERED}<") == 2 and f"Signed off: {NOT_REGISTERED}." in page
+    assert "<script" not in page
+
+
 def test_plain_gives_json_types() -> None:
     """Numpy values become Python, tuples and arrays lists, missing values None; an infinity and
     an unknown type fail."""
@@ -152,6 +180,19 @@ def test_considerations_are_codes_from_records() -> None:
     assert _moved_validation({**meta, "earlier_validations": []}) == []
 
 
+def test_runs_passed_over_are_counted_never_named() -> None:
+    """The warning for newer runs passed over reaches the report and the card, which travel into
+    a registered version: it counts the runs, and neither the report's warning nor the card's
+    consideration names one."""
+    passed_over = ["r008: other training settings", "r007: data definition 0123abcd4567"]
+    (warning,) = _passed_over_warnings(passed_over)
+    assert warning["values"] == {"newer_runs": 2} and tuple(warning) == WARNING_KEYS
+    assert "2 newer runs were passed over" in warning["text"]
+    shown = warnings_block([warning]) + json.dumps(_warning_codes([warning], "evaluation"))
+    assert not re.search(r"\br\d{3}", shown)
+    assert _passed_over_warnings([]) == []
+
+
 def test_evaluations_warnings_are_records_with_their_advice(
     variant: Callable[..., UseCaseConfig],
 ) -> None:
@@ -189,21 +230,35 @@ def _run_pieces() -> tuple[dict, dict, dict, dict, Bundle]:
     """One run's `run.json`, manifest, `training.json` and Evaluation meta, reduced to the keys
     `_check_run_pieces` and `_check_evaluation` read, and its bundle."""
     bundle = Bundle(booster=None, family="lgbm", task="binary", encoder={}, calibration={},
-                    features=["a"], content={}, model_hash="m")  # fmt: skip
-    run, manifest = {"run_id": "r001"}, {"run_id": "r001"}
-    training = {"run_id": "r001", "final_features": ["a"]}
-    meta = {"run_id": "r001", "model_hash": "m", "config_hash": "c"}
+                    features=["a"], content={}, model_hash="a" * 64)  # fmt: skip
+    inputs = {"resolved_input_hash": "e" * 64}
+    run, manifest = {"run_id": "r001", **inputs}, inputs
+    training = {"run_id": "r001", **inputs, "summary": {"model_hash": "a" * 12},
+                "final_features": ["a"]}  # fmt: skip
+    meta = {"run_id": "r001", "model_hash": "a" * 64, "config_hash": "c"}
     return run, manifest, training, meta, bundle
 
 
 def test_card_refuses_another_run_or_config() -> None:
-    """One run's pieces under the config Evaluation ran with pass; another run id, or a config
-    changed since Evaluation ran, is refused."""
+    """One run's pieces under the config Evaluation ran with pass. `run.json` and
+    `training.json` are tied by run number, `training.json` and the bundle (which names no run)
+    by the model hash, and all three by the resolved inputs. Refused: another run's `run.json`
+    of the same config (the same resolved inputs), a piece written from other resolved inputs,
+    a bundle of another model than `training.json` records, Evaluation's meta of another run
+    and a config changed since Evaluation ran."""
     run, manifest, training, meta, bundle = _run_pieces()
     _check_run_pieces(run, manifest, training, bundle)
     _check_evaluation(run, meta, bundle, "c")
-    with pytest.raises(ValueError, match="name the runs.*one folder, one run"):
-        _check_run_pieces(run, manifest, {**training, "run_id": "r002"}, bundle)
+    with pytest.raises(ValueError, match="run.json is of the run r002, training.json of r001"):
+        _check_run_pieces({**run, "run_id": "r002"}, manifest, training, bundle)
+    other = {"resolved_input_hash": "f" * 64}
+    for pieces in ((run | other, manifest, training), (run, manifest | other, training),
+                   (run, manifest, training | other)):  # fmt: skip
+        with pytest.raises(ValueError, match="pieces of different runs; one folder, one run"):
+            _check_run_pieces(*pieces, bundle)
+    with pytest.raises(ValueError, match="the bundle belongs to another run"):
+        _check_run_pieces(run, manifest, {**training, "summary": {"model_hash": "b" * 12}},
+                          bundle)  # fmt: skip
     with pytest.raises(ValueError, match="meta names run r002"):
         _check_evaluation(run, {**meta, "run_id": "r002"}, bundle, "c")
     with pytest.raises(ValueError, match="Evaluation ran with config c"):
@@ -220,18 +275,24 @@ def test_card_refuses_a_missing_key(tmp_path: Path) -> None:
         _require({"run_id": "r001"}, ("run_id", "warnings"), "Evaluation's meta")
 
 
+SMALL_DETAILS = {"use_case": "u", "entity": "e", "hashes": {"model_hash": "a" * 64},
+                 "dates": {"trained_at": "2026-12-15T10:00:00+00:00"}}  # fmt: skip
+
+
 def test_render_card_on_a_small_card() -> None:
-    """Nested facts are dotted, a list of records is its own table, text is escaped, a missing
-    key or a null number is blank (never `nan`) and an empty section reads `none`."""
+    """The title names the model by the use case, the entity, its short hash and the day it was
+    trained; nested facts are dotted, a list of records is its own table, text is escaped, a
+    missing key or a null number is blank (never `nan`) and an empty section reads `none`."""
     card = {
         "schema_version": CARD_SCHEMA_VERSION,
-        "details": {"use_case": "u", "run_id": "r001", "entity": "e", "hashes": {"model": "h"}},
+        "details": SMALL_DETAILS,
         "intended_use": {"population": [{"name": "<b>", "filter": "x > 1"}, {"name": "c"}]},
         "data": {"rows": [{"part": "test", "rows": None}, {"part": "validation", "rows": 3}]},
         **{name: {} for name in CARD_SECTIONS[3:]},
     }
     page = render_card(card)
-    assert "hashes.model" in page and "&lt;b&gt;" in page and "<b>" not in page
+    assert "Model card: u on e, model aaaaaaaaaaaa trained 2026-12-15" in page
+    assert "hashes.model_hash" in page and "&lt;b&gt;" in page and "<b>" not in page
     assert page.count("<p>none</p>") == len(CARD_SECTIONS) - 3
     assert ">nan<" not in page
     assert "<script" not in page
@@ -251,9 +312,90 @@ def test_render_card_refuses_another_schema_version_naming_both() -> None:
 
 def test_the_card_page_prints_integers_as_they_are_and_floats_plainly() -> None:
     """A seed reads 20240101, never 20,240,101; a float keeps `plain_number`'s digits."""
-    details = {"use_case": "u", "run_id": "r001", "entity": "e", "seed": 20240101, "rate": 0.12345}
+    details = {**SMALL_DETAILS, "seed": 20240101, "rate": 0.12345}
     card = {"schema_version": CARD_SCHEMA_VERSION, "details": details,
             **{name: {} for name in CARD_SECTIONS[1:]}}  # fmt: skip
     page = render_card(card)
     assert ">20240101<" in page and "20,240,101" not in page
     assert ">0.1235<" in page
+
+
+def _page_card() -> dict:
+    """A registered card with the keys the one-page card reads: six considerations and nine
+    final features, so the page cuts both."""
+    baselines = [{"scorer": scorer, "part": part, "metric": metric, "value": 0.7, "low": 0.6,
+                  "high": 0.8, "available": scorer == "model"}
+                 for scorer in ("model", "single_feature") for part in PARTS
+                 for metric in ("log_loss", "roc_auc", "ap")]  # fmt: skip
+    return {
+        "schema_version": CARD_SCHEMA_VERSION,
+        "details": {**SMALL_DETAILS, "product": "card", "activity": None, "family": "xgboost",
+                    "hashes": {"model_hash": "a" * 64, "config_hash": "b" * 64,
+                               "data_definition_hash": "c" * 64},
+                    "framework_versions": {"training": "0.6.0", "card": "0.6.0"}},
+        "intended_use": {
+            "decision": {"metric": "log_loss"},
+            "population": [{"list": "analysis", "name": "adult", "filter": "age >= 18"}],
+            "target": {"column": "flag", "rule": "flag_goes_up", "window_periods": 3,
+                       "period": "month"},
+            "score": {"column": "score", "estimate": "rate", "conditional_on": "staying"},
+        },
+        "data": {"observation_window": {"first": "2025-01", "last": "2025-06"},
+                 "validation_period": "2025-09",
+                 "train_folds": [{"dealing": d, "rows": 10, "positive_rows": 1}
+                                 for d in (1, 1, 2)],
+                 "rows_pooled": [{"part": part, "rows": 5.0, "events": 1.0} for part in PARTS]},
+        "features": {"final": [{"feature": f"f{i}", "share_train_oof": i / 45,
+                                "direction_model": "+"} for i in range(9)],
+                     "held": [{"feature": "h"}], "excluded": []},
+        "performance": {"headline": ["log_loss", "roc_auc"], "intervals": {"level": 0.95},
+                        "baselines": baselines},
+        "considerations": [{"stage": "training", "code": f"code_{i}", "values": {"n": i}}
+                           for i in range(PAGE_WARNINGS + 1)],
+        "sign_off": {"signed_by": "approver", "signed_at": "2026-12-16T09:00:00+00:00",
+                     "reason": "reviewed", "entry": 7, "later_decisions": []},
+        "lifecycle": {"state": "registered", "model_version": "v003",
+                      "registered_at": "2026-12-17T09:00:00+00:00", "registered_by": "owner"},
+    }  # fmt: skip
+
+
+def test_the_one_page_card_of_a_filled_and_an_empty_registration() -> None:
+    """A registered card shows its version, its registration and who signed off; the same card
+    with an empty sign-off and lifecycle reads `not registered` in their place. Both show the
+    seven blocks, the headline metrics only, eight features and five warnings with the count
+    of the rest; train's rows are its first dealing's."""
+    card = _page_card()
+    pages = [render_card_page(card), render_card_page({**card, "sign_off": {}, "lifecycle": {}})]
+    registered, unregistered = pages
+    assert ">v003<" in registered and ">2026-12-17 by owner<" in registered
+    assert "Signed off by approver on 2026-12-16 (audit-log entry 7): reviewed" in registered
+    assert NOT_REGISTERED not in registered
+    assert unregistered.count(f">{NOT_REGISTERED}<") == 2
+    assert f"Signed off: {NOT_REGISTERED}." in unregistered
+    for page in pages:
+        assert re.findall(r'<section id="(\w+)">', page) == list(PAGE_HEADINGS)
+        assert ">roc_auc on validation<" in page and "ap on" not in page
+        assert ">0.7 [0.6, 0.8]<" in page and ">not available<" in page
+        assert ">f8<" in page and f">f{8 - PAGE_FEATURES}<" not in page
+        assert ">code_4<" in page and ">code_5<" not in page and "1 more in the model card" in page
+        assert ">20<" in page and ">2<" in page
+        assert "<script" not in page
+
+
+def test_both_card_pages_name_the_decisions_the_sign_off_followed() -> None:
+    """A registered card's `later_decisions` read as one line each, on the full card's sign-off
+    and on the one-page card, never as a table; with none, neither page has such a line."""
+    later = [{"feature": "f1", "state": "excluded", "entry": 12},
+             {"feature": "f2", "state": "held", "entry": 13}]  # fmt: skip
+    card = {**_page_card(), "training": {}}
+    signed = {**card, "sign_off": {**card["sign_off"], "later_decisions": later}}
+    lines = [
+        "<p>At this sign-off the audit log excludes f1 (entry 12); the model keeps it as "
+        "trained.</p>",
+        "<p>At this sign-off the audit log holds f2 on an open flag (entry 13); the model keeps "
+        "it as trained.</p>",
+    ]
+    for render in (render_card, render_card_page):
+        page = render(signed)
+        assert all(line in page for line in lines) and "later_decisions" not in page
+        assert "At this sign-off" not in render(card)

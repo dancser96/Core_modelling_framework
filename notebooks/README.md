@@ -92,5 +92,7 @@ Specified for M2.4, created with their steps: `00_environment_check` (shows `che
 level. At the `assisted` level the review's `keep` / `exclude` entries precede training; at
 `autonomous` the held features (open flags) stay out of training until the sign-off (D-031,
 D-134); notebook 03's guide says in words that, for Training, a held feature acts as an excluded
-feature without a final decision. The notebooks ship inside the wheel, and `python -m core_modelling init <folder>` copies
-them out (M2.4, D-137).
+feature without a final decision. `python -m core_modelling init <folder> --config <name>` copies the stage notebooks and the
+config template out of the clone into a use case's folder, each notebook naming the new config
+by its absolute path; the dev-only notebooks (`00_synthetic_data`, `00_modelling_helper`) stay
+behind. The notebooks ship inside the wheel from M5 (D-137).

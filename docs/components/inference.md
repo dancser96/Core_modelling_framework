@@ -135,13 +135,14 @@ assumes a source period never changes once loaded (`CLAUDE.md` §4.10).
 | A feature's raw type (text, number, boolean, date) differs from training's | converted and warned when nothing is lost; else refused |
 | Eligible rows against the window's per-period range | recorded and printed |
 | Each source's matched share against training's | recorded and printed |
-| Each final feature's null and unseen-level share against the train split's | recorded and printed |
+| Each final feature's null and unseen-level share against those on the test split | recorded and printed |
 | The mean score against the train split's rate, or mean for a regression | recorded and printed |
 
 - **The conversion:** text to number when every non-null value parses; a whole number to text
   for a categorical. Refused when a value would be lost, or when a converted categorical matches
   no level the model was trained on. Training records each final feature's raw type in the
-  bundle (M2.4 step 2).
+  bundle's encoder (`raw_type`, built; [model bundle](model_bundle.md#the-encoder)); the
+  comparison with it is Inference's, not built.
 - **Unseen levels** of a categorical map to `__other__` when it is unordered and to null when it
   is ordered, and are counted ([model bundle](model_bundle.md#the-encoder)).
 - **The recorded measures** go into `_batch.json` beside the version's `scoring_reference`, and

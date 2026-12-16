@@ -1,4 +1,4 @@
-"""The drift reference: Monitoring's yardstick for one run, written with `evaluation/` (D-054;
+"""The drift reference: Monitoring's yardstick for one model, written with `evaluation/` (D-054;
 its format is owned by `docs/components/monitoring.md` → "The drift reference").
 
 `build_drift_reference` takes the final features' (the bundle's) distributions over the observation
@@ -27,8 +27,9 @@ from core_modelling.dataset.counts import NULL_BIN, OTHER, RESERVED_BINS
 from core_modelling.statistics.distributions import bin_labels, merge_bins
 from core_modelling.statistics.score_cells import POOLED
 
-# 2: the score side counts every scored test row, a null target included; the sidecar exists
-DRIFT_REFERENCE_SCHEMA_VERSION = 2
+# 2: the score side counts every scored test row, a null target included; the sidecar exists.
+# 3: the sidecar names the model by `model_hash` alone, no `run_id`
+DRIFT_REFERENCE_SCHEMA_VERSION = 3
 DRIFT_REFERENCE_FILE = "_drift_reference.json"  # starts with `_`, never `_metadata` (T21)
 SCORE_GROUPS = 10  # the score's quantile groups, as Feature Checks' PSI groups a numeric
 FEATURE_COLUMNS = ["feature", "kind", "period", "bin_order", "bin", "rows", "share"]
@@ -57,13 +58,13 @@ def build_drift_reference(
     }
 
 
-def drift_reference_sidecar(run_id: str, model_hash: str) -> dict:
-    """The drift reference's sidecar: its `drift_reference_schema_version`, the `model_hash` and
-    `run_id` it is the yardstick of, the framework version writing it and when."""
+def drift_reference_sidecar(model_hash: str) -> dict:
+    """The drift reference's sidecar: its `drift_reference_schema_version`, the `model_hash` it
+    is the yardstick of (never a run: the reference travels into a registered version), the
+    framework version writing it and when."""
     return {
         "drift_reference_schema_version": DRIFT_REFERENCE_SCHEMA_VERSION,
         "model_hash": model_hash,
-        "run_id": run_id,
         "framework_version": __version__,
         "written_at": utc_now(),
     }

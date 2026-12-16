@@ -4,6 +4,7 @@ JSON round trip and the `codes` switch. No Spark.
 """
 
 import copy
+import datetime
 import json
 from decimal import Decimal
 
@@ -11,7 +12,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core_modelling.model.encoder import encode_frame, fit_encoder
+from core_modelling.model.encoder import (
+    ENCODER_SCHEMA_VERSION,
+    check_encoder,
+    check_raw_types,
+    encode_frame,
+    fit_encoder,
+)
 
 FEATURES = ["income", "rating", "channel"]
 KINDS = {"income": "numeric", "rating": "categorical", "channel": "categorical"}
@@ -46,17 +53,18 @@ def test_levels_are_frozen_from_train_and_kept_by_distinct_clients() -> None:
     follow by name; encoding a frame with a new level leaves the encoder as fitted."""
     encoder = _fit(_train())
     assert encoder == {
-        "schema_version": 1,
+        "schema_version": ENCODER_SCHEMA_VERSION,
         "unordered": "native",
         "min_level_client_count": 2,
         "features": [
-            {"name": "income", "kind": "numeric"},
-            {"name": "rating", "kind": "ordered", "levels": ["C", "B", "A"]},
+            {"name": "income", "kind": "numeric", "raw_type": "number"},
+            {"name": "rating", "kind": "ordered", "levels": ["C", "B", "A"], "raw_type": "text"},
             {
                 "name": "channel",
                 "kind": "unordered",
                 "levels": ["online", "atm", "branch"],
                 "pooled": ["fax"],
+                "raw_type": "text",
             },
         ],
     }
@@ -153,6 +161,36 @@ def test_levels_compare_as_text_whatever_the_dtype() -> None:
     assert shares["unseen_share"].eq(0.0).all()
 
 
+def test_each_feature_records_the_raw_type_its_train_column_had() -> None:
+    """Text, numbers (an integer categorical arriving as floats, a Spark decimal), booleans
+    (with a null) and dates (a timestamp counts as one) are recorded as such; a numeric feature
+    is a number even when train holds only nulls of it, a categorical then records null (its
+    type is unknown), which `check_raw_types` allows; a column of mixed values fails."""
+    nulls = [None, None, None]
+    train = pd.DataFrame({
+        "unit_id": [1, 2, 3],
+        "text": ["a", None, "b"],
+        "segment": [1.0, np.nan, 2.0],
+        "amount": [Decimal("1"), Decimal("2"), None],
+        "flag": [True, None, False],
+        "day": [datetime.date(2025, 1, 31), None, datetime.date(2025, 2, 28)],
+        "stamp": pd.to_datetime(["2025-01-31", None, "2025-02-28"]),
+        "unknown": pd.Series(nulls, dtype=object),
+        "income": pd.Series(nulls, dtype=object),
+    })  # fmt: skip
+    kinds = {name: "categorical" for name in train.columns.drop(["unit_id", "income"])}
+    kinds["income"] = "numeric"
+    encoder = fit_encoder(train, list(kinds), kinds, {}, 1, "native")
+    found = {entry["name"]: entry["raw_type"] for entry in encoder["features"]}
+    assert found == {"text": "text", "segment": "number", "amount": "number", "flag": "boolean",
+                     "day": "date", "stamp": "date", "unknown": None,
+                     "income": "number"}  # fmt: skip
+    check_raw_types(encoder)
+    mixed = train.assign(text=["a", 1, None])
+    with pytest.raises(ValueError, match="'text' arrives in train as object holding mixed"):
+        fit_encoder(mixed, ["text"], {"text": "categorical"}, {}, 1, "native")
+
+
 def test_a_level_text_never_depends_on_the_value_before_it() -> None:
     """Equal-hashing values in one object column keep their own texts (`3.0` and `3`), whichever
     comes first, at fit and at scoring."""
@@ -184,6 +222,19 @@ def test_an_encoder_with_an_unknown_mode_fails_loud_at_scoring() -> None:
     encoder = {**_fit(_train()), "unordered": "onehot"}
     with pytest.raises(ValueError, match="the encoder's unordered is 'onehot'"):
         encode_frame(_train(), encoder)
+
+
+def test_check_encoder_names_a_feature_entry_without_its_keys() -> None:
+    """A bundle's entry without `kind`, or a categorical's without `levels`, is refused naming
+    the feature and the key."""
+    encoder = _fit(_train())
+    income, rating, channel = encoder["features"]
+    without_kind = {key: value for key, value in income.items() if key != "kind"}
+    without_levels = {key: value for key, value in rating.items() if key != "levels"}
+    with pytest.raises(ValueError, match=r"feature 'income' lacks the keys \['kind'\]"):
+        check_encoder({**encoder, "features": [without_kind, rating, channel]})
+    with pytest.raises(ValueError, match=r"feature 'rating' lacks the keys \['levels'\]"):
+        check_encoder({**encoder, "features": [income, without_levels, channel]})
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,5 @@
 # Reporting and model card
-**Status:** built in part 2026-11-04 (M2.2 major step 2: the renderer, the five primitives and `side_by_side`, the blocks and the theme, built with the EDA report; reviews 2 and 3 applied 2026-11-05/06; the Feature Checks report and `formats.py` built 2026-11-06, major step 3); the four explanation charts built 2026-11-16 (M2.3 major step 2); the model results report, the model charts, `effect_chart`, `pdp_ice_chart` and the model card built 2026-11-17 (M2.3 major step 3); the EDS's first review iteration of M2.3 applied 2026-11-24; the one-page card, the card's record without the run's number and titles without run numbers specified 2026-12-15, built in M2.4 step 2 · **Legacy:** `src/card.py`, `src/analysis.py` plotting helpers
+**Status:** built in part 2026-11-04 (M2.2 major step 2: the renderer, the five primitives and `side_by_side`, the blocks and the theme, built with the EDA report; reviews 2 and 3 applied 2026-11-05/06; the Feature Checks report and `formats.py` built 2026-11-06, major step 3); the four explanation charts built 2026-11-16 (M2.3 major step 2); the model results report, the model charts, `effect_chart`, `pdp_ice_chart` and the model card built 2026-11-17 (M2.3 major step 3); the EDS's first review iteration of M2.3 applied 2026-11-24; the one-page card, the card's record without the run's number and the titles without run numbers built 2026-12-15 (M2.4 step 2), for the EDS's review · **Legacy:** `src/card.py`, `src/analysis.py` plotting helpers
 **Related:** [EDA](eda.md) · [feature checks](feature_checks.md) · [feature ledger](feature_ledger.md) ·
 [evaluation](evaluation.md) (the tables behind the model results report) · [training](training.md)
 (the sign-off and search views) · [model bundle](model_bundle.md) (the run folder the card reads) ·
@@ -26,8 +26,9 @@ the **model results report** (`evaluation/report.html`; its views are listed und
 results report" and counted in [evaluation](evaluation.md)), its seven model charts and the
 SHAP-style charts in plotly, and the generated **model card**
 (`model_card.json`, versioned, and a tables-only `model_card.html` without plotly.js). M2.4
-step 2 adds the **one-page card**, `model_card_page.html`, printable on one A4 page
-(specified).
+adds the **one-page card**, `model_card_page.html`, sized for one A4 page. The titles and
+opening lines of the model results report, Training's views and both cards name the model by
+its short hash and the day it was trained, never by a run's number.
 
 ## Level 2: How it fits together
 
@@ -76,8 +77,8 @@ explain, not the report's (D-032).
 - **The model card** is built by `evaluation/records/card.py` from the run folder, Evaluation's tables
   and meta and the resolved config, and rendered by `reporting/card.py`: generated facts, no
   free text. The one-page card is a second, short rendering of the same record, by one function
-  from any card record: Evaluation writes it for every evaluated run, and `register` writes it
-  again in a version with the registered fields filled (specified, M2.4 step 2).
+  from any card record: Evaluation writes it for every evaluated run, and the registered copy
+  is rendered again with the registered fields filled ([lifecycle](lifecycle.md)).
 - The charts behind them: `model_charts.py` (curves and distributions from Evaluation's
   tables) and `explain_charts.py` (the SHAP-style charts, `effect_chart` and `pdp_ice_chart`),
   one figure for the notebook and the report.
@@ -99,16 +100,18 @@ explain, not the report's (D-032).
   `identity_values(meta)`, `headline(numbers, formats)`, `warnings_block(items)` (numbered: a
   sentence as it is, a warning record as its text with why it matters and what to do),
   `not_available(reason)` and `appendix(resolved, decisions, seconds, caption)`, the resolved
-  config, the audit log and the timings every report ends with; a stage adds its own appendix
+  config, the audit log (its entries without the `run` column) and the timings every report
+  ends with; a stage adds its own appendix
   parts beside them;
 - `model_charts.py`: `roc_chart`, `pr_chart`, `capture_chart`, `reliability_chart`,
   `score_distribution`, `metric_lines`, `predicted_vs_observed`, each from a table;
 - `explain_charts.py`: `importance_bar`, `importance_losses`, `beeswarm`, `waterfall`,
   `waterfall_width`, `dependence`, `effect_chart`, `pdp_ice_chart`, and `group_means` (the mean contribution per group, which Evaluation's
   effects table also uses);
-- `card.py`: `render_card(card) -> str`, which refuses a card of another version, and the two
-  constants it owns, `CARD_SCHEMA_VERSION` and `CARD_SECTIONS`; from M2.4 step 2 also
-  `render_card_page(card) -> str`, the one-page card; the card's content is
+- `card.py`: `render_card(card) -> str` and `render_card_page(card) -> str`, the one-page
+  card, both of which refuse a card of another version; the constants it owns,
+  `CARD_SCHEMA_VERSION`, `CARD_SECTIONS` and the page's `PAGE_HEADINGS`, `PAGE_FEATURES`,
+  `PAGE_WARNINGS` and `PAGE_VALUES`; the card's content is
   `evaluation/records/card.py::build_card`;
 - `theme.py`: `THEME`, the neutral palette, fonts, the colour sequence and the heatmap scales as a
   dict.
@@ -122,9 +125,10 @@ and recorded in the log. For M2.3: each model and explanation chart builds from 
 constructed table; the beeswarm draws at most 1,500 seeded clients per feature and a missing
 value grey; the package imports no `shap`; the report renders from stored tables with every
 view, a skipped one left out and the summary never; the card is valid JSON of its schema
-version, refuses pieces of another run or config, and its page embeds no plotly.js. Specified
-for M2.4 step 2: the one-page card renders all seven blocks from the card fixture, and from a
-card with empty sign-off and lifecycle parts. Measured
+version, refuses pieces of another run or config, and its page embeds no plotly.js. The
+one-page card renders all seven blocks from an evaluated run's card, unregistered, and from a
+card with filled and with empty sign-off and lifecycle parts; a warning counts the runs passed
+over and names none. Measured
 locally: the model results report is 5.9 MB (binary) and 5.6 MB (regression), plotly.js most
 of it.
 
@@ -231,10 +235,10 @@ columns and wording: [feature checks](feature_checks.md) "The report".
 Written by Evaluation as `evaluation/report.html`, from the tables of [evaluation](evaluation.md)
 alone: Training's tables the report draws are stored among them (`training_signoff`,
 `training_trials`, `training_explanation_sample` and `training_drop_refit`), so the page renders again from
-`evaluation/` without Spark. Its title names the use case, the run and the entity. From M2.4
-step 2 (specified) the titles and summary lines of this report, the sign-off view and the card
-name the model by the use case, the entity, the model's short hash and when it was trained,
-locally too, never by a run's number
+`evaluation/` without Spark. Its title, `Evaluation: <use case> on <entity>, model <short
+hash> trained <day>`, its opening sentence and its headline name the model by the use case,
+the entity, the model's short hash and the day the bundle's manifest was written, locally too,
+never by a run's number; so do Training's opening view and the card's titles
 ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)). Every view renders by default; `evaluation.skip_views` leaves any
 of them out by its `VIEWS` name, except the summary, and a name that is no view is refused
 before anything is scored (`check_skip_views`). The table's order is the page's: the summary,
@@ -253,7 +257,7 @@ reason bare and `not_available` adds the prefix and the full stop. The views are
 
 | # | Name | What it shows | Regression |
 |---|---|---|---|
-| 1 | `summary` | the run, its model and what it was scored on; the headline (the run, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
+| 1 | `summary` | the model (its short hash, the use case, the entity, the day trained) and what it was scored on; the headline (the model's short hash, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
 | 2 | `metrics` | `metric_lines` of `decision.metric` per period, then every metric per part and period with its interval: test's periods, the validation period, test pooled, the periods' mean last; a period below `strata.min_events` greyed | the regression metrics |
 | 3 | `curves` | a paragraph on how the ROC differs from the capture curve (view 4): the same height, the share of positives found; the ROC's x axis is the share of negatives passed, the capture curve's the share of all rows, the list size; at a low base rate the two nearly coincide; then ROC and precision–recall, one line per part, on all of the part's rows | not available: no classes |
 | 4 | `capture` | the capture curve per part; then two tables under their own headings, "Declared slices" (the config's slices) and "Other depths" (the depths 1, 2, 5, 10, 20, 30 and 50% not declared; a kind with no row gets no table), each cut inside each period and added up over the part's periods, with capture, rate and lift each with its interval; an unavailable slice leaves them empty beside its reason | the capture of the amount, the mean for the rate |
@@ -300,15 +304,16 @@ under it (`warnings_block`), Evaluation's first, then Training's under "From Tra
 stage's table of codes is its own doc's: [evaluation](evaluation.md#evaluations-warnings),
 [training](training.md).
 
-**The appendix:** how to read (above), the resolved config, the audit log's entries, the frames collected (one
+**The appendix:** how to read (above), the resolved config, the audit log's entries (without
+the log table's `run` column, `blocks.appendix`), the frames collected (one
 row per `collect` step of the stage's log: the frame, its rows and columns, the estimated and
 measured bytes, the budget) and the seconds per phase.
 
 ### The model card
 Built by `evaluation/records/card.py::build_card(run_folder, tables, meta, resolved)` and rendered by
-`reporting/card.py::render_card(card)`. Evaluation writes both files in the same `write_stage`
-call as the rest of `evaluation/` (texts `model_card.json` and `model_card.html`), so they are
-rewritten with it; a written run folder rebuilds the card from `read_stage`'s tables and meta
+`reporting/card.py::render_card(card)`. Evaluation writes the three files in the same
+`write_stage` call as the rest of `evaluation/` (texts `model_card.json`, `model_card.html`
+and `model_card_page.html`, [below](#the-one-page-card)), so they are rewritten with it; a written run folder rebuilds the card from `read_stage`'s tables and meta
 under the config Evaluation ran with.
 - `model_card.json`: generated facts, never typed by hand: every value is read from the run
   folder (`run.json`, the bundle, `training/`, the per-run ledger, the `analysis/` copy),
@@ -316,11 +321,11 @@ under the config Evaluation ran with.
   parses none. It opens with `schema_version` (`CARD_SCHEMA_VERSION`, owned by
   `reporting/card.py` with `CARD_SECTIONS`, `CLAUDE.md` §2), then the sections in `CARD_SECTIONS`
   order; `render_card` refuses a card of another version. A missing value (None, NaN) is JSON `null`; an
-  infinite one fails. The version is 3: each consideration is `{stage, code, values}`;
-  `data.rows_per_period` holds the per-period rows only, with `rows_pooled` and
-  `rows_validation_test_clients` beside it; `framework_versions.card` is the framework version
-  that wrote the card ([evaluation](evaluation.md)); `training.calibration_methods` holds the
-  calibration table's `oof_loss`. What the card copies is
+  infinite one fails. The version is 4: the card names no run (it is copied into a registered
+  version, and run numbers are counted per workspace); `details` holds `product` and
+  `activity`; each consideration is `{stage, code, values}`; `data.rows_per_period` holds the
+  per-period rows only, with `rows_pooled` and `rows_validation_test_clients` beside it;
+  `training.calibration_methods` holds the calibration table's `oof_loss`. What the card copies is
   declared in `evaluation/records/card.py`, never derived from another module's list: the metric rows'
   columns (`CARD_METRIC_COLUMNS`), the keys of each `folds` and `search` record and the
   calibration table's columns (`CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`,
@@ -335,10 +340,10 @@ under the config Evaluation ran with.
   part is `check_card_inputs(run_folder, resolved)`, which returns what it read as a
   `RunFolder`; Evaluation calls it before anything is scored and hands the result to
   `build_card`, which otherwise reads it itself, before it checks Evaluation's meta and tables:
-  another run id
-  across `run.json`, the manifest, `training.json` and Evaluation's meta (from M2.4 step 2 the
-  pieces are tied by `resolved_input_hash` and `model_hash`); Evaluation's
-  `model_hash` not the bundle's; Training's final features not the bundle's; a resolved config
+  a run folder of pieces of different runs, tied by the run number, `resolved_input_hash` and
+  `model_hash` ([model bundle](model_bundle.md#the-run-folders-contract), item 3);
+  Evaluation's meta of another run than `run.json`'s; Evaluation's `model_hash` not the
+  bundle's; a resolved config
   whose `config_hash` is not the one Evaluation ran with; another `run_schema_version`; a
   missing file, key or table; a warning of Evaluation or Training that is no record with a code
   and values, written by an older framework version ("run that stage again").
@@ -347,15 +352,18 @@ under the config Evaluation ran with.
   `training.path` and a time budget are read from `training.json`'s settings under the dotted
   path `training`; a config schema change to those sections is a card schema change.
 - **Sections** (`CARD_SECTIONS`):
-  - `details`: the model key (None until `register`), the use case, domain, entity, task and
-    run; the parent run and its metrics (None until a refit, D-052); from M2.4 step 2 without
-    the run, the parent run and the parent's metrics (back with M3's production retrain), and
-    with `product` and `activity` (card format 4, [model
+  - `details`: the model key (None in the run folder's card); the use case with `product` and
+    `activity` (from the config Evaluation ran with, outside the resolved-input hash, so a
+    label set after training reaches the card), the domain, entity and task; no run, parent
+    run or parent's metrics ([model
     bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)); the family, the
-    library versions and the framework versions (Training's and the card's); the hashes
+    library versions and the framework versions (`training`, the manifest's
+    `framework_version`; `card`, the version that wrote the card); the hashes
     (`model_hash`, `recipe_hash`, `feature_signature`, `config_hash`, `data_definition_hash`,
-    `resolved_input_hash`, `hash_version` and the evaluation's `config_hash`); the EDA and Feature Checks runs;
-    the dates (run started, trained, card written). Who started the run is not in the card.
+    `resolved_input_hash`, `hash_version` and the evaluation's `config_hash`);
+    `analysis_runs`, the EDA and Feature Checks run tokens from `run.json`; the dates (run
+    started, trained as the manifest was written, card written). Who started the run is not in
+    the card.
   - `intended_use`: the decision, the slices, the population (each eligibility step with its
     list), the target with its window and period, and the score: its column, what it estimates
     and that it is conditional on staying through the target window.
@@ -381,29 +389,43 @@ under the config Evaluation ran with.
     itself (earlier Evaluation runs scored another validation period). A time budget and a
     monotone constraint against EDA arrive as Training's `time_budget_set` and
     `constraint_against_eda`.
-  - `sign_off` and `lifecycle`: empty (`{}`) in the run folder's card. `register` fills them
-    and the model key in the version's copy only, and renders both pages again from it; the
-    run folder's card stays as Evaluation wrote it (specified, M2.4 step 2;
-    [lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)).
+  - `sign_off` and `lifecycle`: empty (`{}`) in the run folder's card. They and the model key
+    are filled in the registered copy only
+    ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)); the run folder's
+    card stays as Evaluation wrote it. The registered `sign_off` also lists the decisions made
+    between training and the sign-off (`later_decisions`: a final feature the log excluded or
+    held by then; one made after the sign-off refuses the registration), and both pages print
+    one line per item below the sign-off.
 
 ### The one-page card
-Specified 2026-12-15, built in M2.4 step 2. `render_card_page(card)` renders any
-`model_card.json` as one short page for one A4 sheet, printed from the browser: only what the
-record holds, as tables and text, with no chart and no plotly.js. Evaluation writes it as
-`model_card_page.html` beside the card; `register` writes it again into the version from the
-filled copy. Its seven blocks, top to bottom:
-1. **Header:** the use case, product, activity and entity; the version, or "not registered";
-   the model family; when it was trained and when registered.
-2. **What it predicts:** the target's rule, column and window; who is scored (the eligibility
-   steps, one line each); what the score means.
-3. **Data:** the observation window and the validation period; rows and events in train, test
-   and validation.
-4. **Performance:** the declared metric and the task's first headline metric (AUC for a binary
-   task) on test and validation with their intervals, beside each declared baseline.
-5. **Features:** how many are final, the eight with the largest share with their direction,
-   and how many are held or excluded.
-6. **To know:** the warnings, five at most; who signed off and when.
-7. **Footer:** the model, config and data-definition hashes and the framework version.
+`render_card_page(card)` renders any `model_card.json` from the card's record alone, as one
+short page for one A4 sheet printed from the browser: tables and text only, no chart, no
+script and no external link, the theme's system fonts and an `@page` rule for A4 with narrow
+margins. Evaluation writes it as `evaluation/model_card_page.html` beside the card; the
+registered copy is rendered again from the filled record
+([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)). Its title is the card's.
+A field the run folder's card leaves empty reads "not registered" (the version, the
+registration, the sign-off); an unset `product` or `activity` reads "not set". Its seven
+blocks, top to bottom, in the order of `PAGE_HEADINGS`:
+1. **Header** (no heading): one row of the use case, product, activity and entity, the
+   version, the family, the day trained and the day registered with by whom.
+2. **What it predicts:** the target's rule and column over its window after the observation
+   period; what the score column estimates and what it is conditional on; who is scored, the
+   eligibility steps a row each, or "every client".
+3. **Data:** the observation window and the validation period; the rows and events of train
+   (its first dealing's folds as fitted, after any sampling), test and validation; no events
+   for a regression.
+4. **Performance:** the headline metrics (the declared metric, then the task's first order
+   metric) on test and validation with their intervals, a row per scorer: the model and each
+   declared baseline, "not available" where a baseline has no value.
+5. **Features:** how many are final, held and excluded, and the final features with the
+   largest out-of-fold share on train (`share_train_oof`), eight at most (`PAGE_FEATURES`),
+   with the model's direction; the caption says how many are shown.
+6. **To know:** the first five considerations (`PAGE_WARNINGS`) by stage and code, their values
+   cut at 120 characters (`PAGE_VALUES`, ending in "…"), then "N more in the model card" when
+   there are more; who signed off, when and why.
+7. **Footer** (no heading): the model, config and data-definition hashes in full and the
+   framework versions that trained the model and wrote the card.
 
 ### The renderer
 - A section is `(heading, blocks)`; a block is a Styler, a plotly figure, a str (an HTML
@@ -628,7 +650,8 @@ cannot follow the page's text colour, and the report page is white. The path
 - `reporting/model_charts.py`: the seven model charts, each one function from a table.
 - `reporting/explain_charts.py`: the four SHAP-style charts, `importance_losses`,
   `effect_chart`, `pdp_ice_chart` and `group_means`.
-- `reporting/card.py`: `render_card`, `CARD_SCHEMA_VERSION`, `CARD_SECTIONS`.
+- `reporting/card.py`: `render_card`, `render_card_page`, `CARD_SCHEMA_VERSION`,
+  `CARD_SECTIONS`, `PAGE_HEADINGS`.
 - `reporting/training_views.py`: `search_table(trials, metric)` and the sign-off view, shared by
   the Training and the model results reports.
 - Each stage builds its own sections from its tables ([EDA](eda.md),
@@ -696,7 +719,7 @@ def effect_chart(table: pd.DataFrame, events_noun: str) -> go.Figure: ...
 def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -> pd.DataFrame: ...
 def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure: ...
 def render_card(card: dict) -> str: ...                            # reporting/card.py
-def render_card_page(card: dict) -> str: ...                       # reporting/card.py; M2.4 step 2
+def render_card_page(card: dict) -> str: ...                       # reporting/card.py
 
 # evaluation/views/report.py and evaluation/records/card.py
 def check_skip_views(cfg: UseCaseConfig) -> None: ...
@@ -711,8 +734,8 @@ def build_card(run_folder: str, tables: dict[str, pd.DataFrame], meta: dict,
 `render_report` returns the page; the stage writes it with `artifacts.write_stage(result,
 folder, name, texts={"report.html": page})`. Evaluation's texts are `report.html`
 (`render_views` of the views the run built, with its log and `show_decisions`' table),
-`model_card.json` (`json.dumps(card, indent=2, allow_nan=False)`) and `model_card.html`, and
-from M2.4 step 2 `model_card_page.html`.
+`model_card.json` (`json.dumps(card, indent=2, allow_nan=False)`), `model_card.html` and
+`model_card_page.html`.
 
 ### Lessons from the crunch
 - T16: fixed chart ranges at low prevalence showed nothing (chart rules 1, 2, 5).
@@ -733,3 +756,5 @@ from M2.4 step 2 `model_card_page.html`.
   Unverified in the bank's JupyterLab: whether the charts run under "Trust HTML" or in `srcdoc`.
 - Unverified: whether plotly renders in the bank's JupyterLab and how fast a report opens there;
   both show in the EDS's JupyterLab test inside the bank (D-036).
+- Unverified: whether the one-page card prints on one A4 sheet; it is checked by eye in a
+  browser, not by a test.

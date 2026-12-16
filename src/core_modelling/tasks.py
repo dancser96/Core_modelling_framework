@@ -24,8 +24,9 @@ A target rule compares a unit's value at period t with its values in t+1 … t+w
 target at t as a Column, from the target column and the forward window that
 `target_factory.build_targets` builds (so §4.1's time separation lives in one place; it nulls
 the target where the unit lacks any of the w periods). Nulls follow SQL semantics: a null is
-ignored, never an event, and the target is null only when nothing can be compared; a source that
-codes zeros as nulls fills them upstream. The count and amount-threshold rules (`count_goes_up`,
+ignored, never an event, and the target is null only when nothing can be compared; Target Factory
+reads a NaN as a null before any rule or check sees it, and a source that codes zeros as nulls
+fills them upstream. The count and amount-threshold rules (`count_goes_up`,
 thresholds) are separate rules for M4 (D-091). A column check refuses a target column whose type
 or values the task cannot read, before any target is built. A contract check runs on the
 eligible rows of the observation window before any sampling (§4.8), returns its log entry and
@@ -41,7 +42,7 @@ import numpy as np
 import pandas as pd
 from pyspark.sql import Column, DataFrame, Window, WindowSpec
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType, DoubleType, FloatType, NumericType
+from pyspark.sql.types import BooleanType, NumericType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import TASK_CHOICES
@@ -97,13 +98,20 @@ def _flag_goes_up(value: Column, forward: WindowSpec) -> Column:
     return (F.max(value).over(forward) > value).cast("int")
 
 
+def _flag_goes_down(value: Column, forward: WindowSpec) -> Column:
+    """`_flag_goes_up`'s mirror: 1 when the flag is 1 at t and 0 in some period t+1 … t+w, else
+    0, a non-holder at t included; null when the flag at t is null or no forward flag is known."""
+    return (value > F.min(value).over(forward)).cast("int")
+
+
 def _forward_sum(value: Column, forward: WindowSpec) -> Column:
     """The sum over periods t+1 … t+w, nulls skipped; null when none of them is known."""
     return F.sum(value).over(forward)
 
 
 def _check_flag_column(source: DataFrame, column: str, name: str) -> None:
-    """A 0/1 flag: boolean, or numeric holding only 0, 1 and nulls (NaN refused)."""
+    """A 0/1 flag: boolean, or numeric holding only 0, 1 and nulls (Target Factory has read a NaN
+    as a null before)."""
     column_type = source.schema[column].dataType
     if isinstance(column_type, BooleanType):
         return
@@ -123,19 +131,14 @@ def _check_flag_column(source: DataFrame, column: str, name: str) -> None:
 
 
 def _check_amount_column(source: DataFrame, column: str, name: str) -> None:
-    """An amount: numeric, and no NaN in a float or double column."""
+    """An amount: numeric (Target Factory has read a NaN as a null before; an infinite amount is
+    refused by the contract check)."""
     column_type = source.schema[column].dataType
     if not isinstance(column_type, NumericType):
         raise TypeError(
             f"source {name!r}: the target column {column!r} is {column_type.simpleString()}, "
             "not numeric"
         )
-    if isinstance(column_type, FloatType | DoubleType):
-        if source.where(F.isnan(column)).limit(1).count():
-            raise ValueError(
-                f"source {name!r}: the target column {column!r} holds NaN; a missing amount "
-                "must be null"
-            )
 
 
 def _label_aggregates(
@@ -228,21 +231,27 @@ def _occurrences(
     return table
 
 
+# Per rule of the binary `target_rules`, every one: its event's column, flag before, after
+BINARY_EVENTS = {"flag_goes_up": ("conversions", 0, 1), "flag_goes_down": ("closures", 1, 0)}
+
+
 def _binary_occurrences(source: DataFrame, cfg: UseCaseConfig) -> pd.DataFrame:
-    """Per period of the target source, before eligibility and label-free: the `conversions`,
-    rows whose flag is 1 while it was 0 at the unit's previous consecutive period (a unit's
-    first row and a row after a gap have none, so never count; null in the source's first
-    period, where no unit has one), and the `flag_rows`."""
+    """Per period of the target source, before eligibility and label-free: the rule's own event
+    (`BINARY_EVENTS`), `conversions` under `flag_goes_up`, rows whose flag is 1 while it was 0
+    at the unit's previous consecutive period, and `closures` under `flag_goes_down`, the 1 → 0
+    changes (a unit's first row and a row after a gap have no previous period, so never count;
+    null in the source's first period, where no unit has one); and the `flag_rows`."""
+    event, before, after = BINARY_EVENTS[cfg.data.target.rule]
     flag = F.col(cfg.data.target.column).cast("int")  # a boolean flag as 0/1
     index = period_spec(cfg).spark_index(F.col("period"))
     # a frame of one period: that period's flag, null without a row there (one window pass)
     previous = Window.partitionBy("unit_id").orderBy(index).rangeBetween(-1, -1)
     flags = source.select("period", flag.alias("flag"), F.max(flag).over(previous).alias("prev"))
-    converted, held = (F.col("flag") == 1) & (F.col("prev") == 0), F.col("flag") == 1
-    aggregates = {"conversions": F.count(F.when(converted, True)),
+    changed, held = (F.col("flag") == after) & (F.col("prev") == before), F.col("flag") == 1
+    aggregates = {event: F.count(F.when(changed, True)),
                   "flag_rows": F.count(F.when(held, True))}  # fmt: skip
     table = _occurrences(flags, cfg, aggregates)
-    table["conversions"] = table["conversions"].where(table.index > 0)  # rows in period order
+    table[event] = table[event].where(table.index > 0)  # rows in period order
     return table
 
 
@@ -586,7 +595,7 @@ def _regression_calibration_fits(
 TASK_SPECS = {
     "binary": {
         **TASK_CHOICES["binary"],
-        "target_rules": {"flag_goes_up": _flag_goes_up},
+        "target_rules": {"flag_goes_up": _flag_goes_up, "flag_goes_down": _flag_goes_down},
         "check_target_column": _check_flag_column,
         "summarise_targets": _binary_summary,
         "summarise_occurrences": _binary_occurrences,

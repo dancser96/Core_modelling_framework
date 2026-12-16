@@ -325,7 +325,7 @@ Under `roots.data`, the local tier (built):
 - `<use_case>/06_models/r007/` (the run number: `r` and at least three digits): local-tier runs,
   Evaluation's scores table included ([model bundle](model_bundle.md#the-run-folder)).
 
-Under `roots.shared` (specified, built in M2.4 steps 2 and 3):
+Under `roots.shared` (the versions are built; the scoring batches are specified, M2.4 step 3):
 - `<use_case>/06_models/v003/`: a registered version, numbered per use case and never reused
   ([lifecycle](lifecycle.md), D-142);
 - `<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/`: one scoring batch

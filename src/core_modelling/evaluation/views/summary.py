@@ -65,11 +65,12 @@ def _settings_text(meta: dict, resolved: UseCaseConfig) -> str:
 
 
 def _opening(meta: dict, resolved: UseCaseConfig) -> str:
-    """The report's first sentence: the run, its model and what it was scored on."""
+    """The report's first sentence: the model (its short hash, the use case, the entity and the
+    day it was trained, never the run's number) and what it was scored on."""
     noun = TASK_SPECS[resolved.task]["estimate_noun"]
     return (
-        f"Run {meta['run_id']} of {resolved.use_case} on {meta['entity']}, model "
-        f"{short(meta['model_hash'])}: scored on the test clients over the observation window "
+        f"Model {short(meta['model_hash'])} of {resolved.use_case} on {meta['entity']}, trained "
+        f"{meta['trained_at'][:10]}: scored on the test clients over the observation window "
         f"and on the validation period {meta['validation_period']}. The skill scores are "
         f"measured against the unsampled train split's {noun}, {plain_number(meta['base'])}."
     )
@@ -192,10 +193,11 @@ def _pooled_validation(pooled: pd.Series, order: str) -> str:
 
 
 def _headline_numbers(metrics: pd.DataFrame, meta: dict, resolved: UseCaseConfig) -> dict:
-    """The run, its training date and each headline metric pooled per part with its interval,
-    as text (`interval_text`)."""
+    """The model's short hash, its training date and each headline metric pooled per part with
+    its interval, as text (`interval_text`)."""
     pooled = pooled_metrics(metrics).set_index(["part", "metric"])
-    numbers: dict[str, object] = {"run": meta["run_id"], "trained": meta["trained_at"][:10]}
+    numbers: dict[str, object] = {"model": short(meta["model_hash"]),
+                                  "trained": meta["trained_at"][:10]}  # fmt: skip
     for part in PARTS:
         for name in headline_names(resolved):
             row = pooled.loc[(part, metric_key(resolved, name))]

@@ -5,8 +5,8 @@ validated model's JSON dump (dates become ISO strings), so one config hashes the
 and inside the bank, and no two kinds of hash can coincide by content. The config hash keys the
 use-case definition, the data-definition hash the EDA and Feature Checks artifacts, the target-spec
 hash the saved model input (D-131), the resolved-input hash the run (D-125), the feature
-signature a run's final list, which a sign-off approves (D-139), and the recipe hash what a
-retrain repeats (D-052). Writers store
+signature how a run's final features enter its model, which a sign-off approves (D-139), and the
+recipe hash what a retrain repeats (D-052). Writers store
 `HASH_VERSION` beside every hash; `short` gives the prefix used in paths and `run_id`.
 """
 
@@ -17,6 +17,7 @@ from core_modelling.config.schema import UseCaseConfig
 
 HASH_VERSION = 1
 REPLAY_FIELDS = {"excluded", "kept", "held"}  # the `features` lists the replay writes
+SIGNED_KEYS = ("name", "kind", "levels", "monotone")  # what a sign-off covers per final feature
 
 
 def canonical_json(data: dict) -> str:
@@ -47,10 +48,10 @@ def config_hash(cfg: UseCaseConfig) -> str:
     return _sha256(canonical_json({"config": data}))
 
 
-def data_definition_hash(cfg: UseCaseConfig, entity: str) -> str:
-    """Entity, task, sources, keys, eligibility, target, period, observation window, `w` and
-    candidates."""
-    parts = {
+def data_definition_parts(cfg: UseCaseConfig, entity: str) -> dict:
+    """What the data-definition hash is taken over: entity, task, sources, keys, eligibility,
+    target, period, observation window, `w` and candidates."""
+    return {
         "entity": entity,
         "task": cfg.task,
         "sources": _sources(cfg, entity),
@@ -60,7 +61,11 @@ def data_definition_hash(cfg: UseCaseConfig, entity: str) -> str:
         ),
         "features": cfg.features.model_dump(mode="json", include={"candidates"}),
     }
-    return _sha256(canonical_json(parts))
+
+
+def data_definition_hash(cfg: UseCaseConfig, entity: str) -> str:
+    """The hash that keys the EDA and Feature Checks artifacts (`data_definition_parts`)."""
+    return _sha256(canonical_json(data_definition_parts(cfg, entity)))
 
 
 def target_spec_hash(cfg: UseCaseConfig, entity: str) -> str:
@@ -76,9 +81,27 @@ def target_spec_hash(cfg: UseCaseConfig, entity: str) -> str:
     return _sha256(canonical_json(parts))
 
 
-def feature_signature(features: list[str]) -> str:
-    """A run's final feature list, in order (D-139 (c)): what a `sign_off` approves and the
-    bundle's manifest records, so the two compare."""
+def signed_features(encoder: dict, monotone: dict[str, str]) -> list[dict]:
+    """Each final feature as a sign-off covers it, in the model's order (the encoder's): its
+    `SIGNED_KEYS`, the name, the kind as the encoder has it (`numeric`, `ordered`,
+    `unordered`), the declared level order (an ordered categorical's levels, else null) and the
+    monotone direction (`monotone`, as `training.monotone` declares it, else null)."""
+    return [
+        {"name": entry["name"], "kind": entry["kind"],
+         "levels": entry["levels"] if entry["kind"] == "ordered" else None,
+         "monotone": monotone.get(entry["name"])}
+        for entry in encoder["features"]
+    ]  # fmt: skip
+
+
+def feature_signature(features: list[dict]) -> str:
+    """How a run's final features enter its model, in order, each as `signed_features` gives it
+    (D-139 (c)): what a `sign_off` approves and the bundle's manifest records, so the two
+    compare. It moves with a feature's kind, level order or direction, never with the
+    hyperparameters; a feature with other keys than `SIGNED_KEYS` fails."""
+    wrong = [sorted(feature) for feature in features if set(feature) != set(SIGNED_KEYS)]
+    if wrong:
+        raise ValueError(f"a signed feature holds exactly {list(SIGNED_KEYS)}; got {wrong[0]}")
     return _sha256(canonical_json({"feature_signature": list(features)}))
 
 
@@ -89,6 +112,8 @@ def recipe_hash(recipe: dict) -> str:
 
 
 def resolved_input_hash(resolved: UseCaseConfig) -> str:
-    """The run's one input (config plus replayed entries, D-125), without housekeeping."""
-    data = resolved.model_dump(mode="json", exclude={"housekeeping"})
+    """The run's one input (config plus replayed entries, D-125), without housekeeping and
+    without `product` and `activity`: labels for the scores' consumers that change no
+    computation, so a label set after training needs no retrain."""
+    data = resolved.model_dump(mode="json", exclude={"housekeeping", "product", "activity"})
     return _sha256(canonical_json({"resolved_input": data}))

@@ -17,13 +17,17 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from core_modelling.artifacts import local_path, read_json, read_parquet, read_stage_meta
+from core_modelling.config.identities import short
 from core_modelling.model.bundle import MANIFEST_FILE, Bundle, build_bundle, read_bundle_files
 from core_modelling.runs import read_run_record
 from core_modelling.sources import KEYS
 
 ANALYSIS_TABLES = ("cells", "edges", "bins", "levels")  # EDA's tables a run keeps its own copy of
 ANALYSIS_FILE = "_analysis.json"  # the copy's version, and which versions and runs it is a copy of
-ANALYSIS_COPY_SCHEMA_VERSION = 1  # the `analysis/` copy's own format: its tables and their columns
+# The `analysis/` copy's own format: its tables, their columns and the two reports. 2: the reports
+ANALYSIS_COPY_SCHEMA_VERSION = 2
+# The stages' `report.html` the copy keeps, by stage, under names that name no run
+ANALYSIS_REPORTS = {"eda": "eda_report.html", "feature_checks": "feature_checks_report.html"}
 _GROUP_COLUMNS = ("feature", "group", "rows", "support", "estimate", "low", "high", "lift",
                   "insufficient")  # fmt: skip
 # The copy's columns per table as of `ANALYSIS_COPY_SCHEMA_VERSION`, frozen: Training writes
@@ -45,8 +49,9 @@ ANALYSIS_COLUMNS = {
 }  # fmt: skip
 # 2: `floor_cleared_by`. 3: the sidecar's key `analysis` (was `stage2`); no outcome `undone`.
 # 4: the prune columns are means over the draws; the floor runs before the cluster rule.
-# 5: the `unused` rule's columns
-LEDGER_RUN_SCHEMA_VERSION = 5
+# 5: the `unused` rule's columns. 6: the sidecar without `analysis` (`run.json` holds the run
+# tokens)
+LEDGER_RUN_SCHEMA_VERSION = 6
 LEDGER_RUN_FILE = "ledger_run.parquet"
 SIDECAR_FILE = "_ledger_run.json"  # starts with `_`, never `_metadata` (T21)
 RULES = ("floor", "cluster", "prune", "unused")  # the selection rules, in the order they run
@@ -97,7 +102,8 @@ RUN_PATHS = (
     ("training_settings", "features.order"),
 )
 TRAINING_PATHS = (
-    ("run_id",), ("written_at",), ("warnings",), ("search",), ("final_features",), ("folds",),
+    ("run_id",), ("resolved_input_hash",), ("summary", "model_hash"), ("warnings",), ("search",),
+    ("final_features",), ("folds",),
     ("reproducible_to",), ("best", "family"), ("settings", "training", "path"),
     ("settings", "training", "time_budget_s"), ("sampling", "method"), ("timings", "seconds"),
     *[("metrics", key) for key in TRAIN_METRIC_KEYS],
@@ -243,11 +249,32 @@ def _check_training_files(folder: Path, features: list[str]) -> None:
 
 
 def _check_run_pieces(run: dict, manifest: dict, training: dict, bundle: Bundle) -> None:
-    """Refuse a run folder of pieces of different runs: one run id across `run.json`, the
-    manifest and `training.json`, and Training's final features the bundle's."""
-    ids = {run["run_id"], manifest["run_id"], training["run_id"]}
-    if len(ids) != 1:
-        raise ValueError(f"the run folder's files name the runs {sorted(ids)}: one folder, one run")
+    """Refuse a run folder of pieces of different runs. The chain: `run.json` and
+    `training.json` by run number (both local records), `training.json` and the bundle by the
+    model `training.json` records (its short `model_hash`; the bundle names no run, and
+    `build_bundle` recomputed its hash), one `resolved_input_hash` across all three, and
+    Training's final features the bundle's. A retrain of one config has the same resolved
+    inputs, so only the run number ties `run.json` to the other two."""
+    if run["run_id"] != training["run_id"]:
+        raise ValueError(
+            f"run.json is of the run {run['run_id']}, training.json of {training['run_id']}: "
+            "they are pieces of different runs; one folder, one run: train again"
+        )
+    inputs = {run["resolved_input_hash"], manifest["resolved_input_hash"],
+              training["resolved_input_hash"]}  # fmt: skip
+    if len(inputs) != 1:
+        raise ValueError(
+            f"run.json, the bundle and training.json were written from the resolved inputs "
+            f"{sorted(short(digest) for digest in inputs)}: they are pieces of different runs; "
+            "one folder, one run: train again"
+        )
+    # training.json's summary.model_hash (the 12-character form) is part of the contract now
+    if training["summary"]["model_hash"] != short(bundle.model_hash):
+        raise ValueError(
+            f"training.json records the model {training['summary']['model_hash']}, the bundle "
+            f"holds {short(bundle.model_hash)}: the bundle belongs to another run; one folder, "
+            "one run: train again"
+        )
     if training["final_features"] != bundle.features:
         raise ValueError("training.json's final_features are not the bundle's: train again")
 
@@ -262,9 +289,10 @@ def read_analysis_copy(run_folder: str) -> dict[str, pd.DataFrame]:
     """The run's own copy of EDA's and Feature Checks' output (`<run_folder>/analysis/`,
     `save_analysis`'s) by table name: `ledger` and `ANALYSIS_TABLES`. `ANALYSIS_FILE` is read
     first: a copy of another `analysis_copy_schema_version`, or of none (written before the copy
-    had its own version), is refused, and so is a table without its `ANALYSIS_COLUMNS`. The EDA
-    and ledger versions the copy records are provenance, never checked. The only reader of
-    `analysis/`."""
+    had its own version), is refused, and so is a table without its `ANALYSIS_COLUMNS` or a copy
+    without one of the two `ANALYSIS_REPORTS` (which `register` copies, by path, unread here).
+    The EDA and ledger versions the copy records are provenance, never checked. The only reader
+    of `analysis/`'s tables."""
     folder = local_path(run_folder) / "analysis"
     stamp_file = folder / ANALYSIS_FILE
     if not stamp_file.is_file():
@@ -281,6 +309,12 @@ def read_analysis_copy(run_folder: str) -> dict[str, pd.DataFrame]:
         )
     for name, columns in ANALYSIS_COLUMNS.items():
         _check_columns(folder / f"{name}.parquet", columns)
+    missing = [name for name in ANALYSIS_REPORTS.values() if not (folder / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"{folder} holds no {missing}: the run's copy of EDA's and Feature Checks' reports is "
+            "missing; train the run again"
+        )
     return {name: read_parquet(folder / f"{name}.parquet") for name in ANALYSIS_COLUMNS}
 
 

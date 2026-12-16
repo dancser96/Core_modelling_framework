@@ -13,7 +13,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core_modelling.config.identities import HASH_VERSION, feature_signature, recipe_hash
+from core_modelling.config.identities import (
+    HASH_VERSION,
+    feature_signature,
+    recipe_hash,
+    signed_features,
+)
 from core_modelling.libraries import library_version
 from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import BUNDLE_FILE, CONTENT_KEYS, MANIFEST_FILE, write_bundle
@@ -39,10 +44,9 @@ CALIBRATIONS = {  # numbers no fit would give, so a dropped term shows in the sc
                "offset": 0.3},
     "regression": {"link": "log", "method": "mean", "parameters": {"factor": 1.1}, "offset": 0.0},
 }  # fmt: skip
-IDENTITY = {"run_id": "r007", "data_definition_hash": "d" * 64, "config_hash": "c" * 64,
+IDENTITY = {"data_definition_hash": "d" * 64, "config_hash": "c" * 64,
             "resolved_input_hash": "e" * 64}  # fmt: skip
-BUNDLE_KEYS = [*CONTENT_KEYS, "bundle_schema_version", "family", "model_file", "output_columns",
-               "library_version"]  # fmt: skip
+BUNDLE_KEYS = [*CONTENT_KEYS, "bundle_schema_version", "family", "model_file", "library_version"]
 MANIFEST_KEYS = ["manifest_schema_version", "files", "model_hash", "recipe_hash",
                  "feature_signature", "hash_version", *IDENTITY, "framework_version",
                  "written_at"]  # fmt: skip
@@ -177,7 +181,7 @@ def test_model_hash_follows_the_rule_and_repeats(tmp_path: Path) -> None:
     and hash, and a bundle folder is never written twice."""
     booster, content = trained()
     hashes = [
-        write_bundle(str(tmp_path / run), "lgbm", booster, content, {**IDENTITY, "run_id": run})
+        write_bundle(str(tmp_path / run), "lgbm", booster, content, IDENTITY)
         for run in ("r001", "r002")
     ]
     first, second = tmp_path / "r001", tmp_path / "r002"
@@ -222,30 +226,45 @@ def rewrite_bundle_json(folder: Path, **changes: object) -> None:
     rehash_manifest(folder)
 
 
-@pytest.mark.parametrize("what", ["manifest_schema_version", "hash_version"])
-def test_another_manifest_or_hash_version_is_refused_naming_the_fix(
-    what: str, tmp_path: Path
+OLDER_MANIFESTS = {  # the change, and the version the refusal names
+    "a manifest of format 1, with its run": ({"manifest_schema_version": 1, "run_id": "r007"},
+                                             "manifest_schema_version is 1"),
+    "another hash rule": ({"hash_version": HASH_VERSION + 1},
+                          f"hash_version is {HASH_VERSION + 1}"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", OLDER_MANIFESTS)
+def test_an_older_manifest_or_another_hash_version_is_refused_naming_the_fix(
+    name: str, tmp_path: Path
 ) -> None:
     """A reader refuses a manifest format or hash rule it does not read and says what to do,
-    before any hash is compared, so a later bump is never read as a changed file."""
+    before any hash is compared, so a later bump is never read as a changed file: a manifest
+    of the format that named the run is refused with the fix, train again."""
     folder, _, _ = written_bundle(tmp_path)
     manifest = json.loads((folder / MANIFEST_FILE).read_text())
-    (folder / MANIFEST_FILE).write_text(json.dumps({**manifest, what: 2}))
-    with pytest.raises(ValueError, match=f"{what} is 2; .* train the model again"):
+    change, found = OLDER_MANIFESTS[name]
+    (folder / MANIFEST_FILE).write_text(json.dumps({**manifest, **change}))
+    with pytest.raises(ValueError, match=f"{found}; .* train the model again"):
         load_bundle(str(folder))
 
 
 def test_a_bundle_read_from_disk_is_checked_as_written(tmp_path: Path) -> None:
     """Behind a matching hash, `bundle.json`'s own version, its encoder (its version naming
-    the fix, a missing key named) and its calibration are checked again at load."""
+    the fix, a missing key named, a feature without its raw type) and its calibration are
+    checked again at load."""
     folder, _, content = written_bundle(tmp_path)
     original, encoder = (folder / BUNDLE_FILE).read_text(), content["encoder"]
     reversed_platt = {**content["calibration"], "parameters": {"a": -1.0, "b": 0.0}}
     without_mode = {key: value for key, value in encoder.items() if key != "unordered"}
+    first, *rest = encoder["features"]
+    untyped = {**encoder, "features": [{**first, "raw_type": "category"}, *rest]}
+    older = {"bundle_schema_version": 1, "output_columns": ["margin", "score_raw", "score"]}
     for changes, message in (
-        ({"bundle_schema_version": 2}, "bundle_schema_version is 2; .* train the model again"),
-        ({"encoder": {**encoder, "schema_version": 2}}, "encoder's schema_version is 2; .* train"),
+        (older, "bundle_schema_version is 1; .* train the model again"),
+        ({"encoder": {**encoder, "schema_version": 1}}, "encoder's schema_version is 1; .* train"),
         ({"encoder": without_mode}, r"the encoder lacks the keys \['unordered'\]"),
+        ({"encoder": untyped}, "record no raw_type .* fit it with fit_encoder"),
         ({"calibration": reversed_platt}, "reverses or flattens the model's order"),
     ):
         (folder / BUNDLE_FILE).write_text(original)  # one change at a time
@@ -306,26 +325,43 @@ def test_the_self_check_fails_loud_on_a_changed_expectation(tmp_path: Path) -> N
 def test_bundle_json_holds_no_time_run_or_person(tmp_path: Path) -> None:
     """Whatever is in `bundle.json` is in `model_hash`, so it holds the spec's keys only: a
     content that brings any other key, or features that are not the encoder's, is refused
-    before anything is written."""
+    before anything is written. The bundle is copied into a registered version, so the
+    manifest names no run either: an identity with one is refused."""
     folder, booster, content = written_bundle(tmp_path)
     text = (folder / BUNDLE_FILE).read_text()
     assert sorted(json.loads(text)) == sorted(BUNDLE_KEYS)
     written_at = json.loads((folder / MANIFEST_FILE).read_text())["written_at"]
-    assert IDENTITY["run_id"] not in text and written_at[:10] not in text
+    assert written_at[:10] not in text
     for key in ("written_at", "run_id", "trained_by"):
         with pytest.raises(ValueError, match=rf"carries \['{key}'\]"):
             write_bundle(str(tmp_path / key), "lgbm", booster, {**content, key: "x"}, IDENTITY)
         assert not (tmp_path / key).exists()
+    with pytest.raises(ValueError, match="identity must hold exactly"):
+        write_bundle(str(tmp_path / "run"), "lgbm", booster, content, {**IDENTITY, "run_id": "r1"})
     reordered = {**content, "features": FEATURES[::-1]}
     with pytest.raises(ValueError, match="not the encoder's"):
         write_bundle(str(tmp_path / "reordered"), "lgbm", booster, reordered, IDENTITY)
+
+
+def test_an_encoder_without_its_raw_types_is_refused(tmp_path: Path) -> None:
+    """Scoring compares each arriving column's type with the one the encoder records, so a
+    bundle's encoder without a feature's `raw_type` is refused before anything is written."""
+    booster, content = trained()
+    entries = [{key: value for key, value in entry.items() if key != "raw_type"}
+               for entry in content["encoder"]["features"]]  # fmt: skip
+    untyped = {**content["encoder"], "features": entries}
+    fix = "fit it with fit_encoder, which records each feature's raw type"
+    with pytest.raises(ValueError, match=rf"features {re.escape(str(FEATURES))} record no .*{fix}"):
+        write_bundle(str(tmp_path / "bundle"), "lgbm", booster, {**content, "encoder": untyped},
+                     IDENTITY)  # fmt: skip
+    assert not (tmp_path / "bundle").exists()
 
 
 REFUSED = [  # the part of the content changed, its key, the new value, the refusal
     ("calibration", "method", "isotonic", "method 'isotonic' does not apply"),
     ("calibration", "offset", float("nan"), "offset is nan"),
     ("calibration", "parameters", {"a": -1.0, "b": 0.0}, "reverses or flattens"),
-    ("encoder", "schema_version", 2, "encoder's schema_version is 2; .* train the model again"),
+    ("encoder", "schema_version", 1, "encoder's schema_version is 1; .* train the model again"),
     ("recipe", "seed", SEED, r"carries \['seed'\]"),
     ("recipe", "family", "xgboost", r"recipe's \['family'\] differ"),
     ("recipe", "parameters", {"learning_rate": float("nan")}, "never NaN or inf"),
@@ -368,9 +404,10 @@ def test_recipe_hash_ignores_the_calibration_numbers_and_moves_with_a_feature(
     ]
     recorded = {manifest["recipe_hash"] for manifest in manifests}
     assert recorded == {recipe_hash(content["recipe"])}
-    assert manifests[0]["feature_signature"] == feature_signature(FEATURES)
+    signed = signed_features(content["encoder"], content["recipe"]["monotone"])
+    assert manifests[0]["feature_signature"] == feature_signature(signed)
     assert len(manifests[0]["recipe_hash"]) == len(manifests[0]["feature_signature"]) == 64
     fewer = {**content["recipe"], "features": FEATURES[:-1]}
     assert recipe_hash(fewer) != recipe_hash(content["recipe"])
-    assert feature_signature(FEATURES[:-1]) != feature_signature(FEATURES)
-    assert feature_signature(FEATURES[::-1]) != feature_signature(FEATURES)
+    assert feature_signature(signed[:-1]) != feature_signature(signed)
+    assert feature_signature(signed[::-1]) != feature_signature(signed)

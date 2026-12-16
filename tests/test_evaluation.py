@@ -83,7 +83,7 @@ WARNING_CODES = {
     "effects_against_eda",
 }
 FILES = ("evaluation.json", "log.json", "resolved_config.yml", "report.html", "model_card.json",
-         "model_card.html", DRIFT_REFERENCE_FILE)  # fmt: skip
+         "model_card.html", "model_card_page.html", DRIFT_REFERENCE_FILE)  # fmt: skip
 
 
 @pytest.fixture(params=["evaluated_card", "evaluated_regression"])
@@ -109,12 +109,12 @@ def _digests(folder: Path) -> dict[str, str]:
 def test_evaluation_writes_every_table_and_its_identity(
     evaluated: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """`evaluation/` holds its json, log, resolved config, report, model card, drift reference
-    sidecar (the run and model it is of) and scores table, and every table, none empty, the
-    effects table of effect features only; the json names
-    the run, the bundle's model hash, the validation period scored, when Training ran and
-    Training's warnings as written, and its summary the headline metrics per part, which
-    `list_runs` and `show_run` show."""
+    """`evaluation/` holds its json, log, resolved config, report, model card (of the bundle's
+    model), drift reference sidecar (the model it is of, no run) and scores table, and every
+    table, none empty, the effects table of effect features only; the json names
+    the run, the bundle's model hash, the validation period scored, when the model was trained
+    (the manifest's time) and Training's warnings as written, and its summary the headline
+    metrics per part, which `list_runs` and `show_run` show."""
     cfg, run_id = evaluated.config, evaluated.meta["run_id"]
     folder = Path(models_dir(trained_env, cfg, run_id, "evaluation"))
     meta, tables = read_stage(str(folder), "evaluation")
@@ -124,11 +124,13 @@ def test_evaluation_writes_every_table_and_its_identity(
     effects = set(meta["choices"]["effect_features"])
     assert set(tables[EFFECTS]["feature"]) <= effects
     assert all((folder / name).is_file() for name in FILES) and (folder / "scores").is_dir()
-    assert json.loads((folder / "model_card.json").read_text())["details"]["run_id"] == run_id
+    card = json.loads((folder / "model_card.json").read_text())
+    assert card["details"]["hashes"]["model_hash"] == meta["model_hash"]
     sidecar = json.loads((folder / DRIFT_REFERENCE_FILE).read_text())
     assert sidecar["drift_reference_schema_version"] == DRIFT_REFERENCE_SCHEMA_VERSION
-    assert (sidecar["run_id"], sidecar["model_hash"]) == (run_id, meta["model_hash"])
-    assert meta["trained_at"] and meta["training_seconds"]
+    assert sidecar["model_hash"] == meta["model_hash"] and "run_id" not in sidecar
+    manifest = json.loads((folder.parent / "bundle" / "manifest.json").read_text())
+    assert meta["trained_at"] == manifest["written_at"] and meta["training_seconds"]
     assert meta["unavailable"] == {} and "row_loss" in meta
     assert meta["training_config_hash"] == read_run(trained_env, cfg, run_id)["config_hash"]
     assert all(tuple(warning) == WARNING_KEYS for warning in meta["warnings"])

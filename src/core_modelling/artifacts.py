@@ -49,8 +49,11 @@ from core_modelling.sources import feature_source_names, source_name
 # effects columns (11-24), so a run trained before is trained again. Training 4: the `selection`
 # table's `hits` and `client_hits` and the rules' new order (12-09). Training 5: `drop_refit`'s
 # `level` and the `unused` rule's rows; Evaluation 4: `level` in `permutation_importance` and
-# the carried `training_drop_refit` (12-10).
-STAGE_SCHEMA_VERSIONS = {"eda": 5, "feature_checks": 4, "training": 5, "evaluation": 4}
+# the carried `training_drop_refit` (12-10). Training 6: no `analysis` (`run.json` holds the
+# run tokens). EDA 6 and Feature Checks 5: the report's audit-log appendix names no run, so a
+# registered version can hold the report; a folder written before is rerun. Evaluation 5: the
+# passed-over warning's values, `trained_at` from the manifest, drift reference 3 (12-15).
+STAGE_SCHEMA_VERSIONS = {"eda": 6, "feature_checks": 5, "training": 6, "evaluation": 5}
 STAMP_KEYS = ("schema_version", "stage", "framework_version", "written_at", "tables")
 HOUSEKEEPING_KEYS = ("entity", "config_hash", "data_definition_hash", "resolved_input_hash",
                      "hash_version", "replayed_to")  # fmt: skip

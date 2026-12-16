@@ -228,8 +228,9 @@ old names are in [Retired names](#retired-names).
   overridable by `features.kinds` (`docs/components/config.md`).
 - **Unsupported column:** a date, timestamp, array, map, struct or binary column: automatically
   excluded like lineage, never a finding.
-- **Feature signature:** a hash of the final feature list, in order; a sign-off covers every run
-  of the same data definition with the same signature, earlier ones included (`docs/components/model_bundle.md`).
+- **Feature signature:** a hash of the final features in the model's order, each with its kind,
+  declared level order and monotone direction; a sign-off covers every run of the same data
+  definition with the same signature, earlier ones included (`docs/components/model_bundle.md`).
 - **Ordered / unordered categorical:** an ordered categorical is one named in `features.order`
   with its levels listed, encoded as its position in that list; every other categorical is
   unordered (`docs/components/model_bundle.md`, "The encoder").
@@ -409,8 +410,9 @@ old names are in [Retired names](#retired-names).
   bundle, registry records, monitoring tables, the model card. Their shapes come close to final
   before their contents deepen (D-022).
 - **Model card:** the generated, versioned record of a model's facts: `model_card.json`, written
-  by Evaluation from the run folder and its tables, rendered as `model_card.html` (tables only;
-  `docs/components/reporting.md`).
+  by Evaluation from the run folder and its tables, rendered as `model_card.html` (tables only) and as the one-page card,
+  `model_card_page.html`; a registered version holds its own copy, with the sign-off and the
+  registration filled (`docs/components/reporting.md`).
 - **Model bundle:** the saved model a run produces (encoder, model, calibration): the library's
   native model file, `bundle.json` and `manifest.json`, in versioned formats (D-051); never a
   pickle (`docs/components/model_bundle.md`).

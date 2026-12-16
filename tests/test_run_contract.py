@@ -1,6 +1,7 @@
-"""The run folder's contract (Spark, through the session's `evaluated_card`): `open_run_folder`
-accepts the run folder Training and Evaluation wrote, and refuses a copy with one thing damaged,
-naming the damage.
+"""The run folder's contract (Spark, through the session's `evaluated_card` and
+`evaluated_regression`): `open_run_folder` accepts the run folder Training and Evaluation wrote,
+refuses a copy with one thing damaged, naming the damage, and refuses a folder holding another
+run's bundle; no file `register` copies into a version names a run.
 
 Until 1.0 no run folder is stored in the repo: 0.x promises no older format, so this version only
 has to read what it writes. From 1.0 a frozen folder per format version joins these tests
@@ -8,6 +9,7 @@ has to read what it writes. From 1.0 a frozen folder per format version joins th
 """
 
 import json
+import re
 import shutil
 from collections.abc import Callable
 from functools import partial
@@ -17,7 +19,13 @@ import pandas as pd
 import pytest
 
 from core_modelling.artifacts import StageResult
-from core_modelling.run_artifacts import open_run_folder, read_analysis_copy, read_run_ledger
+from core_modelling.evaluation.records.drift_reference import DRIFT_REFERENCE_FILE
+from core_modelling.run_artifacts import (
+    ANALYSIS_REPORTS,
+    open_run_folder,
+    read_analysis_copy,
+    read_run_ledger,
+)
 
 
 def _run_folder(evaluated: StageResult) -> Path:
@@ -25,12 +33,69 @@ def _run_folder(evaluated: StageResult) -> Path:
     return Path(evaluated.paths["folder"]).parent
 
 
+def _copied_by_register(folder: Path) -> list[Path]:
+    """The files of a run folder `register` copies into a version, as lifecycle.md → "The
+    contract of M2.4" lists them and as far as they are written today: the bundle, Training's
+    resolved config, the card's record, page and one-page form, the drift reference, the model
+    results report, and EDA's and Feature Checks' reports as the run copied them."""
+    evaluation = folder / "evaluation"
+    return [
+        *sorted((folder / "bundle").iterdir()),
+        folder / "training" / "resolved_config.yml",
+        *[folder / "analysis" / name for name in ANALYSIS_REPORTS.values()],
+        evaluation / "model_card.json",
+        evaluation / "model_card.html",
+        evaluation / "model_card_page.html",
+        evaluation / DRIFT_REFERENCE_FILE,
+        *sorted((evaluation / "tables").glob("drift_*.parquet")),
+        evaluation / "report.html",
+    ]
+
+
+def test_no_file_register_copies_names_a_run(
+    evaluated_card: StageResult, evaluated_regression: StageResult
+) -> None:
+    """Run numbers are counted per workspace, and a version is read by many: the bytes of no
+    file `register` copies, of either evaluated run, hold the number of any run of the
+    workspace."""
+    for evaluated in (evaluated_card, evaluated_regression):
+        folder = _run_folder(evaluated)
+        runs = [path.name for path in folder.parent.iterdir() if re.fullmatch(r"r\d+", path.name)]
+        files = _copied_by_register(folder)
+        names = [path.relative_to(folder).as_posix() for path in files]
+        assert folder.name in runs and all(path.is_file() for path in files), names
+        assert {"bundle/bundle.json", "bundle/manifest.json"} <= set(names)  # the globs found files
+        assert any(name.startswith("evaluation/tables/drift_") for name in names)
+        for path in files:
+            data = path.read_bytes()
+            assert not [run for run in runs if run.encode() in data], path
+
+
+def test_a_run_folder_holding_another_runs_bundle_is_refused(
+    evaluated_card: StageResult, evaluated_regression: StageResult, tmp_path: Path
+) -> None:
+    """The bundle names no run, so a run folder's pieces are tied by hashes: a copy of one run's
+    folder holding another run's bundle, every file of it whole, is refused. The bundle copied
+    in is the regression config's, so the resolved-input check refuses it; a bundle of another
+    run of the same config is the case "a training.json of another model" of
+    `test_a_damaged_run_folder_is_refused_naming_what_is_wrong` (the model hash check)."""
+    folder, other = _run_folder(evaluated_card), _run_folder(evaluated_regression)
+    copy = tmp_path / folder.name
+    shutil.copytree(folder, copy)
+    shutil.rmtree(copy / "bundle")
+    shutil.copytree(other / "bundle", copy / "bundle")
+    with pytest.raises(ValueError, match="pieces of different runs; one folder, one run"):
+        open_run_folder(str(copy))
+
+
 def test_the_written_run_meets_the_run_contract(evaluated_card: StageResult) -> None:
-    """`open_run_folder` accepts the written folder: one run across its pieces, the per-run
-    ledger and the `analysis/` copy read back."""
+    """`open_run_folder` accepts the written folder: one run across its pieces (the local
+    records name it, the manifest does not), the per-run ledger and the `analysis/` copy read
+    back."""
     folder = _run_folder(evaluated_card)
     read = open_run_folder(str(folder))
     assert read.run["run_id"] == read.training["run_id"] == folder.name
+    assert "run_id" not in read.manifest
     assert read.training["final_features"] == read.bundle.features
     assert len(read_run_ledger(str(folder)))
     assert set(read_analysis_copy(str(folder))["ledger"]["feature"]) >= set(read.bundle.features)
@@ -134,6 +199,26 @@ DAMAGES = {
         _drop_last_final_feature,
         ValueError,
         "final_features are not the bundle's",
+    ),
+    "another run's run.json of the same config": (
+        partial(_change_json, "run.json", ("run_id",), "r999"),
+        ValueError,
+        "run.json is of the run r999, training.json of r",
+    ),
+    "a run.json of other resolved inputs": (
+        partial(_change_json, "run.json", ("resolved_input_hash",), "0" * 64),
+        ValueError,
+        "pieces of different runs",
+    ),
+    "a training.json of another model": (
+        partial(_change_json, "training/training.json", ("summary", "model_hash"), "0" * 12),
+        ValueError,
+        "the bundle belongs to another run",
+    ),
+    "a training.json without the model it records": (
+        partial(_change_json, "training/training.json", ("summary", "model_hash"), MISSING),
+        ValueError,
+        r"lacks the keys \['summary/model_hash'\]",
     ),
     "a missing training table": (
         partial(_remove, "training/tables/selection.parquet"),

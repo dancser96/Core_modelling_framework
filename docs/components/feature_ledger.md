@@ -229,7 +229,9 @@ The hold-out rule is [feature checks](feature_checks.md)'s (D-134); in short:
   same outcome (D-043).
 - **Final features** = `resolve_features` (candidates − lineage − unsupported − excluded − held)
   minus Training's automated drops; a feature with a `keep` is never dropped automatically. The
-  **feature signature** is the hash of the final list, and the model bundle freezes the list.
+  model bundle freezes the list. The **feature signature** a sign-off covers is the hash of the
+  final features in the model's order, each with its kind, declared level order and monotone
+  direction ([model bundle](model_bundle.md#the-hashes)).
 
 ### The artifact
 - `ledger.parquet`: the stored columns above (identity, EDA, checks); `flags`, `notes` and
@@ -266,11 +268,10 @@ bundle](model_bundle.md#the-run-folder)).
 4. **Evaluation never rewrites it.** Its per-feature numbers (the test contribution shares, the
    unseen and null shares on test and validation) are a table of its own under `evaluation/`,
    joined when the report is drawn ([evaluation](evaluation.md)).
-5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (5: the `unused`
-   rule's columns),
-   `framework_version`, `written_at`, `run_id`, `data_definition_hash` and `analysis` (the run
-   tokens of the EDA and Feature Checks runs the run paired with); `read_run_ledger` refuses
-   another version, as for the ledger file.
+5. **The sidecar**, `_ledger_run.json`, holds `ledger_run_schema_version` (6: the sidecar
+   without `analysis`; `run.json` holds the run tokens, [model bundle](model_bundle.md#runjson)),
+   `framework_version`, `written_at`, `run_id` and `data_definition_hash`. `read_run_ledger`
+   refuses another version, as for the ledger file.
 
 | Group | Column | Type | Meaning |
 |---|---|---|---|
@@ -399,7 +400,7 @@ def read_run_ledger(run_folder: str) -> pd.DataFrame: ...
   pruning is off. The wrong-sign warning is built from the sign-off table, which applies the same rule
   (`monotone_agrees`), by `wrong_sign_warnings` ([training](training.md#trainings-warnings)).
 - `save_run_ledger` refuses columns other than `LEDGER_RUN_COLUMNS` in order, and a `meta` other
-  than `run_id`, `data_definition_hash` and `analysis`. `read_run_ledger` refuses a missing sidecar
+  than `run_id` and `data_definition_hash`. `read_run_ledger` refuses a missing sidecar
   and another `ledger_run_schema_version` before it reads the parquet.
 
 - `create_ledger` writes the identity columns: an unsupported column's kind is `unsupported`, a

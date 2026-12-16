@@ -2,6 +2,64 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-16 — Step 2, the EDS's first remarks: the sign-off is the last word, a lighter `register`
+- The remarks and both rounds of answers verbatim: `m2_4_bank_build/answers.md` → Review 2.
+- Q878 settled the other way round from its default: `register` refuses a run when an
+  `exclude` or an open flag on one of its final features is later than the sign-off in force
+  (the signer has not seen it); signing off again registers it as trained. Decisions between
+  training and the sign-off stay named in the printout, the record and the card (D-142 (a)).
+- Q879: the default (the signature does not cover an unordered categorical's coding or kept
+  levels). Q880: the refusal of a categorical of mixed value types stays.
+- The EDS: scoring a registered model on an updated framework matters from 1.0, since use
+  cases stall after an MVP and are picked up later. Recorded as a 1.0 requirement: every
+  registered version is read and scored by every later framework version (D-047, D-143 (a),
+  the roadmap's 1.0 hardening). 0.x keeps the refusal of another major or minor number.
+- `register` made lighter on the EDS's word: the check of the staged copy against the gate's
+  reads is dropped; the read-back of the copy before the rename and the recovery of a lost
+  entry stay. `lifecycle.md` → Limits names the case the check guarded.
+- The EDS tries the functionality after the last stage: the "To try" lists stay in the review
+  guides, and the plan's m4.5 gathers them.
+- Tests: the 79 the stopped full run had not reached, with the changed `register` and card
+  tests (ten files and `test_code_rules`): 143 passed in 10 minutes. After the last edit (the
+  wording of the framework-version refusal): `test_register`, `test_versions` and
+  `test_code_rules`, 35 passed; `ruff check .` clean. With the stopped run's 1,417 every test
+  of the suite has passed on this step's code, though not in one run; the four families' slow
+  test has not run in this step.
+- A `code-reviewer` on the sign-off rule found one false refusal: the rule compared entry
+  numbers, and a Feature Checks rerun writes a finding's flag again whenever another feature
+  joins or leaves it, so a feature the signer had seen held looked new. `register` now
+  compares states (not excluded at the sign-off, or held for a finding that did not hold it
+  then). The rest was sound: the gate's sign-off is the latest in force, a `revert` cannot
+  mislead the comparison, the three ways out work. After the fix: `test_register` and
+  `test_code_rules`, 27 passed; `ruff check .` clean. Findings: `review_2.md` §4.
+
+### 2026-12-15 — M2.4 major step 2 built: the records and `register`
+- The EDS asked for step 2 after review 1. State per piece: `worknotes/handovers/m2-4-s2.md`;
+  the review guide: `m2_4_bank_build/review_2.md`.
+- Built: the target rule `flag_goes_down` and a NaN target as no label; `product` and
+  `activity`; no travelling file names a run (manifest 2, encoder 2 with `raw_type`,
+  `bundle.json` 2, card 4, drift sidecar 3); the sign-off's signature over each final
+  feature's name, kind, level order and direction (`signed_features` in the entry); Training's
+  copy of the two reports and the one-page card; the pinned draws, the level-factor hash and
+  `definition.json`; the version store (`lifecycle/versions.py`); `register` with its record
+  (`register.py`, `record.py`); the CLI's `register`, `registered` and `init`.
+- Defaults A220–A236 (the plan's §11). Two change the frozen contract of a version: the
+  scoring reference's per-feature shares are the test split's, not train's after sampling
+  (A224), and the registered card lists the decisions made after the sign-off (A225).
+- Reviews: a `code-reviewer` per piece (three blocking findings fixed: an old sign-off that
+  still covered a run, a lost-entry recovery that matched on the model hash alone, a staged
+  copy not checked against the gate's reads); the ML auditor (safe; A224, A225) and
+  `compat-guardian` (EDA 6, Feature Checks 5, Evaluation 5: older reports name runs), each
+  finding checked by a second agent; the `silent-failure-hunter` (three high: a published
+  version could end without its log entry and without a word, in two ways, and the advice for
+  a damaged version led nowhere); a `code-reviewer` on the fix round (no blocker, eight
+  suggestions applied).
+- Open for the EDS: Q878 (should `register` refuse a run with a decision later than its
+  sign-off; default no), Q879 (should the signature cover an unordered categorical's coding
+  and kept levels; default no), Q880 (keep the refusal of a categorical of mixed value types;
+  default yes).
+- The 5-hour limit stopped two Opus agents at about 18:00; both were resumed after the reset.
+
 ### 2026-12-15 — Two workflow changes after step 1, and review 1's first remarks
 - `/efficiency` after step 1: the Fable share was 59% against the 25–30% ceiling, 52% of it
   the main thread. The EDS asked for both changes proposed:

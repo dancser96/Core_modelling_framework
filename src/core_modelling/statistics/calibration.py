@@ -6,10 +6,12 @@ logistic regressions, on the margin and on the two logs of p = sigmoid(m); the l
 the margin through `log_expit`, as `apply_calibration` forms them, so the fit and the
 application agree bit for bit. The prior-shift offset undoes negative downsampling. The level
 factor sets a regression model's level, with a client bootstrap interval whose weights come
-from a hash of the client, so a client's rows move together and a rerun draws the same
-interval. Pure numpy, scipy, pandas and scikit-learn: no config, no Spark.
+from SHA-256 of the client and a fixed integer mix per replicate, so a client's rows move
+together and a rerun, on any machine or library version, draws the same interval. Pure numpy,
+scipy, pandas and scikit-learn: no config, no Spark.
 """
 
+import hashlib
 import warnings
 
 import numpy as np
@@ -24,6 +26,10 @@ from sklearn.linear_model import LogisticRegression
 UNPENALISED = {"C": 1e12, "solver": "newton-cholesky", "tol": 1e-10, "max_iter": 100}
 BOOTSTRAP_REPLICATES = 200
 BOOTSTRAP_SALT = "level_factor"  # part of the hashed text: another use of the hash draws anew
+# SplitMix64's increment (2⁶⁴ over the golden ratio) and its two multipliers (Steele, Lea and
+# Flood 2014)
+SPLITMIX_GAMMA = 0x9E3779B97F4A7C15
+SPLITMIX_MULTIPLIERS = (0xBF58476D1CE4E5B9, 0x94D049BB133111EB)
 # Poisson(1)'s CDF, 1.0 in float64 from 18 on: searching it inverts the CDF as `poisson.ppf`
 # does, about twenty times faster on a replicate's clients.
 POISSON_CDF = poisson.cdf(np.arange(30), 1.0)
@@ -133,11 +139,11 @@ def level_factor(
             "client's rows together, so every row needs its client"
         )
     totals = rows.groupby("client", sort=True)[["y", "predicted"]].sum()
-    text = pd.Series(totals.index).astype(str)  # once: a replicate only appends its number
+    keys = _client_keys(pd.Series(totals.index).astype(str))  # once: a replicate only mixes
     y_totals, predicted_totals = totals["y"].to_numpy(), totals["predicted"].to_numpy()
     observed, predicted = np.empty(replicates), np.empty(replicates)
     for replicate in range(replicates):
-        weights = _client_weights(text, replicate)
+        weights = _client_weights(keys, replicate)
         observed[replicate], predicted[replicate] = weights @ y_totals, weights @ predicted_totals
     zero = int((predicted == 0).sum())
     low = high = np.nan
@@ -152,15 +158,39 @@ def level_factor(
     }
 
 
-def _client_weights(clients: pd.Series, replicate: int) -> np.ndarray:
-    """One Poisson(1) weight per entry of `clients` (the client ids as text) in bootstrap
-    `replicate`: pandas' fixed hash of the text `client:replicate:salt`, its top 53 bits as a
-    uniform in (0, 1), through Poisson's inverse CDF. A weight depends on its client and
-    replicate alone, so a client's rows share it and a rerun on any set of clients draws it
-    again."""
-    text = clients + f":{replicate}:{BOOTSTRAP_SALT}"
-    hashed = pd.util.hash_pandas_object(text, index=False).to_numpy()
-    uniform = ((hashed >> np.uint64(11)).astype(np.float64) + 0.5) / 2.0**53
+def _client_keys(clients: pd.Series) -> np.ndarray:
+    """Each client's key as a uint64: the first eight bytes, big-endian, of SHA-256 of the UTF-8
+    text `client:BOOTSTRAP_SALT` (`clients` holds the ids as text). SHA-256 is the same on every
+    machine and version, where pandas' hash promises no stability."""
+    salt = f":{BOOTSTRAP_SALT}"
+    digests = (hashlib.sha256((client + salt).encode()).digest()[:8] for client in clients)
+    return np.frombuffer(b"".join(digests), dtype=">u8").astype(np.uint64)
+
+
+def _splitmix64(states: np.ndarray, step: int) -> np.ndarray:
+    """SplitMix64's output number `step` (from 1) from each uint64 state: the state plus `step`
+    increments, through the generator's fixed mix, in uint64 arithmetic (modulo 2⁶⁴)."""
+    first, second = (np.uint64(multiplier) for multiplier in SPLITMIX_MULTIPLIERS)
+    z = states + np.uint64(step * SPLITMIX_GAMMA % 2**64)
+    z = (z ^ (z >> np.uint64(30))) * first
+    z = (z ^ (z >> np.uint64(27))) * second
+    return z ^ (z >> np.uint64(31))
+
+
+def _client_weights(keys: np.ndarray, replicate: int) -> np.ndarray:
+    """One Poisson(1) weight per client key (`_client_keys`) in bootstrap `replicate`:
+    SplitMix64's output number `replicate + 1` from the key, its top 53 bits as a uniform in
+    (0, 1] (the top value rounds to 1.0, which the inverse CDF's tail holds), through Poisson's
+    inverse CDF.
+
+    Poisson(1) weights, independent across clients, are the Poisson bootstrap: the ordinary
+    bootstrap's count of a client tends to Poisson(1) as the clients grow, and independence
+    lets a weight depend on its own client alone, so a client's rows share it and a rerun on any
+    set of clients draws it again. A client's weights over the replicates are SplitMix64's
+    stream from its key, which passes BigCrush, so they behave as independent draws; the keys
+    are SHA-256 bits, so two clients' streams are unrelated."""
+    mixed = _splitmix64(keys, replicate + 1)
+    uniform = ((mixed >> np.uint64(11)).astype(np.float64) + 0.5) / 2.0**53
     return np.searchsorted(POISSON_CDF, uniform).astype(np.float64)
 
 

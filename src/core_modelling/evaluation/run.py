@@ -18,15 +18,16 @@ docs/components/evaluation.md "How one run flows".
    from them per stratum), its metric tables with intervals, each ranking baseline's metric
    rows on its own cells, and the baselines comparison.
 4. The drift reference from every scored test row and the `analysis/` copy, written with its
-   sidecar (`_drift_reference.json`: its version, the run and the model hash).
+   sidecar (`_drift_reference.json`: its version and the model hash).
 5. The explanation tables on seeded test samples: contributions, the feature table,
    permutation importance per redundancy cluster, partial dependence and ICE, and the effects
    beside EDA's lift; beside them Training's tables the report draws, so `evaluation/` renders
    alone.
 6. Write `evaluation/` whole (its json, assembled by `records/meta.py`, tables, the report from
-   `views/core.py` and `views/explain.py`, the model card from `records/card.py`, and the
-   scores table), then the audit log's `run` entry with the validation period it scored, unless an
-   entry already records the same run, period and resolved input.
+   `views/core.py` and `views/explain.py`, the model card from `records/card.py` with its page
+   and its one-page form, and the scores table), then the audit log's `run` entry with the
+   validation period it scored, unless an entry already records the same run, period and
+   resolved input.
 
 It orchestrates only: every statistic is in the modules it calls. Nothing here is fitted or
 chosen on test or validation (`CLAUDE.md` §4.4): the single feature comes from the per-run
@@ -103,7 +104,7 @@ from core_modelling.evaluation.records.drift_reference import (
 )
 from core_modelling.evaluation.records.meta import Opened, build_result
 from core_modelling.evaluation.views.report import check_skip_views, render_views
-from core_modelling.reporting.card import render_card
+from core_modelling.reporting.card import render_card, render_card_page
 from core_modelling.run_artifacts import (
     CARRIED_TABLES,
     TRAINING_DROP_REFIT,
@@ -392,18 +393,19 @@ def _stored_cells(split: pd.DataFrame, strata: dict[str, pd.DataFrame]) -> pd.Da
 
 def _write(result: StageResult, request: Request, opened: Opened, staged: str, card: dict) -> None:
     """Step 6: `evaluation/` written whole in one `write_stage` (its tables; among the texts
-    `report.html` from the views already built, the model card as `model_card.json` and
-    `model_card.html`, and the drift reference's sidecar; the staged scores moved in as
-    `scores/`; `evaluation.json` is the commit marker), then the audit log's `run` entry with
-    the run and the validation period scored (`_record_run_entry`)."""
+    `report.html` from the views already built, the model card as `model_card.json`,
+    `model_card.html` and `model_card_page.html`, and the drift reference's sidecar; the staged
+    scores moved in as `scores/`; `evaluation.json` is the commit marker), then the audit log's
+    `run` entry with the run and the validation period scored (`_record_run_entry`)."""
     resolved, folder = opened.resolved, models_dir(request.env, opened.resolved, opened.run,
                                                     "evaluation")  # fmt: skip
     decisions = show_decisions(request.cfg, request.entity, request.env)
-    sidecar = drift_reference_sidecar(opened.run, opened.read.bundle.model_hash)
+    sidecar = drift_reference_sidecar(opened.read.bundle.model_hash)
     texts = {"report.html": render_views(result.views, result.meta, resolved, result.log,
                                          decisions),
              "model_card.json": json.dumps(card, indent=2, allow_nan=False),
              "model_card.html": render_card(card),
+             "model_card_page.html": render_card_page(card),
              DRIFT_REFERENCE_FILE: json.dumps(sidecar, indent=2)}  # fmt: skip
     result.paths = write_stage(result, folder, "evaluation", texts=texts,
                                folders={SCORES_FOLDER: staged})  # fmt: skip

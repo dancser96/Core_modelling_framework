@@ -15,7 +15,7 @@ import pytest
 from scipy.special import expit
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.model.encoder import encode_frame, fit_encoder
+from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION, encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
 from core_modelling.run_artifacts import BASE_COLUMN, DROP_REFIT_COLUMNS
 from core_modelling.statistics.losses import fold_losses
@@ -106,7 +106,7 @@ def _level(table: pd.DataFrame, level: str) -> pd.DataFrame:
 def _numeric_encoder(names: list[str]) -> dict:
     """An encoder of numerics only."""
     return {
-        "schema_version": 1,
+        "schema_version": ENCODER_SCHEMA_VERSION,
         "unordered": "native",
         "min_level_client_count": 2,
         "features": [{"name": name, "kind": "numeric"} for name in names],

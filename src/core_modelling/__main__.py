@@ -3,9 +3,11 @@ stages, and `run <config> --stages evaluation --run r007` evaluates a named run;
 <config> --entity E --reason R …` appends one decision to the audit log (D-125), e.g. `--keep
 F… --findings S…`, or the feature sign-off with `--sign-off --run r007`; `runs
 <config> --entity E` lists the use case's runs and `show-run <config> --entity E --run r007`
-shows one (D-139); `check` runs the environment check and exits non-zero when a check failed
-(D-144). Parsing only; the logic is `run`, `record_decision`, `sign_off`, `list_runs`, `show_run`
-and `check_environment`.
+shows one (D-139); `register <config> --entity E --run r007 [--note TEXT]` publishes a signed-off
+run as the next registered version and `registered [use_case…]` lists the versions on the shared
+root; `check` runs the environment check and exits non-zero when a check failed (D-144). Parsing
+only; the logic is `run`, `record_decision`, `sign_off`, `list_runs`, `show_run`, `register`,
+`list_registered` and `check_environment`.
 """
 
 import argparse
@@ -18,8 +20,10 @@ from core_modelling.config.audit_log import record_decision
 from core_modelling.config.identities import short
 from core_modelling.environment import get_spark_session, load_environment, models_dir
 from core_modelling.environment_check import check_environment
+from core_modelling.lifecycle import list_registered, register
 from core_modelling.run import DEFAULT_STAGES, STAGES, run
 from core_modelling.runs import list_runs, show_run, sign_off
+from core_modelling.use_case_init import init_use_case
 
 ENV_HELP = "the environment file (else $CORE_MODELLING_ENVIRONMENT)"
 # The decision operands `--sign-off` takes none of: a sign-off is its own entry (D-125 (c)).
@@ -57,8 +61,32 @@ def _add_decide(commands: argparse._SubParsersAction) -> None:
     decide.add_argument("--env", help=ENV_HELP)
 
 
+def _add_init(commands: argparse._SubParsersAction) -> None:
+    """The `init` subcommand: a new use case's folder, from the clone."""
+    init = commands.add_parser("init", help="copy the guided notebooks and the config template")
+    init.add_argument("folder", help="the use case's folder (created when absent)")
+    init.add_argument("--config", required=True, help="the config's name: <folder>/<config>.yml")
+
+
+def _add_register(commands: argparse._SubParsersAction) -> None:
+    """The `register` and `registered` subcommands: a signed-off run published as a version,
+    and the registered versions listed."""
+    publish = commands.add_parser("register", help="publish a signed-off run as a version")
+    publish.add_argument("config", help="the use-case config file")
+    publish.add_argument("--entity", required=True)
+    publish.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
+    publish.add_argument("--note", help="one line of text the version's record keeps")
+    publish.add_argument("--env", help=ENV_HELP)
+    listing = commands.add_parser("registered", help="list the versions on the shared root")
+    listing.add_argument(
+        "use_case", nargs="*", help="the use cases to list (default: every one on the shared root)"
+    )
+    listing.add_argument("--env", help=ENV_HELP)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    """The parser: the subcommands `run`, `decide`, `runs`, `show-run` and `check`."""
+    """The parser: the subcommands `run`, `decide`, `runs`, `show-run`, `register`,
+    `registered`, `check` and `init`."""
     parser = argparse.ArgumentParser(prog="python -m core_modelling")
     commands = parser.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("run", help="run the stages of a use case")
@@ -79,8 +107,10 @@ def _build_parser() -> argparse.ArgumentParser:
         command.add_argument("--entity", required=True)
         command.add_argument("--env", help=ENV_HELP)
     show.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
+    _add_register(commands)
     check = commands.add_parser("check", help="check the workspace against the environment file")
     check.add_argument("--env", help=ENV_HELP)
+    _add_init(commands)
     return parser
 
 
@@ -126,6 +156,25 @@ def _decide(args: argparse.Namespace) -> None:
     print(f"entry {entry.seq}: {entry.op} by {entry.by.id}")
 
 
+def _register(args: argparse.Namespace) -> None:
+    """Register the run; `register` prints the version and where it is."""
+    cfg, env = load_config(args.config), load_environment(args.env)
+    register(cfg, args.entity, env, get_spark_session(env), args.run, args.note)
+
+
+def _registered(args: argparse.Namespace) -> None:
+    """Print the registered versions of the named use cases, or of every one on the shared root."""
+    env = load_environment(args.env)
+    table = list_registered(env, get_spark_session(env), args.use_case or None)
+    asked = f" of {', '.join(args.use_case)}" if args.use_case else ""
+    root = env.roots.shared or env.roots.data
+    print(
+        table.to_string(index=False)
+        if len(table)
+        else f"no registered versions{asked} under {root}"
+    )
+
+
 def _check(args: argparse.Namespace) -> None:
     """Print the environment check's table in full; exit 1 when any check failed. A session
     that differs from the file, or a `roots.shared` without a scheme on a non-disk default
@@ -138,8 +187,8 @@ def _check(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Parse the arguments and run the stages, record the decision, list or show runs, or check
-    the environment."""
+    """Parse the arguments and run the stages, record the decision, list or show runs, register
+    a run or list the versions, or check the environment."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":
@@ -151,8 +200,15 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "decide":
         _check_sign_off(parser, args)
         _decide(args)
+    elif args.command == "register":
+        _register(args)
+    elif args.command == "registered":
+        _registered(args)
     elif args.command == "check":
         _check(args)
+    elif args.command == "init":
+        for path in init_use_case(args.folder, args.config):
+            print(f"wrote {path}")
     else:
         cfg, env = load_config(args.config), load_environment(args.env)
         if args.command == "show-run":

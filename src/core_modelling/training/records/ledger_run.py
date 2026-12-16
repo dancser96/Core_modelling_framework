@@ -319,14 +319,14 @@ def client_noise_warnings(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> 
 
 
 def _sidecar(meta: dict) -> dict:
-    """`_ledger_run.json`'s content: the version stamp, the `run_id`, the data-definition hash and
-    `analysis`, the EDA and Feature Checks run tokens the run paired with."""
-    keys = {"run_id", "data_definition_hash", "analysis"}
+    """`_ledger_run.json`'s content: the version stamp, the `run_id` and the data-definition
+    hash; the EDA and Feature Checks run tokens are `run.json`'s (`analysis`) alone."""
+    keys = {"run_id", "data_definition_hash"}
     missing, other = sorted(keys - set(meta)), sorted(set(meta) - keys)
     if missing or other:
         raise ValueError(
-            f"save_run_ledger's meta holds run_id, data_definition_hash and analysis; it lacks "
-            f"{missing} and may not set {other}"
+            f"save_run_ledger's meta holds run_id and data_definition_hash; it lacks {missing} "
+            f"and may not set {other}"
         )
     return {
         "ledger_run_schema_version": LEDGER_RUN_SCHEMA_VERSION,

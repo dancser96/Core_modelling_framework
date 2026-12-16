@@ -6,7 +6,8 @@ null is ignored unless nothing can be compared (SQL semantics), and the target i
 unit lacks a period of the window (the panel edge, a leaver, a gap). A weekly and a daily panel
 with explicit dates check that the window counts the config's period, a missing one a gap.
 Hand-made sources written to parquet check what `load_targets` refuses: a target column of the
-wrong type or values, and periods missing from the target source.
+wrong type or values, and periods missing from the target source; and that a NaN in the target
+column is no label, like a null, on both tasks and both routes (Q875).
 On the unit preset, the built flag targets equal the oracle's `realised_target` on the rows the
 oracle deems eligible, nulls included, and the conversions per period its acquisitions. The
 summary shows the labels up to the window's last period, the `all` row's over the window.
@@ -37,6 +38,7 @@ from core_modelling.tasks import TASK_SPECS
 from synthetic.truth.oracle import realised_target
 
 MISSING = "no row"  # the unit has no row that period
+NAN = float("nan")
 FIRST = (2024, 11)  # hand-made panels start here, so they cross a year end
 # With w = 3, the hand-made target source must have FIRST … 2025-06: eight months.
 SHORT_TIME = {
@@ -190,6 +192,29 @@ def test_flag_goes_up_compares_t_with_the_window(
     assert _targets(targets, "null_in_window") == {"a": [held_null, None, None, None]}
 
 
+@pytest.mark.parametrize(
+    "series, expected",
+    [
+        ([1, 1, 0, 1], [1, None, None, None]),
+        ([1, 1, 1, 1], [0, None, None, None]),
+        ([0, 0, 1, 0], [0, None, None, None]),  # a non-holder at t, the mirror of a holder
+        ([None, 1, 0, 0], [None, None, None, None]),
+        ([1, None, None, None], [None, None, None, None]),
+        ([1, 1, MISSING, 0], [None, None, MISSING, None]),
+    ],
+    ids=["goes down", "stays up", "non-holder", "null at t", "no forward flag known",
+         "no row in the window"],
+)  # fmt: skip
+def test_flag_goes_down_mirrors_flag_goes_up(
+    spark: SparkSession, cc_config: UseCaseConfig, series: list, expected: list
+) -> None:
+    """The target at t from the values t … t+3 with w = 3: 1 when the flag is 1 at t and 0 in
+    some window period, 0 otherwise, null when the flag at t or every window flag is null, or a
+    window period has no row."""
+    cfg = _variant(cc_config, rule="flag_goes_down", column="value")
+    assert _targets(build_targets(_panel(spark, {"a": series}), cfg)) == {"a": expected}
+
+
 def test_forward_sum_skips_nulls(spark: SparkSession, cc_config: UseCaseConfig) -> None:
     """The sum over t+1 … t+w, nulls skipped, null when the whole window is; t's own never
     enters."""
@@ -280,13 +305,12 @@ def test_boolean_flag_reads_as_0_1(
     [
         ("binary", "value", ["N", "Y"], "string", TypeError, "'value' is string, not a 0/1 flag"),
         ("binary", "value", [1, 2, 2, 2], "int", ValueError, r"only 0, 1 and nulls.*e\.g\. \[2\]"),
-        ("binary", "value", [0.0, float("nan")], "double", ValueError, r"e\.g\. \[nan\]"),
+        ("binary", "value", [0.0, NAN, 2.0], "double", ValueError, r"e\.g\. \[2\.0\]"),
         ("regression", "value", ["1.5"], "string", TypeError, "'value' is string, not numeric"),
-        ("regression", "value", [1.5, float("nan")], "double", ValueError, "'value' holds NaN"),
         ("binary", "other", [0, 1], "int", ValueError, r"no target column 'other'; its columns: "
          r"\['unit_id', 'period', 'value'\]"),
     ],
-    ids=["string flag", "flag 2", "NaN flag", "string amount", "NaN amount", "missing column"],
+    ids=["string flag", "flag 2", "double flag 2", "string amount", "missing column"],
 )  # fmt: skip
 def test_target_column_the_task_cannot_read_is_refused(
     spark: SparkSession,
@@ -305,6 +329,73 @@ def test_target_column_the_task_cannot_read_is_refused(
     rule = {"binary": "flag_goes_up", "regression": "forward_sum"}[task]
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column=column)
     with pytest.raises(error, match=f"'retail_holdings'.*{message}"):
+        load_targets(cfg, "entity_a", env, spark)
+
+
+@pytest.mark.parametrize(
+    "task, rule, values",
+    [
+        ("binary", "flag_goes_up", [0.0, NAN, 1.0, 1.0, 0.0, NAN, 0.0, 0.0]),
+        ("regression", "forward_sum", [1.5, NAN, 0.0, 2.0, NAN, 3.0, 1.0, 0.0]),
+        ("binary", None, [0.0, NAN, 1.0, 0.0, 1.0, NAN, None, None]),  # a tail NaN: no value
+        ("regression", None, [1.5, NAN, 0.0, 2.0, 3.0, NAN, None, None]),
+    ],
+    ids=["binary rule", "regression rule", "binary upstream", "regression upstream"],
+)
+def test_nan_target_is_no_label_like_a_null(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    cc_config: UseCaseConfig,
+    task: str,
+    rule: str | None,
+    values: list,
+) -> None:
+    """A few NaN among known values pass the column check, give exactly the targets a null in
+    their place gives (built by a rule or read as an upstream target) and are counted in the log
+    and in what the read prints, pointing upstream (Q875)."""
+    nulls = [None if value != value else value for value in values]  # NaN is not equal to itself
+    env = write_sources({"retail_holdings": _panel(spark, {"a": values}, "double"),
+                         "extract": _panel(spark, {"a": nulls}, "double")})  # fmt: skip
+    cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column="value")
+    with redirect_stdout(io.StringIO()) as printed:
+        built, log = load_targets(cfg, "entity_a", env, spark)
+    expected, _ = load_targets(_variant(cfg, task=task, targets="extract"), "entity_a", env, spark)
+    assert built.exceptAll(expected).count() == expected.exceptAll(built).count() == 0
+    assert log["nan_as_null"] == 2
+    assert (
+        "'retail_holdings': 2 of 8 rows hold NaN in the target column 'value' (25.00%), read as "
+        "no label like a null; a missing value should be null upstream" in printed.getvalue()
+    )
+
+
+@pytest.mark.parametrize("task, rule", [("binary", "flag_goes_up"), ("regression", "forward_sum")])
+def test_all_nan_target_fails_as_no_known_target(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    cc_config: UseCaseConfig,
+    task: str,
+    rule: str,
+) -> None:
+    """A target column of NaN only builds no known target, so the task's contract check fails
+    with its existing error."""
+    env = write_sources({"retail_holdings": _panel(spark, {"a": [NAN] * 8}, "double")})
+    cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column="value")
+    targets, _ = load_targets(cfg, "entity_a", env, spark)
+    with pytest.raises(ValueError, match=r"the target is constant.* 0 known rows"):
+        TASK_SPECS[task]["contract_checks"][0](targets, cfg)
+
+
+@pytest.mark.parametrize("task", ["binary", "regression"])
+def test_all_nan_upstream_target_fails_the_tail_check(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    cc_config: UseCaseConfig,
+    task: str,
+) -> None:
+    """A ready-made target of NaN only is read as all nulls, so the tail check finds no value."""
+    env = write_sources({"retail_holdings": _panel(spark, {"a": [NAN] * 8}, "double")})
+    cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=None, column="value")
+    with pytest.raises(ValueError, match=r"no value in 2025-03"):
         load_targets(cfg, "entity_a", env, spark)
 
 
@@ -493,23 +584,29 @@ def test_run_target_factory_summary(
     assert "the occurrences per period of cc_flag" in out
 
 
-def test_binary_occurrences_count_the_0_to_1_transitions(
-    spark: SparkSession, cc_config: UseCaseConfig
+@pytest.mark.parametrize(
+    "rule, event, counted",
+    [("flag_goes_up", "conversions", [1, 0, 0, 1]), ("flag_goes_down", "closures", [0, 1, 1, 0])],
+)
+def test_binary_occurrences_count_the_rule_own_changes(
+    spark: SparkSession, cc_config: UseCaseConfig, rule: str, event: str, counted: list
 ) -> None:
-    """A conversion is a 1 after a 0 at the previous consecutive period: a's two rises count, a
-    unit's first row never does (`first`), nor a 1 after a gap (`gap`); `flag_rows` counts the
-    1s. Both are filled up to the window's last + w (2025-03), null after it (2025-04); the
-    source's first period has no conversion count (no previous period)."""
-    cfg = _variant(cc_config, time=SHORT_TIME, rule="flag_goes_up", column="value")
+    """Each rule's own event (A210): a conversion is a 1 after a 0 at the previous consecutive
+    period (a's two rises), a closure a 0 after a 1 (`first`'s drop and a's first; its second
+    falls in 2025-04); a unit's first row never counts (`first`), nor a row after a gap
+    (`gap`); `flag_rows` counts the 1s. Both are filled up to the window's last + w (2025-03),
+    null after it (2025-04); the source's first period has no count (no previous period)."""
+    cfg = _variant(cc_config, time=SHORT_TIME, rule=rule, column="value")
     panel = {"a": [0, 1, 1, 0, 1, 0], "first": [1, 1, 0], "gap": [0, MISSING, 1, 1]}
     table = TASK_SPECS["binary"]["summarise_occurrences"](_panel(spark, panel), cfg)
+    assert table.columns.tolist() == ["period", event, "flag_rows"]
     assert table["period"].tolist() == ["2024-11", "2024-12", "2025-01", "2025-02", "2025-03",
                                         "2025-04"]  # fmt: skip
     measured, later = table.iloc[:-1], table.iloc[-1]
-    assert pd.isna(measured["conversions"].iloc[0])
-    assert measured["conversions"].iloc[1:].tolist() == [1, 0, 0, 1]
+    assert pd.isna(measured[event].iloc[0])
+    assert measured[event].iloc[1:].tolist() == counted
     assert measured["flag_rows"].tolist() == [1, 2, 2, 1, 1]
-    assert later[["conversions", "flag_rows"]].isna().all()
+    assert later[[event, "flag_rows"]].isna().all()
 
 
 def test_regression_occurrences_sum_the_amounts(

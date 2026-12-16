@@ -1,7 +1,7 @@
 """The client bootstrap's intervals on replicate cells (statistics/bootstrap.py): the interval
 covers the value, is wider than a row bootstrap when a client's rows move together, is numpy's
 quantiles of the replicates' values, and an undefined replicate gives no interval instead of a
-narrower one."""
+narrower one. One test, in real local Spark, pins Evaluation's client weights."""
 
 from functools import partial
 
@@ -9,14 +9,20 @@ import numpy as np
 import pandas as pd
 import pytest
 from cells_oracle import cells_from_rows
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 from scipy.special import expit
 
+from core_modelling.evaluation.metrics.cells import WEIGHT_SALT, client_weights
 from core_modelling.statistics.bootstrap import bootstrap_intervals, replicate_values
 from core_modelling.statistics.metrics import binary_metrics
 from core_modelling.statistics.score_cells import bin_quantiles
 from core_modelling.tasks import TASK_SPECS
 
 REPLICATES = 200
+# Evaluation's bootstrap weights of client 12345 in replicates 1 … 20, one digit each
+# (Spark 3.5.8)
+EVALUATION_WEIGHTS_PIN = "02131001110001011203"
 
 
 def _clustered_rows(clients: int = 2_000, periods: int = 6) -> pd.DataFrame:
@@ -130,3 +136,12 @@ def test_the_value_is_replicate_zeros_and_the_interval_the_others() -> None:
     assert pd.DataFrame(bounds).equals(pd.DataFrame(bootstrap_intervals(others, metric, 0.9, 2)))
     with pytest.raises(ValueError, match="no replicate-0 cells"):
         replicate_values(others, metric, 0.9, 2)
+
+
+def test_spark_evaluations_bootstrap_weights_are_pinned(spark: SparkSession) -> None:
+    """Evaluation's client weights are pinned, so an upgrade that changes `xxhash64` or the
+    inverse CDF fails here instead of moving every interval: one client's weights in 20
+    replicates."""
+    one = spark.createDataFrame([("12345",)], "unit_id string")
+    (weights,) = one.select(client_weights(F.col("unit_id"), 20, WEIGHT_SALT)).first()
+    assert "".join(map(str, weights)) == EVALUATION_WEIGHTS_PIN

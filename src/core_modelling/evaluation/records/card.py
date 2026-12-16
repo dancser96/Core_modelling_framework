@@ -9,8 +9,9 @@ those or from the resolved config: the card writes no sentence and parses none. 
 consideration is a stage, a code and its values: Evaluation's and Training's warning records
 copied without their sentences, and the moved validation period, which only the audit log
 records. Sign-off and lifecycle stay empty until `decide` and `register` fill them
-(M2.4); the registered model key, the parent run of a refit and its metrics are None until
-then. `reporting/card.py` renders the dict.
+(M2.4); the registered model key is None until then. The card names no run: it is copied into
+a registered version, and run numbers are counted per workspace, so the model is named by its
+hashes and the day it was trained. `reporting/card.py` renders the dict.
 """
 
 import math
@@ -156,23 +157,25 @@ def _check_evaluation(run: dict, meta: dict, bundle: Bundle, config_hash: str) -
 def _details(
     run: dict, bundle: Bundle, manifest: dict, meta: dict, resolved: UseCaseConfig
 ) -> dict:
-    """Who and what the model is: the model key (None until register), the run, the family and
-    library versions, the framework versions (Training's, and the card's: the framework version
-    that writes it), the hashes, the EDA and Feature Checks runs and the dates."""
+    """Who and what the model is: the model key (None until register), the use case with the
+    config's `product` and `activity` labels (Evaluation's config: outside the resolved-input
+    hash, so a label set after training reaches the card here), the family and library
+    versions, the framework versions (Training's, the bundle's own from its manifest, and the
+    card's: the framework version that writes it), the hashes, the EDA and Feature Checks runs
+    and the dates; never the run's number."""
     hashes = ("model_hash", "recipe_hash", "feature_signature", "config_hash",
               "data_definition_hash", "resolved_input_hash", "hash_version")  # fmt: skip
     return {
         "model_key": None,
         "use_case": run["use_case"],
+        "product": resolved.product,
+        "activity": resolved.activity,
         "domain": resolved.domain,
         "entity": run["entity"],
         "task": bundle.task,
-        "run_id": run["run_id"],
-        "parent_run": None,
-        "parent_metrics": None,
         "family": bundle.family,
         "library_versions": bundle.content["library_version"],
-        "framework_versions": {"training": run["framework_version"], "card": __version__},
+        "framework_versions": {"training": manifest["framework_version"], "card": __version__},
         "hashes": {**{key: manifest[key] for key in hashes},
                    "evaluation_config_hash": meta["config_hash"]},
         "analysis_runs": run["analysis"],

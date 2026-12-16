@@ -43,7 +43,7 @@ LARGE_WINDOW_MODELS = ("claude-fable-5", "claude-opus-5", "claude-sonnet-5", "cl
 # Tokens, measured on the last request. Past it a compaction goes through without a checkpoint:
 # above it the second half of a build costs most (the EDS, 2026-11-24; it was 600k).
 CONTEXT_CEILING = 400_000
-NOTICE_AT = 250_000  # the gauge's one early line: checkpoint at the next boundary
+NOTICE_AT = 200_000  # the gauge's one early line: checkpoint at the next boundary
 URGENT_AT = 300_000  # `autoCompactWindow` in `.claude/settings.json`: compaction is held back
 TAIL_BYTES = 4_000_000  # of the transcript: holds the last response and its tool results
 

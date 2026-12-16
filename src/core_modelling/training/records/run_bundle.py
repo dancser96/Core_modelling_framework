@@ -27,7 +27,6 @@ SELF_CHECK_ROWS = 1000  # the train rows the reloaded bundle must score as the m
 def write_run_bundle(
     folder: str,
     resolved: UseCaseConfig,
-    run: str,
     data: TrainData,
     search: Search,
     final: FinalModel,
@@ -38,17 +37,17 @@ def write_run_bundle(
     """Write the run's bundle into `folder` (`write_bundle` checks all of it first), then check
     it as reloaded (`_check_reloaded`); returns the manifest. `train` is the collected train
     frame on `data`'s rows, `final` the model fitted on every train row."""
-    content, identity = _bundle_content(resolved, run, data, search, calibration)
+    content, identity = _bundle_content(resolved, data, search, calibration)
     write_bundle(folder, search.family, final.booster, content, identity)
     _check_reloaded(folder, train, data, search.family, final, calibration, resolved.task, threads)
     return json.loads((local_path(folder) / MANIFEST_FILE).read_text())
 
 
 def _bundle_content(
-    resolved: UseCaseConfig, run: str, data: TrainData, search: Search, calibration: dict
+    resolved: UseCaseConfig, data: TrainData, search: Search, calibration: dict
 ) -> tuple[dict, dict]:
     """`(content, identity)` of `write_bundle`: the task, the final features, the encoder, the
-    calibration and the recipe; the run and the hashes it was trained under."""
+    calibration and the recipe; the hashes the run was trained under, never its number."""
     housekeeping, sampling = resolved.housekeeping, resolved.training.sampling
     final = list(data.X.columns)
     recipe = {
@@ -65,7 +64,7 @@ def _bundle_content(
     }
     content = {"task": resolved.task, "features": final, "encoder": data.encoder,
                "calibration": calibration, "recipe": recipe}  # fmt: skip
-    identity = {"run_id": run, "data_definition_hash": housekeeping["data_definition_hash"],
+    identity = {"data_definition_hash": housekeeping["data_definition_hash"],
                 "config_hash": housekeeping["config_hash"],
                 "resolved_input_hash": housekeeping["resolved_input_hash"]}  # fmt: skip
     return content, identity

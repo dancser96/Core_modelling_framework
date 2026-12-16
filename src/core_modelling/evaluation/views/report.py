@@ -17,6 +17,7 @@ the report and adds the stage's log (`log.json`) and the audit log's entries. Th
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
+from core_modelling.config.identities import short
 from core_modelling.evaluation.views.core import (
     capture_view,
     curves_view,
@@ -137,9 +138,12 @@ def render_views(
 ) -> str:
     """Views already built (`report_views`) as one self-contained HTML page: the summary, the
     core and the extended views, each a subsection under its title, then the appendix from the
-    stage's `log` and the audit log's entries (`decisions`)."""
+    stage's `log` and the audit log's entries (`decisions`). The title names the use case, the
+    entity, the model's short hash and the day it was trained, never the run's number: the page
+    is copied into a registered version."""
     sections = [(VIEWS[ALWAYS]["title"], views[ALWAYS]), ("Core", _titled(views, "core")),
                 ("Extended", _titled(views, "extended")),
                 ("Appendix", _appendix(meta, resolved, log, decisions))]  # fmt: skip
-    title = f"Evaluation: {resolved.use_case} run {meta['run_id']} ({meta['entity']})"
+    title = (f"Evaluation: {resolved.use_case} on {meta['entity']}, model "
+             f"{short(meta['model_hash'])} trained {meta['trained_at'][:10]}")  # fmt: skip
     return render_report(title, [(heading, blocks) for heading, blocks in sections if blocks])

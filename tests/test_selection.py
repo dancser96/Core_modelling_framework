@@ -18,7 +18,12 @@ from sklearn.metrics import roc_auc_score
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.model.calibration import uncalibrated
-from core_modelling.model.encoder import encode_frame, fit_encoder, select_encoder
+from core_modelling.model.encoder import (
+    ENCODER_SCHEMA_VERSION,
+    encode_frame,
+    fit_encoder,
+    select_encoder,
+)
 from core_modelling.model.families import FAMILIES
 from core_modelling.run_artifacts import PRUNE_DRAWS, PRUNE_HITS
 from core_modelling.statistics.concordance import concordance_se
@@ -240,7 +245,8 @@ def test_the_floor_runs_before_the_cluster_rule(
     })  # fmt: skip
     monkeypatch.setattr(selection, "train_statistics", lambda *arguments: statistics)
     X = pd.DataFrame({"loud": [0.0, 1.0], "steady": [1.0, 0.0]})
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 2,
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 2,
                "features": [{"name": name, "kind": "numeric"} for name in names]}  # fmt: skip
     analysis = pd.DataFrame({"feature": names, "cluster": pd.array([1, 1], dtype="Int64")})
     cfg = make_cfg(cluster=True, floor_z=2.0, prune=False)
@@ -278,7 +284,8 @@ def _pattern_screen(
     })  # fmt: skip
     monkeypatch.setattr(selection, "train_statistics", lambda *arguments: statistics)
     X = pd.DataFrame(0.0, index=[0, 1], columns=names)
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 2,
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 2,
                "features": [{"name": name, "kind": "numeric"} for name in names]}  # fmt: skip
     analysis = pd.DataFrame({"feature": names, "cluster": pd.array(cluster, dtype="Int64")})
     cfg = make_cfg(cluster=True, floor_z=floor_z, prune=False)
@@ -421,7 +428,8 @@ def _rare_frame(task: str, effect: float) -> tuple[pd.DataFrame, pd.DataFrame, d
     if PANEL_OF[task] == "regression":
         target = target * np.exp(1.0 + 0.3 * real[:, 0])
     X = pd.DataFrame(real, columns=RARE_NAMES[:7]).assign(rare=rare)
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 2,
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 2,
                "features": [{"name": name, "kind": "numeric"} for name in RARE_NAMES]}  # fmt: skip
     return X.assign(target=target, cv_fold=unit % 5, unit_id=unit), X, encoder
 
@@ -505,7 +513,8 @@ def test_pruning_on_a_wide_frame_compares_with_noise_and_keeps_every_real_featur
     compared with noise, and none of the fifty real features is pruned."""
     X, y, folds = _wide_frame()
     names = list(X.columns)
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 2,
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 2,
                "features": [{"name": name, "kind": "numeric"} for name in names]}  # fmt: skip
     rows, empty = prune_by_importance(X, y, folds, np.arange(len(X)), encoder, [], make_cfg(), 1)
     assert (rows["threshold"] > 0).all() and empty == {"row": 0, "client": 0}
@@ -588,7 +597,8 @@ def _unused_case(cfg: UseCaseConfig) -> tuple[TrainData, Search, FinalModel]:
     strong = rng.normal(size=2000)
     X = pd.DataFrame({"strong": strong, "flat": 1.0, "flat_kept": 0.0})
     y = (rng.random(2000) < 1 / (1 + np.exp(1.0 - 1.5 * strong))).astype(int)
-    encoder = {"schema_version": 1, "unordered": "native", "min_level_client_count": 2,
+    encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "native",
+               "min_level_client_count": 2,
                "features": [{"name": name, "kind": "numeric"} for name in X.columns]}  # fmt: skip
     monotone = {"strong": "increasing", "flat_kept": "increasing"}
     data = TrainData(

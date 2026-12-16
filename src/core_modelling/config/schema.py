@@ -805,12 +805,6 @@ class Evaluation(StrictModel):
     intervals: Intervals = Intervals()
 
 
-class Inference(StrictModel):
-    """Which model version scores: `production` or a registered run_id (a pin)."""
-
-    model: str = "production"
-
-
 class Drift(StrictModel):
     """Drift thresholds."""
 
@@ -839,6 +833,8 @@ class UseCaseConfig(StrictModel):
     task: Literal["binary", "regression"]
     use_case: str
     domain: str
+    product: str | None = None  # labels for the scores' consumers, outside the data definition
+    activity: str | None = None
     automation_level: Literal["autonomous", "assisted"]
     decision: Decision
     entities: dict[str, Entity] = Field(min_length=1)
@@ -850,9 +846,19 @@ class UseCaseConfig(StrictModel):
     feature_checks: FeatureChecks = EVERY_CHECK
     training: Training
     evaluation: Evaluation
-    inference: Inference = Inference()
     monitoring: Monitoring = Monitoring()
     housekeeping: dict[str, object] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_inference(cls, data: object) -> object:
+        """Refuse the removed `inference` section by name, also when it is empty."""
+        if isinstance(data, dict) and "inference" in data:
+            raise ValueError(
+                "the inference section is gone: the version that scores is an argument of the "
+                "scoring call, never the config (D-143); delete the section"
+            )
+        return data
 
     @model_validator(mode="after")
     def _fill_task_defaults(self) -> "UseCaseConfig":

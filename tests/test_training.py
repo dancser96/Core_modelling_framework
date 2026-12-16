@@ -15,7 +15,13 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import yaml
-from conftest import ENTITY, QUICK_SEARCH, with_training, write_environment_file
+from conftest import (
+    ENTITY,
+    QUICK_SEARCH,
+    with_evaluation,
+    with_training,
+    write_environment_file,
+)
 from pyspark.sql import SparkSession
 
 import core_modelling.training.run as training_run
@@ -28,6 +34,7 @@ from core_modelling.artifacts import (
 from core_modelling.config import UseCaseConfig, load_config
 from core_modelling.config.audit_log import read_entries
 from core_modelling.dataset import Frames
+from core_modelling.eda import run_eda
 from core_modelling.environment import (
     EnvironmentConfig,
     audit_log_dir,
@@ -42,6 +49,7 @@ from core_modelling.run_artifacts import (
     ANALYSIS_COLUMNS,
     ANALYSIS_COPY_SCHEMA_VERSION,
     ANALYSIS_FILE,
+    ANALYSIS_REPORTS,
     ANALYSIS_TABLES,
     DROP_REFIT_COLUMNS,
     open_run_folder,
@@ -64,7 +72,7 @@ TABLES = {
     "signoff",
     "drop_refit",
 }
-META_KEYS = {"run_id", "analysis", "summary", "best", "search", "search_space", "metrics",
+META_KEYS = {"run_id", "summary", "best", "search", "search_space", "metrics",
              "final_features", "sampling", "folds", "reproducible_to", "warnings",
              "timings", "judged_model", "threads", "library_versions", "pruning"}  # fmt: skip
 LIBRARIES = {"flaml", "lightgbm", "xgboost", "catboost", "numpy", "scikit-learn"}
@@ -93,6 +101,11 @@ def env(
     return trained_env.model_copy(update={"roots": roots})
 
 
+def _run_tokens(folder: Path) -> dict[str, str]:
+    """The EDA and Feature Checks run tokens a run folder's `run.json` holds, their one owner."""
+    return json.loads((folder / "run.json").read_text())["analysis"]
+
+
 def test_the_run_folder_holds_every_artifact(
     trained: StageResult, trained_env: EnvironmentConfig
 ) -> None:
@@ -116,6 +129,7 @@ def test_the_run_folder_holds_every_artifact(
     assert set(trained.ledger["feature"]) < set(candidates)
     meta, tables = read_stage(str(folder / "training"), "training")
     assert META_KEYS <= set(meta) and set(tables) == TABLES and set(trained.views) == VIEWS
+    assert "analysis" not in meta and sorted(_run_tokens(folder)) == ["eda", "feature_checks"]
     for name in ("log.json", "resolved_config.yml", "flaml_lgbm.log"):
         assert (folder / "training" / name).is_file()
     assert meta["summary"]["family"] == meta["best"]["family"] == "lgbm"
@@ -139,22 +153,48 @@ def test_the_run_folder_holds_every_artifact(
 def test_the_run_keeps_its_analysis_versions_and_the_report_blocks(
     trained: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """`analysis/_analysis.json` records the versions of the copies and the two runs' tokens, and
-    `read_analysis_copy` reads every copy back; the metrics carry their optimism note; the views
-    hold the search's best and the calibration's train-side metrics."""
+    """`analysis/_analysis.json` records the versions of the copies and the two runs' tokens
+    (`run.json`'s), and `read_analysis_copy` reads every copy back; the metrics carry their
+    optimism note; the views hold the search's best and the calibration's train-side metrics."""
     folder = Path(models_dir(trained_env, trained.config, trained.meta["run_id"]))
     versions = json.loads((folder / "analysis" / ANALYSIS_FILE).read_text())
     assert versions == {
         "analysis_copy_schema_version": ANALYSIS_COPY_SCHEMA_VERSION,
         "eda_schema_version": STAGE_SCHEMA_VERSIONS["eda"],
         "ledger_schema_version": LEDGER_SCHEMA_VERSION,
-        "runs": trained.meta["analysis"],
+        "runs": _run_tokens(folder),
     }
     assert set(read_analysis_copy(str(folder))) == {"ledger", *ANALYSIS_TABLES}
     note = trained.meta["metrics"]["note"]
     assert isinstance(note, str) and note
     assert "best" in trained.views["search"]
     assert "metrics" in trained.views["calibration"]
+
+
+def test_an_eda_rerun_leaves_the_reports_the_run_trained_against(
+    spark: SparkSession,
+    trained_card: StageResult,
+    trained_env: EnvironmentConfig,
+    card_quick: UseCaseConfig,
+    tmp_path: Path,
+) -> None:
+    """The run's `analysis/` holds EDA's and Feature Checks' `report.html` as they were when it
+    trained; EDA rerun afterwards, at other slices on a copy of the data root, writes another
+    report and the run's copy stays the one it trained against (D-142 (d)). The stages take the
+    config as loaded (`card_quick`), never the run's resolved one."""
+    shutil.copytree(trained_env.roots.data, tmp_path, dirs_exist_ok=True)
+    env = trained_env.model_copy(
+        update={"roots": trained_env.roots.model_copy(update={"data": str(tmp_path)})}
+    )
+    cfg = card_quick
+    copies = Path(models_dir(env, cfg, trained_card.meta["run_id"])) / "analysis"
+    copy = {stage: (copies / name).read_bytes() for stage, name in ANALYSIS_REPORTS.items()}
+    reports = {stage: Path(feature_dir(env, cfg, ENTITY, stage)) / "report.html"
+               for stage in ANALYSIS_REPORTS}  # fmt: skip
+    assert all(copy[stage] == reports[stage].read_bytes() for stage in ANALYSIS_REPORTS)
+    run_eda(with_evaluation(cfg, slices={"top_pct": [0.5]}), ENTITY, env, spark)
+    assert reports["eda"].read_bytes() != copy["eda"]
+    assert (copies / ANALYSIS_REPORTS["eda"]).read_bytes() == copy["eda"]
 
 
 def test_a_trained_folder_meets_the_run_contract_and_a_missing_key_is_named(
@@ -190,14 +230,17 @@ def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
     refused, and so is an EDA table lacking a frozen column before anything is written."""
     tables = {name: _frozen(["age", "income"], name) for name in ANALYSIS_TABLES}
     ledger = _frozen(["age", "income", "segment"], "ledger")
+    reports = {stage: f"<html>{stage}</html>".encode() for stage in ANALYSIS_REPORTS}
     analysis = Analysis({"schema_version": STAGE_SCHEMA_VERSIONS["eda"]}, tables, {}, ledger,
-                    {"eda": "aa", "feature_checks": "bb"})  # fmt: skip
+                        {"eda": "aa", "feature_checks": "bb"}, reports)  # fmt: skip
     run_folder = tmp_path / "r001"
     run_folder.mkdir()
     save_analysis(str(run_folder / "analysis"), analysis, final=["income"])
     copy = read_analysis_copy(str(run_folder))
     pd.testing.assert_frame_equal(copy["ledger"], ledger[list(ANALYSIS_COLUMNS["ledger"])])
     assert all(copy[name]["feature"].tolist() == ["income"] for name in ANALYSIS_TABLES)
+    for stage, name in ANALYSIS_REPORTS.items():
+        assert (run_folder / "analysis" / name).read_bytes() == reports[stage]
     versions_file = run_folder / "analysis" / ANALYSIS_FILE
     versions = json.loads(versions_file.read_text())
     versions_file.write_text(json.dumps({**versions, "analysis_copy_schema_version": 0}))
@@ -207,7 +250,14 @@ def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
     versions_file.write_text(json.dumps(versions))
     with pytest.raises(ValueError, match="analysis_copy_schema_version None.*train the run again"):
         read_analysis_copy(str(run_folder))
-    versions_file.write_text(json.dumps({**versions, "analysis_copy_schema_version": 1}))
+    versions_file.write_text(
+        json.dumps({**versions, "analysis_copy_schema_version": ANALYSIS_COPY_SCHEMA_VERSION})
+    )
+    report = run_folder / "analysis" / ANALYSIS_REPORTS["eda"]
+    report.unlink()
+    with pytest.raises(FileNotFoundError, match=r"holds no \['eda_report.html'\].*train the run"):
+        read_analysis_copy(str(run_folder))
+    report.write_bytes(reports["eda"])
     cells = run_folder / "analysis" / "cells.parquet"
     pd.read_parquet(cells).drop(columns="sum_y2").to_parquet(cells)
     with pytest.raises(ValueError, match=r"lacks the columns \['sum_y2'\]"):
@@ -251,9 +301,8 @@ def test_training_sees_the_feature_set_in_force_and_no_held_feature(
     cfg = trained_card.config
     opening = next(entry for entry in trained_card.log if entry.get("step") == "feature_set")
     definition = cfg.housekeeping["data_definition_hash"]
-    analysis = read_ledger(
-        feature_dir(trained_env, cfg, ENTITY), definition, trained_card.meta["analysis"]
-    )
+    folder = Path(models_dir(trained_env, cfg, trained_card.meta["run_id"]))
+    analysis = read_ledger(feature_dir(trained_env, cfg, ENTITY), definition, _run_tokens(folder))
     held = set(opening["held"])
     entered = set(trained_card.ledger["feature"])
     assert opening["step"] == "feature_set" and held and len(entered) == opening["features"]
@@ -389,7 +438,8 @@ def test_run_adds_the_missing_stages_at_autonomous_and_training_alone_refuses(
     out = run(_config_file(tmp_path, "autonomous"), env_path=env_file, stages=["training"])
     paths = out[ENTITY]["training"]["cc_acquisition"]
     meta = json.loads(Path(paths["training.json"]).read_text())
-    assert meta["run_id"] == "r001" and sorted(meta["analysis"]) == ["eda", "feature_checks"]
+    tokens = _run_tokens(Path(paths["training.json"]).parents[1])
+    assert meta["run_id"] == "r001" and sorted(tokens) == ["eda", "feature_checks"]
     assert 0 < len(meta["final_features"]) <= len(A_FEW_CANDIDATES)
 
 
