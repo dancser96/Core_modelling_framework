@@ -22,6 +22,7 @@ on a copy of that root's run folders and audit logs with a shared root of its ow
 shared value is read-only; a test that changes one, or a file under it, works on its own copy.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -38,9 +39,9 @@ from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig, load_config
-from core_modelling.config.audit_log import DEFINITION, LOG_SCHEMA_VERSION
-from core_modelling.config.identities import HASH_VERSION
-from core_modelling.config.replay import Entry
+from core_modelling.config.audit_log import DEFINITION, LOG_SCHEMA_VERSION, read_resolved_config
+from core_modelling.config.identities import HASH_VERSION, resolved_input_hash
+from core_modelling.config.replay import Entry, dump_resolved
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.eda import run_eda
 from core_modelling.environment import (
@@ -49,11 +50,14 @@ from core_modelling.environment import (
     Source,
     feature_dir,
     get_spark_session,
+    registered_dir,
 )
 from core_modelling.evaluation import run_evaluation
 from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
 from core_modelling.feature_checks import run_feature_checks
+from core_modelling.inference import run_inference
 from core_modelling.lifecycle import register
+from core_modelling.lifecycle.versions import RECORD_FILE, RESOLVED_CONFIG_FILE, file_hashes
 from core_modelling.run import run
 from core_modelling.runs import sign_off
 from core_modelling.training import run_training
@@ -373,6 +377,54 @@ def registered_regression(
     run_id = evaluated_regression.meta["run_id"]
     folder = tmp_path_factory.mktemp("registered_regression")
     return _register_copy(spark, trained_env, regression_quick, run_id, folder)
+
+
+def copy_version_as(registered: Registered, shared: Path, name: str) -> None:
+    """The registered version copied under `shared` as the first version of a use case called
+    `name`, as registering the same run under that name would give it: `use_case` renamed in
+    the resolved config and the record, and the record's `resolved_input_hash` and the resolved
+    config's SHA-256 in `files` taken again from the rewritten file. The bundle stays as it is,
+    since the data-definition hash does not depend on the use case. So one shared root holds
+    several use cases although the session trains one per task."""
+    record = registered.record
+    source = registered_dir(registered.env, record["use_case"], record["model_version"])
+    target = shared / name / "06_models" / record["model_version"]
+    shutil.copytree(source.removeprefix("file://"), target)
+    config = target / RESOLVED_CONFIG_FILE
+    resolved = read_resolved_config(config).model_copy(update={"use_case": name})
+    config.write_text(dump_resolved(resolved))
+    copied = json.loads((target / RECORD_FILE).read_text())
+    files = {
+        **copied["files"],
+        RESOLVED_CONFIG_FILE: file_hashes(str(target))[RESOLVED_CONFIG_FILE],
+    }
+    input_hash = resolved_input_hash(read_resolved_config(config))
+    renamed = {**copied, "use_case": name, "files": files, "resolved_input_hash": input_hash}
+    (target / RECORD_FILE).write_text(json.dumps(renamed))
+
+
+@pytest.fixture(scope="session")
+def scored_batch(
+    spark: SparkSession,
+    registered_card: Registered,
+    registered_regression: Registered,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[EnvironmentConfig, pd.DataFrame]:
+    """One inference call on the validation period over a shared root of three use cases: the
+    card version under its own name and as `cc_twin` (two use cases on the same sources), and
+    the regression variant's as `cc_spend`. Gives the call's environment and outcome table."""
+    shared = tmp_path_factory.mktemp("scored") / "shared"
+    use_case = registered_card.record["use_case"]
+    copies = {
+        use_case: registered_card,
+        "cc_twin": registered_card,
+        "cc_spend": registered_regression,
+    }
+    for name, registered in copies.items():
+        copy_version_as(registered, shared, name)
+    roots = registered_card.env.roots.model_copy(update={"shared": f"file://{shared}"})
+    env = registered_card.env.model_copy(update={"roots": roots})
+    return env, run_inference(env, spark, registered_card.cfg.time.validation_period, ENTITY)
 
 
 def build_entry(seq: int, op: str, **fields: object) -> Entry:

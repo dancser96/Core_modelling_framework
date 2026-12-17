@@ -6,8 +6,8 @@ The use-case configs and the examples a new use case starts from:
   with `cc_acquisition` (D-131);
 - `TEMPLATE.yml`: every option with a one-line when-to-use;
 - `environment.example.yml`: the environment file's example with placeholder paths; copy it to
-  `conf/local/environment.yml` and fill it in. Its bank settings ship as comments (specified;
-  built in M2.4 step 1). Every key: `docs/components/environment.md` (D-130).
+  `conf/local/environment.yml` and fill it in. Its bank settings ship as comments at its end
+  (`docs/guides/bank_setup.md`). Every key: `docs/components/environment.md` (D-130).
 
 Nothing in `conf/local/` overrides these files: a notebook or the CLI loads the config file it is
 given. To try a change without editing an example, copy it into `conf/local/` (gitignored) and

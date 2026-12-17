@@ -28,13 +28,13 @@ Status values: `legacy-only` (exists only in legacy) · `designing` · `stub` (i
 | Training (FLAML path; predefined + Optuna in Phase 3; selection, encoding, calibration) | built (M2.3); the EDS's review closed 2026-12-10 (0.6.0) | `run_training` fits one model on the train split and writes a numbered run, for binary and regression: the gate, selection's four rules (floor, cluster, pruning, `unused`), one FLAML search per family on client folds, calibration, drop and refit, the bundle, the per-run ledger and the sign-off table (D-139, D-140). `components/training.md` |
 | Evaluation (stratified metrics, compatibility table, comparison) | built (M2.3); the EDS's review closed 2026-12-10 (0.6.0) | `run_evaluation` scores a run's test split and validation period inside Spark and writes the metrics with client-bootstrap intervals, baselines, strata and slices, the explanation tables, the drift reference, the report and the model card; `compare_runs` sets two evaluated runs side by side (D-141). `components/evaluation.md`; questions and answers: `guides/modelling_faq.md` |
 | Reporting (self-contained HTML, plotly, chart rules) + model card | built (partial) | The writer, chart primitives, blocks and theme, with the EDA, Feature Checks and model results reports and the model card, each one HTML file with plotly.js embedded once. Monitoring's report is not built. `components/reporting.md` |
-| Lifecycle: register / promote / deploy, registry tables, inventory | `register` built (2026-12-15, in the EDS's review); the rest designing | `register` publishes a trained, evaluated and signed-off run as the next version of its use case under the shared root, whole or not at all, with `registration.json` as its record; `list_registered`, `fetch_registered` and `open_version` read versions back (M2.4 step 2, D-142). `promote`, `deploy` and the production tier follow in M3 (D-022). Evolves as built (D-073); "registered" settled (D-033); `recipe_hash`, and production retraining on the same data definition as the default deploy path (D-052); MLflow in Phase 2 is the goal (OD-08); OD-06, OD-14; retraining in production OD-27; who builds it OD-23, with the platform / MLOps team (D-079) |
-| Inference (batch-scoped, manifest, reinference) | designing | Built thin in M2.4, from registered versions (D-022). Output ends at the framework's own scores table, the master layer; consumable tables are built outside (D-016); calibration a release requirement (D-049); the folders, the columns and the rules of scoring are settled (D-143, 2026-12-14) |
+| Lifecycle: register / promote / deploy, registry tables, inventory | `register` built (2026-12-15, 0.7.0); the rest designing | `register` publishes a trained, evaluated and signed-off run as the next version of its use case under the shared root, whole or not at all, with `registration.json` as its record; `list_registered`, `fetch_registered` and `open_version` read versions back (M2.4 step 2, D-142). `promote`, `deploy` and the production tier follow in M3 (D-022). Evolves as built (D-073); "registered" settled (D-033); `recipe_hash`, and production retraining on the same data definition as the default deploy path (D-052); MLflow in Phase 2 is the goal (OD-08); OD-06, OD-14; retraining in production OD-27; who builds it OD-23, with the platform / MLOps team (D-079) |
+| Inference (batch-scoped, the batch's record, reinference) | built thin (2026-12-17, 0.7.0), in the EDS's review | One call scores registered versions on one period and publishes one batch per use case, each whole or not at all, with the checks beside the version's scoring reference (`docs/components/inference.md`); notebook `07_inference` is its guided interface. Output ends at the framework's own scores table, the master layer; consumable tables are built outside (D-016); calibration a release requirement (D-049); the folders, the columns and the rules of scoring are settled (D-143, 2026-12-14) |
 | Monitoring (four layers: frame deep, content light) | designing; its drift reference is built with Evaluation | The frame is M3's (D-022). Frame vs content (D-040); no data observability feed (D-021); tooling and dashboards are the platform / MLOps team's (D-079); downstream design still largely open |
 | Feature store integration (upstream) | designing | First release, limited to M2.1 Foundation in Phase 2 (D-021). Leaning: an example notebook inside the bank loads features and saves them as a dataset joined like any other source, with little build outside (OD-26) |
 | Data observability (at deploy) | designing | Nothing to build: every deploy points the model's source tables at that framework, a step of the change request (D-021) |
 | CLI / Python API / guided notebooks / experiment sweeps | built (thin) | `run` takes one or several configs and runs the asked stages in order, from Target Factory to Evaluation (each training call takes a run number); also `decide`, `runs`, `show-run`, `check`, `register`, `registered` and `init` (a new use case's folder). Guided notebooks 01–05 and three dev-only helper notebooks; experiment sweeps later (D-024, D-039). `architecture.md` → Public API |
-| Second task type: regression | built from Target Factory to `register` | The regression side of every per-task spec entry up to Evaluation is built (D-020, D-050), and a regression run registers; inference follows with M2.4 step 3, the later stages with M3 and M4 |
+| Second task type: regression | built from Target Factory to Inference | The regression side of every per-task spec entry up to Evaluation is built (D-020, D-050), and a regression run registers and is scored; the later stages follow with M3 and M4 |
 | LLM-assisted modelling branch | designing | Phase 3 (D-017) |
 | Full test coverage + CI/Sonar readiness | designing | By release 1.0 (M5, D-014) |
 
@@ -44,6 +44,32 @@ All open decisions are tracked as OD-nn rows in [`docs/roadmap.md`](roadmap.md#o
 together with the topics to raise with the Chief DS.
 
 ## Log (a timeline, newest first)
+
+- **2026-12-17 — M2.4's last major step built: for users and the move (0.7.0).** Notebook
+  `07_inference`; notebooks 01 to 06 run on a use case other than the example once `init` has
+  set the config; `docs/guides/bank_setup.md` (from the zip to a first run inside, with the
+  list of what can only be tested there) and `docs/guides/bank_build_faq.md`. The whole-stage
+  reviews (holistic, compatibility, bank parity, an ML audit of the fix rounds) found no
+  blocker; their fix round closed one order that passed the sign-off gate, bound three more
+  record keys on open, made `read_scores` check a record against its folder, widened the
+  eligibility screen, fixed ANSI mode off, added two rows to `check` and made a model-input
+  save refuse to drop another use case's target. The run-through on canonical took three use
+  cases (two on one model input, one regression) from their configs to registered versions
+  and one scoring call through the notebooks and the command line; a reinference and the
+  `executors` mode gave every client the same score. It needed `max_iter: 50` and a 3 GB
+  driver on the laptop. Steps 3 and 4 wait for the EDS's joint review; the zip follows it.
+- **2026-12-16 — M2.4's third major step built: inference.** `run_inference` scores registered
+  versions on one period for any number of use cases and publishes one batch per use case under
+  one batch id (`<shared>/<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/`, the
+  scores and `_batch.json`); `read_scores` returns the newest batch per period; the CLI has
+  `infer`. On the validation period every eligible client is scored once and each labelled one
+  gets exactly the score Evaluation stored. The close audits (the ML chain, compatibility, silent
+  failures, the build against the spec) found no wrong score; their findings changed the plan
+  (only the chosen version's record has to be readable), reinference (refused when the model
+  under the stored name is another), the version store (a record is bound to its verified
+  content on open) and the batch's record (the model library's version, the scores' schema
+  version). Step 3 waits for the EDS's review; step 4 (the notebook, the run-through, the zip)
+  follows.
 
 - **2026-12-15 — M2.4's first two major steps built: the ground, then the records and
   `register`.** Step 1 moved the pins to the workspace's versions and built the transport, the

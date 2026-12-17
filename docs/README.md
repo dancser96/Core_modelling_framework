@@ -17,6 +17,8 @@ full, current picture, and the map from canonical stages to component docs. Keep
 | 7 | Component docs (map below) | Requirements, interface and open questions per stage | When working on that stage |
 | 8 | [context/lessons.md](context/lessons.md), [context/environment.md](context/environment.md) | Traps (T-nn), crunch lessons, bank versions and behaviour | Before related code, IO or dependencies |
 | 9 | [guides/](guides/) | Machine setup, the Claude Code workflow, skills and agents, the [EDA and Feature Checks questions and answers](guides/eda_fc_faq.md), the [Training and Evaluation questions and answers](guides/modelling_faq.md) with the Modelling stage's research note | Setting up; changing how we work; a question on how EDA, Feature Checks, Training or Evaluation behaves |
+| 10 | [guides/bank_setup.md](guides/bank_setup.md) | Setup inside the bank: from the zip to a first run, and what only a run inside can show | The first day inside the bank; each new zip |
+| 11 | [guides/bank_build_faq.md](guides/bank_build_faq.md) | The bank build's questions and answers: the environment adapter, `register` and the versions, inference and the scores | A question on how the bank build behaves |
 | — | [`../worknotes/sync.md`](../worknotes/sync.md) | What the Lead DS should review now, open questions for both of us | Before each daily sync |
 
 **Shortest path for a newcomer:** 2 → 3 → 5 → the stage map below → 4. Then [UPDATES.md](UPDATES.md)
@@ -34,8 +36,8 @@ listed alongside.
 | 3 | Feature Checks | [feature_checks](components/feature_checks.md) | feature ledger, config (the audit log), reporting | built 2026-11-06 (M2.2 major step 3; M2.2 closed 2026-11-11) |
 | 4 | Training | [training](components/training.md) | model bundle, dataset, feature ledger, config | built 2026-11-16 (M2.3 major step 2; the EDS's joint review of steps 2 and 3 pending) |
 | 5 | Evaluation | [evaluation](components/evaluation.md) | model bundle, reporting, dataset | built 2026-11-17 (M2.3 major step 3; the EDS's joint review of steps 2 and 3 pending) |
-| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | model bundle, reporting (model card), environment | register specified, M2.4; promote and deploy designing |
-| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | specified, M2.4 |
+| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | model bundle, reporting (model card), environment | register built 2026-12-15 (M2.4 major step 2; the EDS's review pending); promote and deploy designing |
+| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | built thin 2026-12-16 (M2.4 major step 3; the EDS's review pending) |
 | 8 | Monitoring | [monitoring](components/monitoring.md) | reporting, inference, dataset | designing |
 
 **Cross-cutting docs** (used by several stages):

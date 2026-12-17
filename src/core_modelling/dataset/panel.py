@@ -15,6 +15,9 @@ named like a column the dataset adds, `HELPER_COLUMNS`, becomes `source_<name>`,
 target column `target`),
 each printed and logged; then come the eligibility steps and the candidates (`eligibility.py`),
 the contract check and the split. `build_panel` is both for one config, the in-memory path.
+The scoring rows (`scoring_rows.py`) call the same `join_feature_sources` and `apply_read_side`,
+then `apply_eligibility`, so a feature value at scoring is the one the modelling stages read
+(§4.9); the window's coverage, the targets and the split stay the panel's alone.
 """
 
 from dataclasses import dataclass
@@ -143,31 +146,43 @@ def _check_shared_definition(cfgs: list[UseCaseConfig], entity: str) -> None:
                 )
 
 
-def _join_sources(
-    cfgs: list[UseCaseConfig], entity: str, env: EnvironmentConfig, spark: SparkSession
+def join_feature_sources(
+    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, list[JoinedSource]]:
-    """The spine, checked to cover the earliest window's first period to the latest of the
-    configs' last labelled periods (`last_labelled_period`), with each other feature source
-    left-joined on the keys and its `_from_<source>` marker column (True where it matched); and
-    the joined sources in order, the spine first. A column two feature sources share fails
+    """`entity`'s feature sources joined, lazily, as the panel and the scoring rows both join
+    them: one row per spine row (`unit_id, period`, every period the spine holds), the spine's
+    columns, then each other feature source left-joined on the keys with its `_from_<source>`
+    marker column (True where it matched). Every source is read through `read_keyed_source`.
+    Also the joined sources in order, the spine first. A column two feature sources share fails
     loud."""
-    cfg = cfgs[0]
     entries = cfg.entities[entity].sources.features
     panel, spine_log = read_keyed_source(cfg, entity, entries[0], env, spark)
-    # A gap would drop a period of rows quietly; a validation period must exist to be scored.
-    first = min(c.time.observation_window.first for c in cfgs)
-    last, field = max((last_labelled_period(c) for c in cfgs), key=lambda reach: reach[0])
-    spec = period_spec(cfg)
-    check_periods_covered(spine_log, first, last, "spine", field, spec)
     joined = [JoinedSource(spine_log, None, "spine")]
     for entry in entries[1:]:
         name = source_name(entry)
         source, log = read_keyed_source(cfg, entity, entry, env, spark)
         _check_no_shared_column(panel, source, name)
-        _note_missing_periods(log, first, last, field, spec)
         marker = f"_from_{name}"
         panel = panel.join(source.withColumn(marker, F.lit(True)), KEYS, "left")
         joined.append(JoinedSource(log, marker, "joined"))
+    return panel, joined
+
+
+def _join_sources(
+    cfgs: list[UseCaseConfig], entity: str, env: EnvironmentConfig, spark: SparkSession
+) -> tuple[DataFrame, list[JoinedSource]]:
+    """The first config's feature sources joined (`join_feature_sources`), with the spine
+    checked to cover the earliest window's first period to the latest of the configs' last
+    labelled periods (`last_labelled_period`) and each other source's missing periods in that
+    range noted (`_note_missing_periods`)."""
+    panel, joined = join_feature_sources(cfgs[0], entity, env, spark)
+    # A gap would drop a period of rows quietly; a validation period must exist to be scored.
+    first = min(c.time.observation_window.first for c in cfgs)
+    last, field = max((last_labelled_period(c) for c in cfgs), key=lambda reach: reach[0])
+    spec = period_spec(cfgs[0])
+    check_periods_covered(joined[0].log, first, last, "spine", field, spec)
+    for source in joined[1:]:
+        _note_missing_periods(source.log, first, last, field, spec)
     return panel, joined
 
 
@@ -213,7 +228,7 @@ def _join_targets(
         )
         panel = panel.join(built.withColumn(marker, F.lit(True)), KEYS, "left")
         joined.append(JoinedSource(log, marker, "targets", cfg.use_case))
-        targets[cfg.use_case] = _target_meta(cfg, entity, column, log)
+        targets[cfg.use_case] = _target_meta(cfg, entity, log)
     return panel, joined, targets
 
 
@@ -232,19 +247,36 @@ def _check_lineage_names(cfg: UseCaseConfig, columns: list[str]) -> None:
         )
 
 
-def _target_meta(cfg: UseCaseConfig, entity: str, column: str, target_log: dict) -> dict:
-    """One use case's target as the meta records it: what `prepare_panel` and the model input's
-    checks need; dates as the period's labels (the validation period null in an EDA-only
-    config), but the target source's last period as an ISO date, which a reader turns back into
-    a date to check its own last labelled period against."""
-    spec, window, v = period_spec(cfg), cfg.time.observation_window, cfg.time.validation_period
+def read_side_target(cfg: UseCaseConfig, entity: str) -> dict:
+    """The fields of a use case's target the read side reads (`read_side_columns`), as the
+    panel's meta and the scoring rows both record them: its panel column, lineage, source and
+    whether it is upstream."""
+    sources = cfg.entities[entity].sources
+    # the source `target_factory` reads the target from: the spine when `targets` is omitted
+    entry = sources.features[0] if sources.targets is None else sources.targets
     return {
-        "column": column,
-        "target_spec_hash": target_spec_hash(cfg, entity),
+        "column": target_column(cfg.use_case),
         "lineage": target_lineage(cfg),
-        "source": target_log["source"],
-        "target_last": target_log["periods"][-1].isoformat(),
+        "source": source_name(entry),
         "upstream": cfg.data.target.rule is None,
+    }
+
+
+def _target_meta(cfg: UseCaseConfig, entity: str, target_log: dict) -> dict:
+    """One use case's target as the meta records it: what `prepare_panel` and the model input's
+    checks need (the read side's fields from `read_side_target`); dates as the period's labels
+    (the validation period null in an EDA-only config), but the target source's last period as
+    an ISO date, which a reader turns back into a date to check its own last labelled period
+    against."""
+    spec, window, v = period_spec(cfg), cfg.time.observation_window, cfg.time.validation_period
+    read_side = read_side_target(cfg, entity)
+    return {  # the keys in the order the model input's sidecar writes them
+        "column": read_side["column"],
+        "target_spec_hash": target_spec_hash(cfg, entity),
+        "lineage": read_side["lineage"],
+        "source": read_side["source"],
+        "target_last": target_log["periods"][-1].isoformat(),
+        "upstream": read_side["upstream"],
         "observation_window": {"first": spec.label(window.first), "last": spec.label(window.last)},
         "target_window": cfg.time.target_window,
         "validation_period": None if v is None else spec.label(v),
@@ -296,7 +328,7 @@ def _join_log(
     null share over each config's observation window comes back by use case, for the
     contract's callout."""
     by_period, all_rows = _rollup(panel, joined, cfgs)
-    _check_sources_matched(joined, all_rows)
+    check_sources_matched(joined, all_rows)
     for cfg in cfgs:
         _check_window_labelled(by_period, cfg, spec)
     entries = [_join_entry(source, by_period, all_rows, spec) for source in joined]
@@ -338,7 +370,7 @@ def _window_null_share(cfg: UseCaseConfig) -> Column:
     return F.avg(F.when(in_window, _null_flag(cfg.use_case))).alias(f"_share_{cfg.use_case}")
 
 
-def _check_sources_matched(joined: list[JoinedSource], all_rows: object) -> None:
+def check_sources_matched(joined: list[JoinedSource], all_rows: object) -> None:
     """Every joined feature source matched some spine row, else the keys disagree: named with
     both id types (the targets have their own per-window check)."""
     spine = joined[0].log
@@ -449,14 +481,7 @@ def prepare_panel(
         )
     own = targets[cfg.use_case]
     features = feature_source_names(cfg, entity)
-    dropped, renames, read, lineage = read_side_columns(
-        panel.columns, targets, cfg.use_case, features
-    )
-    panel = panel.drop(*dropped)
-    for old, new in renames.items():  # in order: `source_target` before `target_<use_case>`
-        panel = panel.withColumnRenamed(old, new)
-    renamed = {old: new for old, new in renames.items() if old != own["column"]}
-    read_log = _read_side_log(dropped, renamed)
+    panel, read_log, read, lineage = apply_read_side(panel, targets, cfg.use_case, features)
     _check_named_features(panel, cfg)
     panel, eligibility_log = apply_eligibility(panel, cfg.data.eligibility, period_spec(cfg))
     # the columns as read, as `saved_candidates` resolves them: eligibility adds only its tags
@@ -475,6 +500,23 @@ def prepare_panel(
         "tags": tags,
     }
     return panel.select(columns), [*read_log, *eligibility_log, *contract_log], meta
+
+
+def apply_read_side(
+    panel: DataFrame, targets: dict, use_case: str, features: list[str]
+) -> tuple[DataFrame, list[dict], list[str], list[str]]:
+    """The use case's read side on a joined panel, lazily, as the panel and the scoring rows
+    both read it: the columns `read_side_columns` plans to drop dropped and its renames applied
+    in order (`source_target` before `target_<use_case>`, a rename of a column the panel lacks
+    is a no-op). Also the read side's log (`_read_side_log`, printed), the columns as read and
+    the own target's lineage under its read names. `features` are the entity's feature
+    sources."""
+    dropped, renames, read, lineage = read_side_columns(panel.columns, targets, use_case, features)
+    panel = panel.drop(*dropped)
+    for old, new in renames.items():
+        panel = panel.withColumnRenamed(old, new)
+    renamed = {old: new for old, new in renames.items() if old != targets[use_case]["column"]}
+    return panel, _read_side_log(dropped, renamed), read, lineage
 
 
 def _read_side_log(dropped: dict[str, str], renamed: dict[str, str]) -> list[dict]:

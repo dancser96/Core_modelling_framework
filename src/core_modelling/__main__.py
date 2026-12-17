@@ -5,13 +5,16 @@ F… --findings S…`, or the feature sign-off with `--sign-off --run r007`; `ru
 <config> --entity E` lists the use case's runs and `show-run <config> --entity E --run r007`
 shows one (D-139); `register <config> --entity E --run r007 [--note TEXT]` publishes a signed-off
 run as the next registered version and `registered [use_case…]` lists the versions on the shared
-root; `check` runs the environment check and exits non-zero when a check failed (D-144). Parsing
-only; the logic is `run`, `record_decision`, `sign_off`, `list_runs`, `show_run`, `register`,
-`list_registered` and `check_environment`.
+root; `infer [use_case…] --period 2026-11-30 --entity E` scores registered versions on one
+period and publishes a batch per use case (D-143); `check` runs the environment check and exits
+non-zero when a check failed (D-144). Parsing only; the logic is `run`, `record_decision`,
+`sign_off`, `list_runs`, `show_run`, `register`, `list_registered`, `run_inference` and
+`check_environment`.
 """
 
 import argparse
 import sys
+from datetime import date
 
 import yaml
 
@@ -20,6 +23,7 @@ from core_modelling.config.audit_log import record_decision
 from core_modelling.config.identities import short
 from core_modelling.environment import get_spark_session, load_environment, models_dir
 from core_modelling.environment_check import check_environment
+from core_modelling.inference import run_inference
 from core_modelling.lifecycle import list_registered, register
 from core_modelling.run import DEFAULT_STAGES, STAGES, run
 from core_modelling.runs import list_runs, show_run, sign_off
@@ -84,9 +88,42 @@ def _add_register(commands: argparse._SubParsersAction) -> None:
     listing.add_argument("--env", help=ENV_HELP)
 
 
+def _parse_pair(text: str) -> tuple[str, str]:
+    """`name=value` as its two parts, e.g. a use case and its version."""
+    name, sep, value = text.partition("=")
+    if not sep or not name or not value:
+        raise argparse.ArgumentTypeError(f"expected name=value, got {text!r}")
+    return name, value
+
+
+def _add_infer(commands: argparse._SubParsersAction) -> None:
+    """The `infer` subcommand: registered versions scored on one period."""
+    infer = commands.add_parser("infer", help="score registered versions on one period")
+    infer.add_argument(
+        "use_case", nargs="*", help="default: every use case with a registered version"
+    )
+    infer.add_argument(
+        "--period", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
+        help="the period's last day",
+    )  # fmt: skip
+    infer.add_argument("--entity", required=True)
+    infer.add_argument(
+        "--version", action="append", default=[], type=_parse_pair, metavar="USE_CASE=VERSION",
+        help="the version that scores a use case, e.g. v002 (default: its latest); repeatable",
+    )  # fmt: skip
+    infer.add_argument(
+        "--source", action="append", default=[], type=_parse_pair, metavar="NAME=TABLE",
+        help="read a logical source from another table for this call; repeatable",
+    )  # fmt: skip
+    infer.add_argument(
+        "--from-batch", metavar="BATCH", help="score a stored batch's use cases and versions"
+    )
+    infer.add_argument("--env", help=ENV_HELP)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """The parser: the subcommands `run`, `decide`, `runs`, `show-run`, `register`,
-    `registered`, `check` and `init`."""
+    `registered`, `infer`, `check` and `init`."""
     parser = argparse.ArgumentParser(prog="python -m core_modelling")
     commands = parser.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("run", help="run the stages of a use case")
@@ -108,6 +145,7 @@ def _build_parser() -> argparse.ArgumentParser:
         command.add_argument("--env", help=ENV_HELP)
     show.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
     _add_register(commands)
+    _add_infer(commands)
     check = commands.add_parser("check", help="check the workspace against the environment file")
     check.add_argument("--env", help=ENV_HELP)
     _add_init(commands)
@@ -175,6 +213,35 @@ def _registered(args: argparse.Namespace) -> None:
     )
 
 
+def _infer(args: argparse.Namespace) -> None:
+    """Score the period; `run_inference` prints its plan and its outcome table, and raises when
+    a use case failed, after the others are published."""
+    versions = _pairs_once(args.version, "--version")
+    tables = _pairs_once(args.source, "--source")
+    env = load_environment(args.env)
+    sources = {name: {"format": "table", "table": table} for name, table in tables.items()}
+    run_inference(
+        env,
+        get_spark_session(env),
+        args.period,
+        args.entity,
+        use_cases=args.use_case or None,
+        versions=versions or None,
+        sources=sources or None,
+        from_batch=args.from_batch,
+    )
+
+
+def _pairs_once(pairs: list[tuple[str, str]], option: str) -> dict[str, str]:
+    """The `name=value` pairs of the repeatable `option` as a dict; a name given twice, ignoring
+    case, is refused naming it, since a dict would keep the last value without a word."""
+    names = [name.lower() for name, _ in pairs]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise ValueError(f"{option} names {twice} more than once, ignoring case: give each once")
+    return dict(pairs)
+
+
 def _check(args: argparse.Namespace) -> None:
     """Print the environment check's table in full; exit 1 when any check failed. A session
     that differs from the file, or a `roots.shared` without a scheme on a non-disk default
@@ -188,7 +255,7 @@ def _check(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     """Parse the arguments and run the stages, record the decision, list or show runs, register
-    a run or list the versions, or check the environment."""
+    a run or list the versions, score a period, or check the environment."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":
@@ -204,6 +271,8 @@ def main(argv: list[str] | None = None) -> None:
         _register(args)
     elif args.command == "registered":
         _registered(args)
+    elif args.command == "infer":
+        _infer(args)
     elif args.command == "check":
         _check(args)
     elif args.command == "init":

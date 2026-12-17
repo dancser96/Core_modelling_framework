@@ -13,12 +13,17 @@ from core_modelling.use_case_init import init_use_case
 
 STAGE_NOTEBOOKS = [
     "00_eda_fc_helper.ipynb",
+    "00_environment_check.ipynb",
     "01_target_factory.ipynb",
     "02_eda.ipynb",
     "03_feature_checks.ipynb",
     "04_training.ipynb",
     "05_evaluation.ipynb",
+    "06_register.ipynb",
+    "07_inference.ipynb",
 ]
+# These need no use-case config, so have no CONFIG line.
+CONFIG_FREE = {"00_environment_check.ipynb", "07_inference.ipynb"}
 
 
 def _code_lines(path: Path) -> list[str]:
@@ -33,7 +38,7 @@ def test_init_writes_the_notebooks_and_the_config_with_the_name_set(tmp_path: Pa
     written = init_use_case(str(tmp_path / "uc"), "my_case")
     names = sorted(Path(path).name for path in written)
     assert names == sorted([*STAGE_NOTEBOOKS, "my_case.yml"])
-    for name in STAGE_NOTEBOOKS:
+    for name in set(STAGE_NOTEBOOKS) - CONFIG_FREE:
         lines = [line for line in _code_lines(tmp_path / "uc" / name) if line.startswith("CONFIG")]
         expected = (tmp_path / "uc/my_case.yml").resolve().as_posix()
         assert len(lines) == 1 and f'Path("{expected}")' in lines[0]
@@ -86,6 +91,14 @@ def test_init_refuses_a_name_the_config_loader_would_refuse(tmp_path: Path, name
         init_use_case(str(tmp_path), name)
 
 
+def test_init_refuses_a_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A URI is refused: as a `Path` it would become a local folder named `hdfs:`."""
+    monkeypatch.chdir(tmp_path)  # where a wrong local folder would land
+    with pytest.raises(ValueError, match="init: hdfs:.*takes a path, not a URI"):
+        init_use_case("hdfs://namenode/uc", "my_case")
+    assert not any(tmp_path.iterdir())
+
+
 def test_init_refuses_a_notebook_with_a_config_line_it_cannot_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -103,6 +116,25 @@ def test_init_refuses_a_notebook_with_a_config_line_it_cannot_set(
     with pytest.raises(ValueError, match="02_b.ipynb uses CONFIG but has no line"):
         init_use_case(str(tmp_path / "uc"), "my_case")
     assert not (tmp_path / "uc").exists()
+
+
+def test_init_sets_the_config_in_a_cell_stored_as_one_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code cell whose source is one string (nbformat allows it) gets its `CONFIG` line set
+    and stays one string, not a list of characters."""
+    clone = tmp_path / "clone"
+    (clone / "notebooks").mkdir(parents=True)
+    (clone / "conf/base").mkdir(parents=True)
+    (clone / "conf/base/TEMPLATE.yml").write_text("use_case: <use_case>\n")
+    cell = {"cell_type": "code", "source": "x = 1\nCONFIG = Path('a.yml')  # example\nprint(x)"}
+    (clone / "notebooks/02_b.ipynb").write_text(json.dumps({"cells": [cell]}))
+    monkeypatch.setattr(use_case_init, "_clone_root", lambda: clone)
+    init_use_case(str(tmp_path / "uc"), "my_case")
+    source = json.loads((tmp_path / "uc/02_b.ipynb").read_text())["cells"][0]["source"]
+    expected = (tmp_path / "uc/my_case.yml").resolve().as_posix()
+    assert isinstance(source, str) and source.startswith("x = 1\nCONFIG = Path(")
+    assert f'Path("{expected}")' in source and source.endswith("\nprint(x)")
 
 
 def test_init_command_prints_what_it_wrote(

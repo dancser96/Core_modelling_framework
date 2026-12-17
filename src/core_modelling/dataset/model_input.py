@@ -10,12 +10,14 @@ join log. Everything config-driven after the join (eligibility, the candidates, 
 the split) is derived on read by `panel.prepare_panel`, so a changed eligibility, window, split
 or candidate list never forces a rebuild. The folder is rewritten whole on every save, so no
 period of an earlier definition stays behind, and a failed sidecar write leaves a table without
-one, refused on read. The sidecar's name starts with `_` so Spark's listing skips it, never
-with `_metadata`, which Spark reads as a parquet summary (T21). Reading checks the sidecar
-first (`read_model_input_metadata`) and refuses a mismatch naming `save_model_input`: the
-rebuild is the migration until release 1.0. Saving is the moment the configs freeze (D-125).
-The path may carry a scheme (`hdfs://`, `file://`): Spark reads and writes it through
-`spark_path`, and the sidecar goes through the transport, never `pathlib` (T2, D-144).
+one, refused on read; a save lacking a use case the saved sidecar lists is refused, so no
+target leaves a shared table by accident. The sidecar's name starts with `_` so Spark's
+listing skips it, never with `_metadata`, which Spark reads as a parquet summary (T21).
+Reading checks the sidecar first (`read_model_input_metadata`) and refuses a mismatch naming
+`save_model_input`: the rebuild is the migration until release 1.0. Saving is the moment the
+configs freeze (D-125). The path may carry a scheme (`hdfs://`, `file://`): Spark reads and
+writes it through `spark_path`, and the sidecar goes through the transport, never `pathlib`
+(T2, D-144).
 """
 
 import json
@@ -86,6 +88,7 @@ def save_model_input(
     if not cfgs:
         raise ValueError("save_model_input needs at least one config")
     path = _model_input_path(cfgs[0], entity, env)
+    _check_no_use_case_dropped(path, cfgs, spark)
     table, log, meta = load_panel(cfgs, entity, env, spark)
     feature_names = feature_source_names(cfgs[0], entity)  # every config shares them
     for cfg in cfgs:  # a column clash on the read side fails here, not at every later read
@@ -109,6 +112,29 @@ def save_model_input(
     transport.write_bytes(spark, file, json_text(metadata, file).encode())
     print(f"model input saved: {path} ({', '.join(metadata['use_cases'])})")
     return path
+
+
+def _check_no_use_case_dropped(path: str, cfgs: list[UseCaseConfig], spark: SparkSession) -> None:
+    """A save that would drop a use case the saved sidecar lists is refused before anything is
+    written: the folder is rewritten whole, so a use case saved alone would silently remove
+    another's target from a shared table. The sidecar is read through the transport."""
+    file = f"{path}/{METADATA_FILE}"
+    if not transport.exists(spark, file):
+        return
+    metadata = json.loads(transport.read_bytes(spark, file))
+    if "use_cases" not in metadata:  # an older schema: the rebuild is the migration until 1.0
+        raise ValueError(
+            f"{file} lists no use_cases (an older model input): remove the folder, then save "
+            "with every config that shares it"
+        )
+    dropped = [name for name in metadata["use_cases"] if name not in {c.use_case for c in cfgs}]
+    if dropped:
+        raise ValueError(
+            f"model input at {path} also holds the use cases {dropped}; saving without them "
+            "would drop their targets: save with every config that shares it (the Target "
+            "Factory notebook's CONFIGS, or `run a.yml b.yml --stages target_factory`), or "
+            "remove the folder first when a use case really leaves it"
+        )
 
 
 def read_model_input_metadata(

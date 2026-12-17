@@ -32,6 +32,9 @@ NOTEBOOKS = [
     ROOT / "notebooks/04_training.ipynb",
     ROOT / "notebooks/05_evaluation.ipynb",
     ROOT / "notebooks/00_eda_fc_helper.ipynb",
+    ROOT / "notebooks/00_environment_check.ipynb",
+    ROOT / "notebooks/06_register.ipynb",
+    ROOT / "notebooks/07_inference.ipynb",
 ]
 EDA_CANDIDATES = ["age", "income", "segment", "onboarding_channel", "cc_bal", "spend_cc_cnt"]
 UNSELECTED = {"cluster": False, "floor_z": None, "prune": False}  # six candidates need no rule

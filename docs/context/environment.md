@@ -10,15 +10,17 @@ so moving the code inside needs configuration, not code edits.
 |---|---|---|
 | Machines | Windows 11 PC via WSL2 (Ubuntu); MacBook (native) | Internal devcontainer (JupyterLab / VS Code) |
 | Data | **Synthetic only** — generated panels that match the real schema | Real panel on Hive/HDFS |
-| Spark | PySpark 3.5.8 in local mode, Java 11 | Cluster Spark (CDP-style), Hive tables, raw `hdfs://` paths |
+| Spark | PySpark 3.5.8 in local mode, Java 11 | PySpark 3.5.8 with a local master on the workspace machine (D-144 (e)), Hive tables, raw `hdfs://` paths; Evaluation and inference score on the driver or on Spark's Python workers, by `spark.python_on` |
+| Code | The repo | A branch of the internal repo for 0.x, one zip after another (D-144 (f)) |
 | Storage | Local filesystem | Local workspace, plus HDFS for registered models and scores |
 | LLM | Claude Code for development | Claude via API or Bedrock, limited tokens, not the newest models |
 
 **Code flow is one-way.** To release: download a zip of the repo, then copy its contents into the
 internal repo. Nothing comes back out: no data, no outputs, no code. Changes made inside are
-reported back **in words** and re-applied here. Inside, the package is published through Nexus into
-the base image; images are supported for a year, and the image a use case starts on sets its
-default framework version, which the use case pins and may raise within the image's year (D-024).
+reported back **in words** and re-applied here
+([how](../guides/bank_setup.md#6-how-a-fix-made-inside-comes-back)). After 0.x's branch, the
+package is published through Nexus into the base image: images are supported for a year, and
+the image a use case starts on sets its default framework version, which the use case pins and may raise within the image's year (D-024).
 
 ## Pinned versions (bank parity — keep in sync with `requirements.txt`)
 
@@ -155,9 +157,9 @@ multi-objective studies and pruning against 5.0 before relying on them.
   JupyterLab test inside the bank shows both.
 - **Assumed, unverified (Evaluation, M2.3 step 3):** to check or time inside the bank
   ([evaluation](../components/evaluation.md#open-questions)):
-  - Evaluation scores inside Spark through `mapInPandas`, rebuilding the model once per
-    partition and setting `threads` from the task's CPUs (`spark.task.cpus`); verified locally
-    only;
+  - under `spark.python_on: executors`, Evaluation scores inside Spark through `mapInPandas`,
+    rebuilding the model once per partition and setting `threads` from the task's CPUs
+    (`spark.task.cpus`); verified locally only (the default, `driver`, scores on the driver);
   - `score_edges` runs two `approxQuantile` passes per binary scorer: time it on a large scores
     table;
   - `frames.rows` is computed about six times per Evaluation run;
@@ -173,8 +175,10 @@ was needed. The design that rests on them is D-144.
   stack size raised (`-Xss1G`) and a 10 GB result limit, all set by the session itself.
 - **The machine is shared:** several Spark sessions ran on it at once in the crunch, so a
   session's cores and the model libraries' `threads` are set, not left at "all".
-- **The default file system is HDFS.** A path without a scheme is the user's HDFS home, not
-  the workspace's disk. HDFS is authorised by Ranger, and a refused write names the user, the
+- **The default file system is HDFS.** A path without a scheme resolved on HDFS, not on the
+  workspace's disk. By Hadoop's documented behaviour (unverified inside) an absolute one is that
+  path on HDFS and a relative one is under the user's HDFS home. The framework takes absolute
+  paths only and puts `file://` in front of a bare one (D-144 (b)). HDFS is authorised by Ranger, and a refused write names the user, the
   access and the folder.
 - **The Hadoop library through the session works on HDFS:** a create without overwrite and a
   rename that refuses an existing name both raise `FileAlreadyExistsException`.

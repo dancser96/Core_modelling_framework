@@ -1,8 +1,9 @@
 """The version store with the shared root on a second local folder, given as a `file://` URI so
 that no shared path can pass through `pathlib`: a version published whole or not at all, the
 checks every read makes, the version numbers and the listing (lifecycle.md). The versions are
-hand-built (a few files and a record with their hashes, no trained model); `open_version` on a
-real version is `tests/test_register.py`'s."""
+hand-built (a few files and a record with their hashes, no trained model), but those of a record
+bound to its content at open, which take the registered card (`registered_card`) on a copy;
+`open_version` on a real version is otherwise `tests/test_register.py`'s."""
 
 import hashlib
 import json
@@ -11,6 +12,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from conftest import Registered, copy_version_as
 from pyspark.sql import SparkSession
 
 from core_modelling import transport
@@ -287,3 +289,84 @@ def test_another_record_format_is_refused_and_listed(
     assert list(table["status"]) == unreadable
     with pytest.raises(ValueError, match="records v001 of 'demo_use_case', not v003 of"):
         publish_version(env, spark, USE_CASE, stage(tmp_path / "wrong", "v001"), "v003")
+
+
+def with_shared(registered: Registered, shared: Path) -> EnvironmentConfig:
+    """`registered`'s environment with its shared root at `shared`, given as a `file://` URI."""
+    roots = registered.env.roots.model_copy(update={"shared": f"file://{shared}"})
+    return registered.env.model_copy(update={"roots": roots})
+
+
+def registered_folder(registered: Registered) -> Path:
+    """The folder of `registered`'s version on its shared root, as the disk shows it."""
+    record = registered.record
+    uri = registered_dir(registered.env, record["use_case"], record["model_version"])
+    return Path(uri.removeprefix("file://"))
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "refused"),
+    [
+        (
+            "entity",
+            "entity_b",
+            r"record's entity is 'entity_b', the resolved config lists \['entity_a'\]",
+        ),
+        ("task", "regression", "record's task is 'regression', the bundle's 'binary'"),
+        (
+            "recipe_hash",
+            "0" * 64,
+            "record's recipe_hash is 000000000000, the bundle's [0-9a-f]{12}",
+        ),
+        (
+            "feature_signature",
+            "0" * 64,
+            "record's feature_signature is 000000000000, the bundle's [0-9a-f]{12}",
+        ),
+        (
+            "observation_window",
+            {"first": "2000-01", "last": "2000-12"},
+            r"record's observation_window is 2000-01 to 2000-12, the resolved config's \S+ to \S+",
+        ),
+    ],
+)
+def test_a_record_changed_by_hand_is_refused_at_open(
+    spark: SparkSession,
+    registered_card: Registered,
+    tmp_path: Path,
+    key: str,
+    value: object,
+    refused: str,
+) -> None:
+    """A record whose entity, task, recipe hash, feature signature or observation window was
+    rewritten by hand, every file as registered, is refused at open naming both values, on a copy
+    of the shared root."""
+    record = registered_card.record
+    folder = tmp_path / "shared" / record["use_case"] / "06_models" / record["model_version"]
+    shutil.copytree(registered_folder(registered_card), folder)
+    (folder / RECORD_FILE).write_text(json.dumps({**record, key: value}))
+    env = with_shared(registered_card, tmp_path / "shared")
+    with pytest.raises(ValueError, match=rf"{refused}, so the record does not describe"):
+        with open_version(env, spark, record["use_case"], record["model_version"]):
+            pass
+
+
+def test_a_version_copied_under_another_use_case_with_its_record_renamed_is_refused(
+    spark: SparkSession, registered_card: Registered, tmp_path: Path
+) -> None:
+    """A version folder copied under another use case's name with only its record renamed is
+    refused at open naming both use cases; the copy registering the same run under that name
+    would give (`copy_version_as`) opens as that use case's."""
+    record, shared = registered_card.record, tmp_path / "shared"
+    use_case, version = record["use_case"], record["model_version"]
+    env = with_shared(registered_card, shared)
+    copy_version_as(registered_card, shared, "cc_twin")
+    with open_version(env, spark, "cc_twin", version) as opened:
+        assert (opened.record["use_case"], opened.resolved.use_case) == ("cc_twin", "cc_twin")
+    folder = shared / "cc_copy" / "06_models" / version
+    shutil.copytree(registered_folder(registered_card), folder)
+    (folder / RECORD_FILE).write_text(json.dumps({**record, "use_case": "cc_copy"}))
+    refused = f"record's use case is 'cc_copy', the resolved config's '{use_case}'"
+    with pytest.raises(ValueError, match=refused):
+        with open_version(env, spark, "cc_copy", version):
+            pass

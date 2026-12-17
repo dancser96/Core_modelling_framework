@@ -20,7 +20,7 @@ the model library's native file, `bundle.json` (the encoder, the calibration, th
 `manifest.json`.
 
 - **Three names for people:** the data definition (its 12-character hash), the run (`r007`) and
-  a registered version (`v003`, specified for M2.4 step 2, [lifecycle](lifecycle.md)). A run's
+  a registered version (`v003`, [lifecycle](lifecycle.md)). A run's
   number never leaves the workspace. Every other identifier is bookkeeping, kept in `run.json`,
   `training.json` and the manifest.
 - **One hash names the model.** `model_hash` is one SHA-256 over the model file and

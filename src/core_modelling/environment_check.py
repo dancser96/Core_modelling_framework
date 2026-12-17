@@ -10,18 +10,26 @@ finding, not a crash. The CLI is `python -m core_modelling check`
 
 import platform
 import secrets
+import shutil
 import socket
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pandas as pd
 from py4j.protocol import Py4JError, Py4JJavaError
-from pyspark.errors import PythonException
+from pyspark.errors import IllegalArgumentException, PythonException, SparkRuntimeException
 from pyspark.sql import SparkSession
 
 import core_modelling
 from core_modelling import transport
-from core_modelling.environment import EnvironmentConfig, _setting_differences, _spark_settings
+from core_modelling.environment import (
+    EnvironmentConfig,
+    _setting_differences,
+    _spark_settings,
+    spark_path,
+)
 from core_modelling.libraries import library_version
 
 COLUMNS = ["check", "passed", "found", "decides"]
@@ -50,9 +58,12 @@ CHECKED_VERSIONS = {
 MODEL_LIBRARIES = ("numpy", "pandas", "pyarrow", "scikit-learn", "lightgbm", "xgboost", "catboost")
 PROBE_ROWS = 4
 # What the workspace refuses becomes a failed row: OSError from the transport, ImportError from a
-# library that does not import, Py4JError from the JVM, PythonException from a Python worker.
-# Anything else (a TypeError, a wrong schema, an AnalysisException) is a bug here and is raised.
-REPORTED_ERRORS = (OSError, ImportError, Py4JError, PythonException)
+# library that does not import, Py4JError from the JVM, PythonException from a Python worker, and
+# the Java exceptions PySpark raises as its own classes on a Spark write (IllegalArgumentException
+# for a name service the session does not know, SparkRuntimeException). Anything else (a
+# TypeError, a wrong schema, an AnalysisException) is a bug here and is raised.
+CAPTURED_ERRORS = (IllegalArgumentException, SparkRuntimeException)
+REPORTED_ERRORS = (OSError, ImportError, Py4JError, PythonException, *CAPTURED_ERRORS)
 
 
 def check_environment(env: EnvironmentConfig, spark: SparkSession) -> pd.DataFrame:
@@ -77,10 +88,14 @@ def _reported(check: str, failed: str, attempt: Callable[..., dict], *args: obje
 
 def _message(error: Exception) -> str:
     """The error's message on one line, opening with the Java class when Java raised it (the
-    transport's own errors open with it already); a Python worker's error is its last line."""
+    transport's own errors open with it already); of a Java message only its first line is kept,
+    since a failed Spark job appends the task's stack; a Python worker's error is its last line."""
     if isinstance(error, Py4JJavaError):
         java = error.java_exception
-        text = f"{java.getClass().getSimpleName()}: {java.getMessage()}"
+        first = (java.getMessage() or "").strip().splitlines()[:1]
+        text = f"{java.getClass().getSimpleName()}: {''.join(first)}"
+    elif isinstance(error, CAPTURED_ERRORS):
+        text = f"{type(error).__name__}: {''.join(error.desc.strip().splitlines()[:1])}"
     elif isinstance(error, PythonException):
         text = str(error).strip().splitlines()[-1] if str(error).strip() else type(error).__name__
     elif isinstance(error, OSError):
@@ -131,16 +146,19 @@ def _default_file_system_row(spark: SparkSession) -> dict:
 
 def _check_roots(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
     """The storage operations in `roots.data`, and in `roots.shared` when it is set: one row per
-    root and operation, in a fresh folder that the last operation, the removal, takes away."""
+    root and operation, in a fresh folder that the last operation, the removal, takes away. The
+    root publishing goes to (`roots.shared`, else `roots.data`) also takes `PUBLISH_OPERATIONS`."""
     roots = {"roots.data": env.roots.data, "roots.shared": env.roots.shared}
     rows = []
     for label, root in roots.items():
         if root is None:
             continue
         folder = f"{root.rstrip('/')}/_check-{secrets.token_hex(4)}"
-        uses = "publishing" if label == "roots.shared" or env.roots.shared is None else "local runs"
+        publishing = label == "roots.shared" or env.roots.shared is None
+        uses = "publishing" if publishing else "local runs"
         failed = f"{uses} under {label} cannot work until this does"
-        for operation, attempt in ROOT_OPERATIONS.items():
+        operations = {**ROOT_OPERATIONS, **(PUBLISH_OPERATIONS if publishing else {})}
+        for operation, attempt in {**operations, "removal": _removal}.items():
             name = f"{label} {operation}"
             rows.append(_reported(name, failed, _root_row, spark, name, folder, attempt, failed))
     return rows
@@ -192,6 +210,30 @@ def _copy(spark: SparkSession, folder: str) -> str:
     transport.copy_tree(spark, f"{folder}/tree", f"{folder}/tree_copy")
     back = transport.read_bytes(spark, f"{folder}/tree_copy/inner/part.txt")
     return "" if back == b"tree" else f"copied b'tree', read back {back!r}"
+
+
+def _disk_round_trip(spark: SparkSession, folder: str) -> str:
+    """Copy a small tree from the machine's temp folder into `folder` and back to the disk, as
+    `register` publishes a version and a reader fetches it; the temp folder is removed after."""
+    local = Path(tempfile.mkdtemp(prefix="core_modelling-check-"))
+    try:
+        (local / "tree" / "inner").mkdir(parents=True)
+        (local / "tree" / "inner" / "part.bin").write_bytes(b"tree")
+        transport.copy_tree(spark, str(local / "tree"), f"{folder}/from_disk")
+        transport.copy_tree(spark, f"{folder}/from_disk", str(local / "back"))
+        back = (local / "back" / "inner" / "part.bin").read_bytes()
+    finally:
+        shutil.rmtree(local)
+    return "" if back == b"tree" else f"copied b'tree', read back {back!r}"
+
+
+def _spark_parquet(spark: SparkSession, folder: str) -> str:
+    """Write three rows as parquet with Spark into `folder` and count them back, as inference
+    writes a scoring batch."""
+    target = spark_path(f"{folder}/parquet")
+    spark.range(3).write.parquet(target)
+    count = spark.read.parquet(target).count()
+    return "" if count == 3 else f"wrote 3 rows, read back {count}"
 
 
 def _removal(spark: SparkSession, folder: str) -> str:
@@ -256,14 +298,16 @@ def _version_row(library: str, pin: str, other: str) -> dict:
     return _row(f"{library} version", True, installed, "the framework was checked on this version")
 
 
-# The storage operations, each run in the check's folder under one root; the removal comes last.
+# The storage operations, each run in the check's folder under one root; the removal of the
+# folder follows them.
 ROOT_OPERATIONS = {
     "write": _write,
     "exclusive create": _exclusive_create,
     "exclusive rename": _exclusive_rename,
     "copy": _copy,
-    "removal": _removal,
 }
+# What `register` and `infer` do on the root they publish to, beyond copies inside it
+PUBLISH_OPERATIONS = {"disk round trip": _disk_round_trip, "Spark parquet": _spark_parquet}
 # The checks in the order the table lists them: each takes the file and the session and returns
 # its rows.
 CHECKS: list[Callable[[EnvironmentConfig, SparkSession], list[dict]]] = [

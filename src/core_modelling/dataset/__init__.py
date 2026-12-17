@@ -8,8 +8,10 @@ client split, train-only sampling), `folds.py` (the train clients dealt to the C
 their counts), `contract.py` (the contract checks), `frames.py` (the snapshot and `rows` for
 EDA, Training's `train`, Evaluation's `rows`, the kinds, the collect printout),
 `counts.py` (the Spark side of EDA's counts table: the compared periods, the edges and levels,
-the two passes, the client-constant shares, the population counts) and `model_input.py` (the
-joined panel saved once for one or several use cases, prepared on read by each reader's config).
+the two passes, the client-constant shares, the population counts), `model_input.py` (the
+joined panel saved once for one or several use cases, prepared on read by each reader's config)
+and `scoring_rows.py` (a registered version's eligible feature rows at one period, read from the
+sources through the panel's own join, read side and eligibility, for Inference).
 """
 
 from core_modelling.dataset.frames import Frames, build_frames

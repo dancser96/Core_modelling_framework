@@ -14,6 +14,12 @@ without a scheme is the workspace's disk. An exclusive refusal raises `FileExist
 missing file `FileNotFoundError`, anything else `OSError`; each message opens with the Java
 exception's class and message, which inside the bank names the user, the access and the folder.
 
+The version store and the scoring batches publish alike: a staging folder of the call's own beside
+the target, then `move_into_place`, the exclusive rename. There a taken name is a
+`FileExistsError` with the caller's message (the Java one in its chain), and any other error is
+noted when the target is there, since it may have come after the rename. On a failure the caller
+removes its staging folder by `discard`, so the original error is the one raised.
+
 On the disk the calls use Hadoop's raw local file system: its checksummed wrapper writes a
 hidden `.crc` file beside every file. So a file the transport wrote has none; a folder Spark
 wrote has them, and `copy_tree` copies what is there. The file-system object is never closed:
@@ -126,11 +132,52 @@ def remove_tree(spark: SparkSession, folder: str) -> None:
             raise OSError(f"remove_tree: {folder} was not removed, with no error reported")
 
 
+def move_into_place(
+    spark: SparkSession, staging: str, target: str, taken: str, published: str
+) -> None:
+    """A publish's last step: rename the caller's folder `staging` to `target` by
+    `rename_exclusive`. A taken `target` is a `FileExistsError` with the message `taken`. Any
+    other error may come after the store applied the rename (a dropped gateway, an interrupt),
+    so it is re-raised with the note `published` when `target` is there."""
+    try:
+        rename_exclusive(spark, staging, target)
+    except FileExistsError as error:
+        raise FileExistsError(taken) from error
+    except BaseException as error:
+        _note_published(spark, target, published, error)
+        raise
+
+
+def discard(spark: SparkSession, folder: str, error: BaseException) -> None:
+    """Remove `folder`, which the calling publish or fetch made, after `error`; a folder that is
+    not there (the copy never began, or the rename moved it) is left alone. When the removal
+    fails too, `error` stays the one raised, with a note naming what may be left."""
+    try:
+        if exists(spark, folder):
+            remove_tree(spark, folder)
+            error.add_note(f"{folder}, made by this call, is removed")
+    # Any error (a py4j one `_java_errors` does not map, an AttributeError from a stopped
+    # session): the handler only adds a note, and the caller re-raises the original error.
+    except Exception as cleanup:
+        error.add_note(f"{folder}, made by this call, may be left ({cleanup}): remove it by hand")
+
+
 def current_user(spark: SparkSession) -> str:
     """The session's Hadoop user name: "who" in a version's and a batch's record."""
     with _java_errors():
         users = spark._jvm.org.apache.hadoop.security.UserGroupInformation
         return str(users.getCurrentUser().getShortUserName())
+
+
+def _note_published(spark: SparkSession, target: str, note: str, error: BaseException) -> None:
+    """Add `note` to `error` when `target` is there, since the failed call may have published
+    it; when that cannot be checked either, note so."""
+    try:
+        if exists(spark, target):
+            error.add_note(note)
+    # Any error: the handler only adds a note, and the caller re-raises the original error.
+    except Exception as check:
+        error.add_note(f"whether {target} was published could not be checked ({check})")
 
 
 def _path(spark: SparkSession, path: str) -> JavaObject:

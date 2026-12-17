@@ -1,8 +1,8 @@
 # Dataset: observation window, frames, splits, sampling
-**Status:** built thin (M2.1, 2026-10-27); M2.2's frames (`snapshot`, `rows`, the kinds), the counts passes and the callout per frame built and reviewed (M2.2 m1.3, 2026-11-03, D-135); M2.3's parts (the client folds, Training's train frame, Evaluation's `rows`) built in M2.3 major step 1 (2026-11-13/14), for the EDS's review · **Legacy:** `src/io.py` (load + prune in Spark), `src/dataset.py` (labelled frames, downsampling)
+**Status:** built thin (M2.1, 2026-10-27); M2.2's frames (`snapshot`, `rows`, the kinds), the counts passes and the callout per frame built and reviewed (M2.2 m1.3, 2026-11-03, D-135); M2.3's parts (the client folds, Training's train frame, Evaluation's `rows`) built in M2.3 major step 1 (2026-11-13/14), for the EDS's review; Inference's scoring rows built in M2.4 step 3 (2026-12-16), for the EDS's review · **Legacy:** `src/io.py` (load + prune in Spark), `src/dataset.py` (labelled frames, downsampling)
 **Related:** [config](config.md) (the `data` and `time` sections, `training.folds`) · [environment](environment.md) (sources, the collect budget) ·
 [target factory](target_factory.md) · [training](training.md) · [evaluation](evaluation.md) ·
-[model bundle](model_bundle.md) (scoring in Spark or, in driver mode, on the driver) · [feature checks](feature_checks.md) · [EDA](eda.md) ·
+[inference](inference.md) (the scoring rows) · [model bundle](model_bundle.md) (scoring in Spark or, in driver mode, on the driver) · [feature checks](feature_checks.md) · [EDA](eda.md) ·
 [test harness](test_harness.md) · D-030, D-049, D-052, D-054, D-082, D-083, D-088, D-091, D-098, D-106,
 D-117, D-129, D-130, D-131, D-133, D-135, D-136, D-139, D-140, D-141 · OD-17
 
@@ -19,8 +19,9 @@ included) and **`rows`** (the Spark frame of the eligible rows of the compared p
 collected, which EDA's counts passes aggregate); for Training **train** only, with its **client
 folds** (`cv_fold`, balanced on converting clients for a binary task); for Evaluation **`rows`**,
 one Spark frame of the test split's rows and every validation-period row, scored by `score_rows`
-and aggregated in Spark, never collected whole (eligible rows only; the features the stage passes and the strata variables). Feature Checks
-reads EDA's artifacts and gets no frame. The frames can be built in memory on every call or read
+and aggregated in Spark, never collected whole (eligible rows only; the features the stage passes and the strata variables); for
+Inference the **scoring rows**, one period's eligible feature rows read from the sources, never
+the model input (`build_scoring_rows`). Feature Checks reads EDA's artifacts and gets no frame. The frames can be built in memory on every call or read
 from the saved **model input** that Target Factory's notebook writes, one table for one or several
 use cases (D-131). The unit of analysis is a **period** (`time.period`: month, week or day; one row
 per unit per period, held as its last day, D-129). Training on a window of periods instead of a
@@ -415,7 +416,9 @@ therefore read through a Spark session also where no table is read: recording a 
 on a config that names a model input starts or reuses one (`saved_candidates`), saved or not.
 - `save_model_input(cfgs)` writes it, for one config or a list, from the Target Factory notebook
   or `run a.yml b.yml --stages target_factory`. Saving freezes each config's data part (sources,
-  keys, period, target spec, target window; D-125).
+  keys, period, target spec, target window; D-125). The folder is rewritten whole, so a save
+  without a use case the saved sidecar lists is refused before anything is written, naming it:
+  save with every config that shares the table, or remove the folder when a use case leaves it.
 - The read side (`prepare_panel`, on the saved table and in memory alike), where the dataset adds
   its own `target`, `split` and `eligible`, in order:
   1. drops the other use cases' target columns and their **upstream** target columns (a use case
@@ -464,12 +467,16 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
   `features.candidates.exclude`, whose template comment asks for every column that looks
   forward from the period (§4.1; [config](config.md)).
 - Inference reads the **sources**, never the model input, and applies the model's own
-  eligibility, both lists, to the inference period (§4.9): it scores the eligible units.
+  eligibility, both lists, to the inference period (§4.9): it scores the eligible units
+  (`build_scoring_rows`, [interface](#interface)).
 
 ## Phase 2 requirements
 1. Eligibility (two ordered lists of config steps, `analysis` then `modelling`, each step a
    `define` or a `filter` in Spark SQL, D-129) is applied identically to every period of
-   train/test, validation and inference (§4.9), on read from the model input as in memory. An
+   train/test, validation and inference (§4.9), on read from the model input as in memory, and
+   by the same code: the scoring rows join the sources and apply the read side and eligibility
+   through the modelling panel's own functions (`join_feature_sources`, `apply_read_side`,
+   `apply_eligibility`), never a second implementation. An
    analysis filter drops its rows and logs rows in → out per period with its reason; a modelling
    filter keeps its rows, adds a 0/1 column named after the step (1 = the row passes) and logs
    how many it tagged 1 per period; `eligible` is 1 where every modelling filter passes, and the
@@ -479,9 +486,10 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
    unique across both lists; a step named like a source column, or like one the dataset adds
    (`sources.HELPER_COLUMNS`), fails loud. A condition may reference the sources' columns
    (a renamed one as `source_<name>`) and earlier define names only: the keys, `target`,
-   `split`, `eligible`, `part`, `cv_fold` and another filter's tag are refused, and so are a star in a call, a
-   subquery, a window function and a non-deterministic function (`rand`, `current_date`, …,
-   which would change the population between two reads of the model input), since eligibility
+   `split`, `eligible`, `part`, `cv_fold` and another filter's tag are refused, and so are a comment, a star in a call, a
+   subquery, a window function, a function whose value depends on the run (`rand`,
+   `current_date`, `current_user`, …) and a date relative to today (`date'today'`), which would
+   change the population between two reads of the model input, since eligibility
    SQL is a leakage surface outside the screens. The use case's own upstream target column is
    gone by then: it is the label, dropped on the read side. The log counts, per period, the
    rows whose condition was null.
@@ -680,7 +688,7 @@ This is answered by a **window ablation**, a nice to have in M4, not a Phase 2 r
 ## Interface
 The items marked "M2.3" are the folds, Training's train frame and Evaluation's `rows`.
 Package: `core_modelling/dataset/` (`panel.py`, `eligibility.py`, `split.py`,
-`folds.py`, `contract.py`, `frames.py`, `counts.py`, `model_input.py`); the keys and the helper columns are `sources.py`'s;
+`folds.py`, `contract.py`, `frames.py`, `counts.py`, `model_input.py`, `scoring_rows.py`); the keys and the helper columns are `sources.py`'s;
 the contract checks' task-specific functions sit in the per-task spec (`tasks.py`, D-050). The
 dataset writes no artifact under `roots.data`: the model input goes where the environment's
 source entry for `data.model_input` points, and EDA writes the counts tables under
@@ -780,15 +788,31 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   order (a remaining `target`, `split`, `eligible`, `part` or `cv_fold` → `source_<name>` through `rename_reserved`;
   then `target_<use_case>` → `target`), the columns as read and the own lineage under its read
   names.
+  Four functions the modelling panel shares with the scoring rows:
+  `join_feature_sources(cfg, entity, env, spark) -> tuple[DataFrame, list[JoinedSource]]`, the
+  entity's feature sources joined lazily, one row per spine row over every period the spine
+  holds: the spine's columns, then each other feature source left-joined on the keys with its
+  `_from_<source>` marker column (True where it matched), every source through
+  `read_keyed_source`, and the joined sources in order, the spine first; a non-key column in two
+  feature sources fails loud. `apply_read_side(panel, targets, use_case, features) ->
+  tuple[DataFrame, list[dict], list[str], list[str]]`, the read-side plan applied lazily: the
+  drops, the renames in order, the `drop` and `rename` log entries (printed), the columns as read
+  and the own lineage under its read names. `read_side_target(cfg, entity) -> dict`, the fields
+  of a use case's target the read side reads (`column`, `lineage`, `source`, `upstream`), which
+  the panel's meta records and the scoring rows' read side uses, so both drop the same columns.
+  `check_sources_matched(joined, all_rows)
+  -> None`, the refusal of a joined feature source that matches no spine row, naming both raw
+  id types.
   `load_panel(cfgs: list[UseCaseConfig], entity, env, spark) -> tuple[DataFrame, list[dict], dict]`,
   the build side: the use cases must be distinct and every config declare the same `join_definition`
   and `data.model_input` (else a `ValueError` naming the two use cases and the config field: the feature
   `sources`, `data.keys`, `time.period` or `data.model_input`); the spine from the first config, checked to cover the earliest
-  `observation_window.first` to the latest `validation_period` (`check_periods_covered`,
-  `sources.py`); every source through `read_keyed_source`, each joined one held as a frozen
-  `JoinedSource(log, marker, role, use_case)`; a non-key column in two feature sources fails loud; a
-  feature source that matches no spine row is refused, naming the source and both raw id types (the
-  source log's `id_type`); per config `load_targets`, its column `target_<use_case>` (a source
+  `observation_window.first` to the latest of the configs' last labelled periods
+  (`last_labelled_period`; `check_periods_covered`,
+  `sources.py`) and each joined source's missing periods in that range noted; the feature sources
+  joined by `join_feature_sources`, each joined one held as a frozen
+  `JoinedSource(log, marker, role, use_case)`; a feature source that matches no spine row is
+  refused (`check_sources_matched`, with the source log's `id_type`); per config `load_targets`, its column `target_<use_case>` (a source
   column of that name fails loud) left-joined as the use case's target; rows from the earliest
   window's first period to the spine's last; a window period with no known value in a use case's
   target column fails loud naming it; returns the panel (the keys, every feature column, the target
@@ -798,9 +822,9 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   source, `upstream`, observation window, target window, validation period, `target_last` and
   `null_in_window_share`.
   `prepare_panel(panel, cfg, entity, targets: dict) -> tuple[DataFrame, list[dict], dict]`, the read
-  side: applies `read_side_columns` (a `cfg.use_case` missing from `targets` fails naming the saved
-  use cases), the drops and the `source_<name>` renames printed and logged as one `drop` and one
-  `rename` entry (each only when non-empty), then the named-feature check (a name in
+  side: applies `read_side_columns` through `apply_read_side` (a `cfg.use_case` missing from
+  `targets` fails naming the saved use cases), the drops and the `source_<name>` renames printed
+  and logged as one `drop` and one `rename` entry (each only when non-empty), then the named-feature check (a name in
   `features.excluded`, `kept` or `held` that is not a read column, or is a key or helper name, fails
   loud), `apply_eligibility`, `resolve_candidates` over the columns as read with the lineage from
   `targets` under its read names, `modelling_tags`, `check_contract` with the use case's null share,
@@ -813,8 +837,20 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
 - `eligibility.py`, who is in: `apply_eligibility(panel, eligibility: Eligibility, spec: Period) ->
   tuple[DataFrame, list[dict]]` (the `analysis` steps then the `modelling` steps, every period
   alike; a condition (`_condition`) is resolved against the sources' columns and earlier defines
-  only, may hold no star in a call, subquery or window function (`UNSAFE_SQL`) and no
-  non-deterministic function (`NON_DETERMINISTIC`: `rand`, `current_date`, …), must be boolean, and
+  only, and `_check_plain_sql` screens it, backticks removed, before Spark sees it: no comment
+  (`/* */`, `--`, anywhere, a string included), no star in a call, subquery or window function (`UNSAFE_SQL`), no function
+  whose value depends on the run (`NON_DETERMINISTIC`: the random ones, `uuid`, the clock ones
+  such as `current_date`, `now` and an argument-less `unix_timestamp()`, the session's
+  `current_user`, `user`, `current_timezone`, `current_database`, `current_schema`,
+  `current_catalog`, the input file's `input_file_name`, `input_file_block_start` and
+  `input_file_block_length`, `monotonically_increasing_id`, `spark_partition_id`, and the Java
+  calls `reflect` and `java_method`, each as a call; the bare `current_date` and
+  `current_timestamp`, and the bare `current_user` and `user` unless a column has that name,
+  which Spark 3.5 resolves first; the screen reads no string literal apart, so `'user'` is
+  refused too), and no quoted literal opening with the word `now`, `today`,
+  `yesterday` or `tomorrow` in any case, since Spark reads a zone after it (`date'today'`,
+  `cast('today' as date)`, `timestamp'yesterday Europe/Paris'`; a string value opening so is
+  refused too); the condition must be boolean, and
   a step named like a column, in any case, or like `target`, `split`, `eligible`, `part` or `cv_fold` fails; a null
   condition counts as false and is counted per period (`_rows_per_period`); the defines are dropped
   at the end); `modelling_tags(cfg)` (one tag per modelling filter, named after the step);
@@ -912,6 +948,32 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   it starts or reuses a session; `None` when
   the config names no model input or none is saved yet; a mapping the environment lacks fails
   loud).
+- `scoring_rows.py`, for Inference ([inference](inference.md)): `build_scoring_rows(resolved,
+  entity, env, spark, period, sources=None) -> tuple[DataFrame, dict]`, a registered version's
+  eligible rows at `period` (a `datetime.date`, the period's last day), from its resolved config,
+  read from the sources, never the model input. It joins the feature sources
+  (`join_feature_sources`), keeps the period, applies the read side (`apply_read_side`, the
+  target's fields from `read_side_target`) and then `apply_eligibility`; it joins no target,
+  checks no window and assigns no split. The frame is lazy: `unit_id` (a string), `period` (a
+  date), then every feature-source column as read, with no tag, `eligible`, target or split.
+  `sources` maps a logical name to the physical entry read in its place, for this call alone
+  (`{"format": "table", "table": <name>}`). The log's keys:
+  - `sources`: per feature source, in order, its physical entry as read, `overridden`, and its
+    read log's `period_tag` and `id_type`;
+  - `rows`: per feature source the rows it gives the period (the spine's rows, a joined source's
+    matched rows);
+  - `matched_share`: per joined feature source its matched share of the spine's rows at the
+    period;
+  - `eligibility`: the filters in order, each `{name, kind, rows_in, rows_out}`, rows out
+    cumulative;
+  - `eligible_rows`: the rows every filter passes.
+
+  Refused, naming the source, the step or the right value: an entity the config lacks, a period
+  that is not a `date` or not a period's last day, a `sources` name the environment file lacks
+  for the entity (`find_source`), a `sources` entry that is not a physical source, a feature
+  source with no row at the period, duplicate keys in a source (`read_keyed_source`), a joined
+  source matching no spine row at it (`check_sources_matched`), and a period with no eligible
+  row.
 - Tested on the unit preset end to end (the snapshot with the holders tagged and the lineage
   dropped, `rows` holding no label outside the window and no validation-period row, the
   compared periods logged, pass 1 equal to a pandas groupby and pass 2 to a shift by client on

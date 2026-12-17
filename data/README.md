@@ -5,18 +5,23 @@ Kedro-style numbered layers, used as a naming convention only (no Kedro dependen
 entity's area, and inside the bank the workspace's disk. The environment adapter builds every
 path under it, and code never hardcodes them (`docs/components/environment.md`).
 
-Under the root, the use case comes first and the layer second, with no entity segment (D-136): two
-entities under one laptop root are kept apart by the data-definition hash (`<ddh>`, its 12-character
-short form, D-088), which contains the entity. Reports live beside their artifacts.
+Under the root, the use case comes first and the layer second, with no entity segment (D-136).
+A laptop root may hold the local tier of several entities: their `04_feature` folders are kept
+apart by the data-definition hash (`<ddh>`, its 12-character short form, D-088), which carries
+the entity, and each run's `run.json` records its entity. A second entity's registered versions
+and scores need a `roots.shared` of their own, since a null one means this root (see below).
+Reports live beside their artifacts.
 
 | Path under `roots.data` | Holds |
 |---|---|
 | `<use_case>/04_feature/<ddh>/` | Per data definition: `decisions/` (the audit log, `<seq>.json`), `eda/`, `feature_checks/`, `ledger.parquet` and `_ledger.json` (the feature ledger) |
-| `<use_case>/06_models/<run_id>/` | **Local tier** runs, one numbered folder each (`r007`): `run.json`, the model bundle, the per-run ledger, the `stage2/` copies, `training/` and, once evaluated, `evaluation/` with its scores table |
+| `<use_case>/06_models/<run_id>/` | **Local tier** runs, one numbered folder each (`r007`): `run.json`, the model bundle, the per-run ledger, the `analysis/` copy of what Training read from EDA and Feature Checks, `training/` and, once evaluated, `evaluation/` with its scores table |
+| `<use_case>/08_reporting/<version>/` | A registered version's **fetched copy** (`fetch_registered`), checked against its record, for reading its card and reports in a browser; notebook `06_register` writes it (`docs/components/lifecycle.md`) |
 
-What leaves a workspace goes under `roots.shared`, in the same shape. On a laptop it is null and
-means this root; inside the bank it is an `hdfs://` path. Specified 2026-12-15 and built in M2.4
-(D-142, D-143, D-144):
+What leaves a workspace goes under `roots.shared`, in the same shape (D-142, D-143, D-144). On a
+laptop it is null and means this root; inside the bank it is an `hdfs://` path. A shared root
+holds one entity's versions and scores: versions are numbered per use case and a score row
+carries no entity (`docs/components/inference.md`, "The folders, and why").
 
 | Path under `roots.shared` | Holds |
 |---|---|
@@ -38,4 +43,4 @@ are. On a laptop they sit beside the use-case folders:
 (D-131); where labels for scored periods (M4) go is set when they are built.
 
 Inside the bank the sources are tables or `hdfs://` paths, and the model input is an `hdfs://`
-path whose sidecar is read and written through the transport (specified; built in M2.4 step 1).
+path whose sidecar is read and written through the transport.

@@ -207,7 +207,7 @@ change-request path and the open questions are owned by [lifecycle](components/l
 - **Automated / production:** `python -m core_modelling run <config> [<config> …] [--stages …]`
   (several configs share one model input, D-131; an empty list is refused, and without an
   entity argument so are configs whose entity lists differ) and the matching Python API, plus
-  separate `register` and `registered`, `promote` and `deploy` (M3) commands, `infer` (specified, M2.4), `init`, `check` (the environment check), and `decide`, which records a person's
+  separate `register` and `registered`, `promote` and `deploy` (M3) commands, `infer`, `init`, `check` (the environment check), and `decide`, which records a person's
   decision,
   the feature sign-off (D-031) and a `revert` included, as an audit-log entry (D-125).
   Scheduling, if any, calls the CLI.
@@ -265,7 +265,7 @@ built.
 - `src/core_modelling/`
   - `__init__.py`: version
   - `__main__.py`: CLI entry: `run` and `decide` (M2.1), `runs`, `show-run` and `decide --sign-off`
-    (M2.3), `check` (M2.4 step 1), `register`, `registered` and `init` (M2.4 step 2); `infer` specified for M2.4; `promote`, `deploy` later
+    (M2.3), `check` (M2.4 step 1), `register`, `registered` and `init` (M2.4 step 2), `infer` (M2.4 step 3); `promote`, `deploy` later
     (§7; [run modes](components/run_modes.md) owns the list)
   - `_compat.py`: numpy/PySpark compat shim, imported first by `__init__.py` (T1)
   - `environment.py`: the environment file's schema, `get_spark_session`, source reading, paths, `spark_path`
@@ -297,7 +297,7 @@ built.
     Inference all read through it (D-129)
   - `target_factory.py`: `build_targets`, `load_targets`, `target_lineage`, `run_target_factory`
     and its `TargetSummary` (the per-period summary and the occurrences per period)
-  - `dataset/`: `scoring_rows.py` (`build_scoring_rows`: one period's eligible feature rows for Inference; specified, M2.4), `panel.py` (the build side: sources joined, one target column per use case, and
+  - `dataset/`: `scoring_rows.py` (`build_scoring_rows`: one period's eligible feature rows for Inference), `panel.py` (the build side: sources joined, one target column per use case, and
     `join_definition`, the definition the model input is keyed by; the read side,
     `prepare_panel`: eligibility, candidates, contract, split), `eligibility.py`
     (who is in: the eligibility steps, the modelling tags, the candidates), `split.py` (the
@@ -382,7 +382,7 @@ built.
     - `records/`: `card.py` (`check_card_inputs`, `build_card`: the model card's facts),
       `drift_reference.py` (Monitoring's yardstick and its sidecar) and `meta.py`
   - `lifecycle/` (built, M2.4 step 2; [lifecycle](components/lifecycle.md#interface)): `versions.py` (the version store: the next version, publish, open, list, fetch), `register.py` (`register`: the gate and staging) and `record.py` (`build_record`, `registration.json`); promote, deploy and the production records later (M3)
-  - `inference/` (specified, M2.4 step 3): `checks.py` (type conversion, the period's position, the scores' description, the comparison with training), `batch.py` (the batch id, the scores table, publishing, `find_batch`) and `run.py` (`run_inference`)
+  - `inference/` (built, M2.4 step 3; [inference](components/inference.md)): `plan.py` (the call's plan: the use cases, their versions, what is refused before scoring), `run.py` (`run_inference`: each planned use case scored, checked and published), `checks.py` (type conversion, the period's position, the scores' description, the comparison with training) and `batch.py` (the batch id, the scores table, publishing, `read_scores`, `find_batch`)
   - `monitoring/`: health, drift, outcome joins, impact vs baselines
   - `reporting/`: `html.py` (the renderer, plotly.js embedded once; the stage writes the page
     with its artifacts), `charts.py` (the chart primitives with the chart rules), `blocks.py`
@@ -445,7 +445,7 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 | `check_environment(env, spark) -> pd.DataFrame` (one row per check with its result and what the result decides); CLI `check` | `core_modelling.environment_check`, `python -m core_modelling check` | 0.7.0 (built 2026-12-15, M2.4 step 1; [environment](components/environment.md#the-environment-check)) |
 | `register(cfg, entity, env, spark, run, note=None) -> dict` (the record it published), `list_registered(env, spark, use_cases=None) -> pd.DataFrame` (one row per version; None: every use case on the shared root), `fetch_registered(env, spark, use_case, version, to) -> str` (a verified copy in a new local folder) | `core_modelling.lifecycle` | 0.7.0 (built 2026-12-15, M2.4 step 2, for the EDS's review; [lifecycle](components/lifecycle.md#interface)) |
 | CLI `register <config> --entity E --run r007 [--note TEXT] [--env F]`, `registered [use_case ...] [--env F]` | `python -m core_modelling register`, `python -m core_modelling registered` | 0.7.0 (built 2026-12-15, M2.4 step 2) |
-| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame`, `read_scores(env, spark, use_cases, period=None) -> DataFrame`; CLI `infer` | `core_modelling.inference`, `python -m core_modelling infer` | 0.7.0 (specified 2026-12-15, M2.4 step 3; [inference](components/inference.md)) |
+| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame`, `read_scores(env, spark, use_cases, period=None) -> DataFrame`; CLI `infer [use_case…] --period --entity [--version U=V] [--source N=T] [--from-batch ID] [--env FILE]` | `core_modelling.inference`, `python -m core_modelling infer` | 0.7.0 (built 2026-12-16, M2.4 step 3; [inference](components/inference.md)) |
 | CLI `init <folder> --config <name>` (a new use case's folder: the guided stage notebooks and `<config>.yml` from the template, copied out of the clone, the config named in both; an existing file is left alone) | `python -m core_modelling init` | 0.7.0 (built 2026-12-15, M2.4 step 2) |
 | `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 
@@ -476,7 +476,9 @@ docs).
 | Model card (`model_card.json`, `model_card.html`, `model_card_page.html`) | [reporting](components/reporting.md) | `schema_version` (`CARD_SCHEMA_VERSION` = 4: no `details.run_id`, `parent_run` or `parent_metrics`, and `details.product` and `activity`; inside the json) | `build_card`, `render_card` and `render_card_page`, written by Evaluation; `register` writes the version's copy | `register`, which refuses a card of another version | built 2026-11-17 (M2.3 step 3); facts only, no sentence; in the run folder the model key, `sign_off` and `lifecycle` stay empty; the version's copy fills them, with the config's `product` and `activity` at registration and the later decisions in `sign_off`, and renders both pages again ([lifecycle](components/lifecycle.md#the-contract-of-m24-a-registered-version)) |
 | Drift reference (`drift_features`, `drift_edges`, `drift_scores` under `evaluation/tables/`, with the sidecar `evaluation/_drift_reference.json`) | [monitoring](components/monitoring.md) | `drift_reference_schema_version` (3: the sidecar names the model by `model_hash` alone, no run; 2 every scored test row in the score side, the sidecar; in the sidecar with `model_hash`, `framework_version`, `written_at`; also in `evaluation.json`) | Evaluation | `register` (copies it byte for byte, refuses a sidecar of another version), Monitoring | built 2026-11-17 (M2.3 step 3); Monitoring, not built, must check the version; belongs to the run's `model_hash`; a re-evaluation replaces the run folder's, never a version's copy ([evaluation](components/evaluation.md#what-evaluation-writes)) |
 | Registered version (`<use_case>/06_models/v003/` on the shared root: `registration.json` and the files its `files` lists) | [lifecycle](components/lifecycle.md#the-contract-of-m24-a-registered-version) | `registration_schema_version` (1), with exactly `RECORD_KEYS` | `register`, once: the record written last in the staged folder, published whole by one rename | `open_version`, `list_registered`, `fetch_registered`, `register` (the use case's records, strictly), Inference | built 2026-12-15 (M2.4 step 2); never rewritten; every file's SHA-256 checked at every open and fetch; a record of another version is refused by the readers and listed as not readable; the file and folder names are part of the format, frozen from 1.0 |
-| Scores, production records (M3), monitoring tables | their owner docs | `schema_version` (+ `framework_version` on shared-table rows) | their stages (M2.2–M2.4, M4) | later stages, monitoring | D-007 (b): rows only gain nullable columns within a major version |
+| Scores (`<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/` on the shared root: the parquet files) | [inference](components/inference.md) | the `schema_version` column (1), repeated in the batch's record as `scores_schema_version` | `publish_batch`, once per batch: written to a staging folder and renamed in whole | `read_scores`, any engine reading the use case's folder as one table, Monitoring (M3) | built 2026-12-16 (M2.4 step 3); a batch is never rewritten, a rerun is a new batch; columns are only ever added at the end; the id column's name is fixed per use case's folder; anything else under the folder starts with `_` and holds no `=`; a batch of another version is refused by `read_scores` |
+| Batch record (`_batch.json` inside a batch's folder) | [inference](components/inference.md) | `batch_schema_version` (1) | `publish_batch`, with the batch | `read_scores`, `find_batch` (reinference), Monitoring (M3) | built 2026-12-16 (M2.4 step 3); written before the rename, so a published batch always has it; a record of another version is refused; the batch id's shape is fixed |
+| Production records (M3), monitoring tables | their owner docs | `schema_version` (+ `framework_version` on shared-table rows) | their stages (M3) | later stages, monitoring | D-007 (b): rows only gain nullable columns within a major version |
 
 **A fact that several JSON files hold has one owner.** A reader takes the fact from the owner;
 a copy stays only where the table says why.

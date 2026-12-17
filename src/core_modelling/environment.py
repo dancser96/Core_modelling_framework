@@ -54,6 +54,7 @@ FIXED_SPARK_KEYS = {
     "spark.app.name",
     "spark.sql.execution.arrow.pyspark.enabled",
     "spark.sql.execution.arrow.pyspark.fallback.enabled",
+    "spark.sql.ansi.enabled",
     "spark.ui.enabled",
 }
 # Settings fixed when the driver's JVM launches, by key prefix (T60)
@@ -227,6 +228,9 @@ def _spark_settings(spark: SparkSettings) -> dict[str, str]:
         "spark.sql.execution.arrow.pyspark.enabled": "true",
         # Without this, a failing Arrow conversion silently falls back to the slow path.
         "spark.sql.execution.arrow.pyspark.fallback.enabled": "false",
+        # Scoring's type conversions, and a cast in an eligibility condition, take a value that
+        # does not parse as null, which is counted; ANSI mode would raise instead.
+        "spark.sql.ansi.enabled": "false",
         "spark.ui.enabled": "false",  # no port clashes between parallel runs
         **spark.extra,
     }
@@ -293,7 +297,7 @@ def get_spark_session(env: EnvironmentConfig) -> SparkSession:
 
 def _check_shared_file_system(session: SparkSession, shared: str | None) -> None:
     """Refuse a `roots.shared` without a scheme when the session's default file system is not
-    the disk: there a bare path means the user's HDFS home, so the file must say which (D-144)."""
+    the disk: there a bare path resolves on that file system, so the file must say which (D-144)."""
     if shared is None or _HAS_SCHEME.match(shared):
         return
     default_fs = session._jsc.hadoopConfiguration().get("fs.defaultFS")
@@ -327,7 +331,7 @@ def read_source(spark: SparkSession, env: EnvironmentConfig, entity: str, name: 
 
 def spark_path(path: str) -> str:
     """`path` as Spark and Hadoop must see it: a URI unchanged, a path without a scheme with
-    `file://` in front, since inside the bank a bare path is the user's HDFS home (D-144 (b))."""
+    `file://` in front, since inside the bank a bare path resolves on HDFS (D-144 (b))."""
     return path if _HAS_SCHEME.match(path) else f"file://{_check_absolute(path)}"
 
 

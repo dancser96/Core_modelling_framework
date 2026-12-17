@@ -24,20 +24,32 @@ from core_modelling.config.schema import Eligibility, EligibilityStep
 from core_modelling.periods import Period, label_by_period
 from core_modelling.sources import HELPER_COLUMNS, KEYS
 
-# SQL a condition may not contain: a star in a call (expands over every column, the target
-# included), a subquery (reads the catalog, not the panel), a window function (looks across
-# rows), a non-deterministic function (the population would differ between the model input's
-# build and a later run, §4.9).
+# SQL a condition may not contain: a comment (it could hide a call from the screen), a star in a
+# call (expands over every column, the target included), a subquery (reads the catalog, not the
+# panel), a window function (looks across rows), a function whose value depends on the run, not
+# the row (the population would differ between the model input's build and a later run, §4.9),
+# and a date literal relative to today (`date'today'`). Screened with backticks removed.
 NON_DETERMINISTIC = (
-    r"rand|randn|uuid|current_date|current_timestamp|now|localtimestamp|"
-    r"monotonically_increasing_id|spark_partition_id|input_file_name"
-)
+    "rand", "randn", "random", "shuffle", "uuid", "current_date", "current_timestamp", "curdate",
+    "now", "localtimestamp", "monotonically_increasing_id", "spark_partition_id",
+    "input_file_name", "input_file_block_start", "input_file_block_length", "current_user",
+    "user", "current_timezone", "current_database", "current_schema", "current_catalog",
+    "reflect", "java_method",
+)  # fmt: skip
 UNSAFE_SQL = {
+    r"/\*|--": "a comment, and comments are not allowed in a condition",
     r"[(,]\s*\*": "a star",
     r"\bselect\b": "a subquery",
     r"\bover\s*\(": "a window",
-    rf"\b({NON_DETERMINISTIC})\s*\(": "a non-deterministic function",
+    rf"\b({'|'.join(NON_DETERMINISTIC)})\s*\(": "a non-deterministic function",
+    # Spark 3.5 also resolves these two without parentheses (its literal functions)
+    r"\b(current_date|current_timestamp)\b": "a non-deterministic function",
+    r"\bunix_timestamp\s*\(\s*\)": "a non-deterministic function",  # no argument: the time now
+    # Spark also reads a zone after the word (`'today UTC'`, `'tomorrow+01:00'`)
+    r"""['"]\s*(now|today|yesterday|tomorrow)\b""": "a date relative to today",
 }
+# Spark resolves these without parentheses too, but a column of the name first
+BARE_USER = r"\b(current_user|user)\b"
 
 
 def apply_eligibility(
@@ -92,12 +104,7 @@ def _condition(panel: DataFrame, step: EligibilityStep, allowed: list[str]) -> C
     """The step's SQL as a boolean Column, resolved against the allowed columns only, so a
     reference to the keys, the target, the split or another filter's tag fails naming the step."""
     sql = step.define if step.define is not None else step.filter
-    for pattern, what in UNSAFE_SQL.items():
-        if re.search(pattern, sql, flags=re.IGNORECASE):
-            raise ValueError(
-                f"eligibility step {step.name!r}: {sql!r} holds {what}; a condition is a plain "
-                "expression over the row's own columns"
-            )
+    _check_plain_sql(step.name, sql, allowed)
     try:
         probe = panel.select(*allowed).select(F.expr(sql).alias(step.name)).schema
     except AnalysisException as exc:
@@ -114,6 +121,22 @@ def _condition(panel: DataFrame, step: EligibilityStep, allowed: list[str]) -> C
             "boolean condition"
         )
     return F.expr(sql)
+
+
+def _check_plain_sql(name: str, sql: str, allowed: list[str]) -> None:
+    """Refuse a condition holding any of `UNSAFE_SQL`, screened with backticks removed, or a bare
+    `current_user` or `user` that no allowed column is named (ignoring case, as Spark resolves)."""
+    screened = sql.replace("`", "")
+    found = [what for pattern, what in UNSAFE_SQL.items() if re.search(pattern, screened, re.I)]
+    columns = {column.lower() for column in allowed}
+    bare = re.findall(BARE_USER, screened, flags=re.IGNORECASE)
+    if any(word.lower() not in columns for word in bare):
+        found.append("a non-deterministic function")
+    if found:
+        raise ValueError(
+            f"eligibility step {name!r}: {sql!r} holds {found[0]}; a condition is a plain "
+            "expression over the row's own columns"
+        )
 
 
 def _rows_per_period(panel: DataFrame, condition: Column, spec: Period) -> tuple[dict, dict, dict]:

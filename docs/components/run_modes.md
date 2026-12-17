@@ -1,5 +1,5 @@
 # Run modes: CLI, Python API, guided notebooks
-**Status:** built thin (M2.1, 2026-10-27: `run` with its one stage, the CLI `run` and `decide`, the first guided notebook; M2.2 adds the `eda` and `feature_checks` stages and notebooks 02 and 03; M2.3 major step 1, 2026-11-13/14: the CLI `runs` and `show-run` and `decide --sign-off`; M2.3 major step 2, 2026-11-16: the `training` stage and notebook 04; major step 3: the `evaluation` stage and `run --run`) · **Legacy:** `run_product.py`, `notebooks/`
+**Status:** built thin (M2.1, 2026-10-27: `run` with its one stage, the CLI `run` and `decide`, the first guided notebook; M2.2 adds the `eda` and `feature_checks` stages and notebooks 02 and 03; M2.3 major step 1, 2026-11-13/14: the CLI `runs` and `show-run` and `decide --sign-off`; M2.3 major step 2, 2026-11-16: the `training` stage and notebook 04; major step 3: the `evaluation` stage and `run --run`; M2.4, 2026-12-15/16: the CLI `check`, `init`, `register`, `registered` and `infer`, notebooks `00_environment_check`, `06_register` and `07_inference`) · **Legacy:** `run_product.py`, `notebooks/`
 **Related:** [config](config.md) · [environment](environment.md) · [dataset](dataset.md) (experiment sweeps) ·
 `notebooks/README.md` · D-006, D-022, D-024, D-039, D-047, D-083, D-125, D-137 · OD-02, OD-04
 
@@ -11,7 +11,7 @@ so users can see and debug what happens under the hood.
 ## Phase 2 requirements
 1. **CLI:** `python -m core_modelling run <config>… [--stages …] [--entity …] [--run r007]` (several configs save one model input; an empty list or configs listing different entities are refused), plus
    separate `register`, `promote` and `deploy` commands. They are gated steps run by different
-   actors: the change-request process runs `deploy`. Specified for M2.4: `register` and
+   actors: the change-request process runs `deploy`. Built in M2.4: `register` and
    `registered` ([lifecycle](lifecycle.md)), `infer` ([inference](inference.md)), `init` (a new
    use case's folder) and `check` (the session's checks, [environment](environment.md)); `overview`
    is not built, and `promote` and `deploy` come with M3. `decide` records a person's decision, the
@@ -74,12 +74,12 @@ In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.p
   (`run_feature_checks` per config, the paths per use case), `training` (one numbered run per
   config) and `evaluation` (`run_evaluation` per config, the paths of its `evaluation/` folder
   per use case; `run` names the run to evaluate), in that order; each stage function
-  resolves the config itself (`resolve_config`) and saves the resolved config with its artifacts
-  (Q422). The later stages join as they are built (M2.4).
+  resolves the config itself (`resolve_config`) and saves the resolved config with its artifacts.
+  `register` and `infer` are commands of their own, not stages of `run`.
 - CLI: `python -m core_modelling run <config>… [--stages …] [--entity …] [--run …] [--env …]`, `decide`
   ([config](config.md)) with `--keep`, `--findings` and `--sign-off --run r007`, `runs` and
   `show-run` (these three need `--entity`; requirement 1); `__main__` parses and calls.
-  `check`, `register`, `registered` and `init` are built; `infer` is specified for M2.4. `init`
+  `check`, `register`, `registered`, `infer` and `init` are built. `init`
   makes a new use case's folder, with its config from the template and the guided notebooks
   copied out of the clone, and leaves an existing file alone (D-137); each command's arguments are in its owner doc.
 - Public API of M2.2: `run_eda`, `run_feature_checks`, `StageResult` and

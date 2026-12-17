@@ -20,7 +20,9 @@ spark:
 roots:
   data: /ABSOLUTE/PATH/data  # one entity's area on this machine's disk, never a URI; under it
                              # <use_case>/<layer> (data/README.md)
-  shared: null               # where registered versions and published scores go; null: roots.data
+  shared: null               # where registered versions and published scores go; null: roots.data.
+                             # One entity's: versions are numbered per use case and a score row
+                             # carries no entity, so two entities under one shared root interleave
   production: null           # reserved for M3: leave null (a value is refused)
 sources:                     # entity → logical name (as the use-case config says it) → physical
   entity_a:

@@ -10,7 +10,8 @@ frames hold the eligible rows with a known target split by client with the featu
 its client folds, Evaluation's the test split and the validation period in Spark with the
 strata beside the features, downsampling thins train only and keeps its folds,
 after the contract and whatever the features, the saved model input gives
-the same frames back, a model input saved from two configs serves each, a changed eligibility,
+the same frames back, a model input saved from two configs serves each and refuses a save
+dropping one of them, a changed eligibility,
 window, split or candidate list is prepared on read while a changed target spec, a validation
 period the saved target source can't label, a missing use case, an older sidecar or uncovered
 periods are refused, and the printout turns into the callout worded for the frame above a tiny
@@ -586,6 +587,33 @@ def test_model_input_saved_from_two_configs_serves_each(
         ValueError, match="no target for use case 'fx_activation'.*save_model_input"
     ):
         build_frames(unsaved, ENTITY, env, spark, "eda")
+
+
+@pytest.mark.parametrize(
+    ("saved", "match"),
+    [
+        ({"use_cases": ["cc_acquisition", "td_acquisition"]}, r"use cases \['td_acquisition'\]"),
+        ({"schema_version": 2}, "lists no use_cases.*remove the folder"),
+    ],
+)
+def test_save_dropping_a_saved_use_case_is_refused(
+    spark: SparkSession,
+    env: EnvironmentConfig,
+    cc_config: UseCaseConfig,
+    tmp_path: Path,
+    saved: dict,
+    match: str,
+) -> None:
+    """A table whose sidecar lists another use case, or none (an older schema), saved again with
+    one config alone, is refused naming what to do, before anything is written."""
+    env = _with_input(env, tmp_path)
+    sidecar = Path(tmp_path, "input", METADATA_FILE)
+    sidecar.parent.mkdir()
+    sidecar.write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match=match):
+        save_model_input(cc_config, ENTITY, env, spark)
+    assert json.loads(sidecar.read_text()) == saved
+    assert [p.name for p in sidecar.parent.iterdir()] == [METADATA_FILE]
 
 
 def test_changed_settings_after_the_join_are_prepared_on_read(

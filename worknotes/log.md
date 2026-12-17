@@ -2,6 +2,57 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-17 — M2.4 major step 4 built: for users and the move (0.7.0)
+- On the EDS's word of 12-16: step 2 is taken as reviewed (its worknotes kept), steps 3 and 4
+  are reviewed together from one guide, `m2_4_bank_build/review_3_4.md`, merged along the path a
+  use case takes (five parts, the same in every section; defaults A237–A263 and questions
+  Q884–Q898 per part in its §3).
+- Built: notebook `07_inference`; notebooks 01 to 06 with every example value as a named top
+  line; `docs/guides/bank_setup.md` (22 rows of what can only be tested inside) and
+  `docs/guides/bank_build_faq.md`; `__version__` 0.7.0; `/bank-zip` asks for a raised patch
+  number on a later zip.
+- The stage reviews (holistic, compatibility, bank parity, an ML audit of the fix rounds; a
+  verifier each) found no blocker. Fixed: one order through the sign-off gate (exclude, sign
+  off, include, exclude); `recipe_hash`, `feature_signature` and `observation_window` bound on
+  open; the registered card's writer; `read_scores` against the record's use case, period and
+  id column; reinference warnings for the model library and the framework number; the
+  eligibility screen; ANSI mode fixed off; two more rows in `check`; `init` on a URI and on a
+  one-string cell; `save_model_input` refuses to drop another use case's target. D-134 now
+  points to D-142 (a) for the gate; D-142 (b) and (d) say what the code does.
+- The run-through on canonical, on a scratch root: card by notebooks 00 to 07, term deposit
+  and a regression use case by the command line, each to `v001`; one `infer` call for the
+  three in 29 s; reinference and `executors` mode equal for every client. Two findings: the
+  examples' 200-trial budget did not finish Training in 90 minutes on the laptop (`max_iter:
+  50` used: Training 1,186, 616 and 138 s), and a train collect inside the collect budget ran
+  out of Java heap at a 2 GB driver (3 GB used).
+- Tests: the full suite ran once on the final state, after the last code edit: **1,596 passed, none failed** (26 minutes; the 15 slow tests deselected as always); `ruff check .` is clean. The slow tests ran afterwards with no agent running: **15 passed, none failed** (22 minutes; the four model families through the search and the canonical-size checks).
+
+### 2026-12-16 — M2.4 major step 3 built: inference
+- Built: `dataset/scoring_rows.py` (the period's eligible feature rows, by the panel's own
+  join, read-side and eligibility code), `inference/plan.py`, `run.py`, `checks.py`,
+  `batch.py`, the CLI's `infer`, notebooks `00_environment_check` and `06_register`. Review
+  guide: `m2_4_bank_build/review_3_4.md` (defaults A237–A256, questions Q884–Q889).
+- The proof: on the validation period every eligible client is scored once and each labelled
+  one gets exactly the score and margin Evaluation stored, for both tasks and three use cases
+  in one call. Finding on the way: a batch also holds the eligible clients without a known
+  label (3,193 published against 3,099 stored on the card's validation period); Evaluation's
+  validation rows are the labelled ones only.
+- The close: five audits (the ML chain, compatibility, silent failures, a review of
+  `run_inference`, the build against the committed spec), each finding checked by a second
+  agent: 37 findings, 36 confirmed, no blocker, no wrong score. One fix round followed.
+- What the audits changed: the plan reads only the chosen version's record; reinference is
+  refused when another model sits under a stored name and warns where sources differ; a
+  version's record is bound to its verified content on open (use case, entity, task);
+  `_batch.json` records the model library and the scores' schema version;
+  `scoring_reference.matched_share` is per period over the window (versions registered
+  locally before are registered again); `read_scores` counts each batch against its record.
+- For 1.0 (roadmap, the hardening): scoring a version an earlier framework registered is
+  blocked today by the resolved config's hash being recomputed with the reader's code; two
+  candidates are noted (verify by files and stored scheme numbers; a scoring fixture in each
+  version).
+- Tests: the full suite on the final state, 1,558 passed and none failed (27 minutes; the
+  slow tests deselected); `ruff check .` clean.
+
 ### 2026-12-16 — Step 2, the EDS's first remarks: the sign-off is the last word, a lighter `register`
 - The remarks and both rounds of answers verbatim: `m2_4_bank_build/answers.md` → Review 2.
 - Q878 settled the other way round from its default: `register` refuses a run when an

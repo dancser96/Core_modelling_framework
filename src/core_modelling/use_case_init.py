@@ -11,11 +11,12 @@ import re
 from pathlib import Path
 
 import core_modelling
+from core_modelling.artifacts import local_path
 from core_modelling.config.schema import USE_CASE_PATTERN
 
 NOTEBOOK_PATTERN = "[0-9][0-9]_*.ipynb"
 DEV_ONLY = {"00_synthetic_data.ipynb", "00_modelling_helper.ipynb"}
-# The setup cells' config lines: `CONFIG = <path>  # comment` (02 to 05) and, in the Target
+# The setup cells' config lines: `CONFIG = <path>  # comment` (02 to 06) and, in the Target
 # Factory notebook, `CONFIGS = [<path>, <path>]`; the whole line is replaced.
 CONFIG_LINE = re.compile(r"^CONFIG = .*$")
 CONFIGS_LINE = re.compile(r"^CONFIGS = \[.*\]$")
@@ -45,16 +46,20 @@ def _name_config_line(line: str, config_path: Path) -> str:
 def _named_notebook(source: Path, config_path: Path) -> str:
     """The notebook's text with `CONFIG` / `CONFIGS` set in its code cells, in the originals'
     format (indent 1, a final newline). A notebook that names no config is unchanged; one that
-    uses `CONFIG` without a line to set is refused, as it would run on the clone's example."""
+    uses `CONFIG` without a line to set is refused, as it would run on the clone's example. A
+    cell source stored as one string (nbformat allows it) is read as its lines and stays one
+    string."""
     notebook = json.loads(source.read_text(encoding="utf-8"))
     uses_config, replaced = False, 0
     for cell in notebook["cells"]:
         if cell["cell_type"] != "code":
             continue
-        named = [_name_config_line(line, config_path) for line in cell["source"]]
-        uses_config = uses_config or any("CONFIG" in line for line in cell["source"])
-        replaced += sum(new != old for new, old in zip(named, cell["source"], strict=True))
-        cell["source"] = named
+        as_text = isinstance(cell["source"], str)
+        lines = cell["source"].splitlines(keepends=True) if as_text else cell["source"]
+        named = [_name_config_line(line, config_path) for line in lines]
+        uses_config = uses_config or any("CONFIG" in line for line in lines)
+        replaced += sum(new != old for new, old in zip(named, lines, strict=True))
+        cell["source"] = "".join(named) if as_text else named
     if uses_config and not replaced:
         raise ValueError(
             f"init: {source.name} uses CONFIG but has no line `CONFIG = ...` or "
@@ -99,7 +104,10 @@ def init_use_case(folder: str, config: str) -> list[str]:
             f"init: {' and '.join(missing)} missing beside the package at {clone}: init "
             "copies them out of the clone, not from an installed copy"
         )
-    target_dir = Path(folder)
+    try:
+        target_dir = local_path(folder)  # a URI is refused: the folder is on the disk (T2)
+    except ValueError as error:
+        raise ValueError(f"init: {error}") from error
     config_path = (target_dir / f"{config}.yml").resolve()
     notebooks = sorted(
         path for path in (clone / "notebooks").glob(NOTEBOOK_PATTERN) if path.name not in DEV_ONLY

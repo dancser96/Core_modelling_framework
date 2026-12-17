@@ -7,7 +7,8 @@ inference in the crunch
 [training](training.md) · [evaluation](evaluation.md) (the card, the drift reference) ·
 [config](config.md#decision-audit-log-d-125) (the audit log, the sign-off) ·
 [environment](environment.md) (`roots.shared`, the transport) · [inference](inference.md) (reads
-a version) · [monitoring](monitoring.md) · [reporting](reporting.md) (the model card) · D-016,
+a version) · [monitoring](monitoring.md) · [reporting](reporting.md) (the model card) ·
+[bank build FAQ](../guides/bank_build_faq.md) · [bank setup](../guides/bank_setup.md) · D-016,
 D-021, D-031, D-033, D-034, D-047, D-051, D-052, D-073, D-079, D-111, D-125, D-128, D-134,
 D-142, D-143, D-144 · OD-06, OD-08, OD-14, OD-23, OD-27
 
@@ -31,7 +32,9 @@ production.
   ([below](#promote-deploy-and-the-production-tier-m3)).
 - **Run it:** `register(cfg, entity, env, spark, run, note=None)` or the CLI's `register`
   command; `list_registered` (the CLI's `registered`), `open_version` and `fetch_registered`
-  read versions back ([interface](#interface)).
+  read versions back ([interface](#interface)). Notebook `06_register` names the run, registers
+  it, lists the use case's versions and shows a fetched copy's card
+  ([reading, fetching and retiring](#reading-fetching-and-retiring)).
 
 ## Level 2: How it fits together
 
@@ -94,15 +97,21 @@ version published, and registering the run again writes the missing entry
 - `lifecycle/record.py`: `build_record`, `registration.json` from what the run folder and the
   audit log store.
 - `lifecycle/versions.py`: the version store: `next_version`, `publish_version`,
-  `open_version`, `list_registered`, `fetch_registered`, `registered_records`, `file_hashes`.
+  `open_version`, `list_registered`, `fetch_registered`, `read_record`, `registered_records`,
+  `file_hashes`. `read_record` reads one version's record; `registered_records` reads it for
+  every version, and Inference's plan for the chosen version alone
+  ([inference](inference.md#choosing-the-versions)).
 - `config/audit_log.py`: `export_log` (the whole log as one document), `record_register` and
   `read_registered_versions`; `runs.py`: `signing_entry` and `register_entry`, the gate's view
   of the log, and the `registered` column of `list_runs`.
 - `reporting/card.py`: `render_card` and `render_card_page`, which render the registered card's
   two pages again.
 - `__main__.py`: the CLI's `register` and `registered` commands.
-- `transport.py`: every read, write, copy and rename on the shared root
-  ([environment](environment.md)).
+- `transport.py`: every read, write, copy and rename on the shared root, and the two publish
+  steps `versions.py` calls: `move_into_place` (the exclusive rename) and `discard` (the
+  removal of the folder a publish or fetch made, after a failure), which scoring batches share
+  ([environment](environment.md#the-contract-of-m24-keys-paths-transport)).
+- `notebooks/06_register.ipynb`: the guided notebook for `register`, the listing and a fetch.
 
 ### How it is checked
 With the shared root on a second local folder (`tests/test_register.py`,
@@ -116,8 +125,10 @@ With the shared root on a second local folder (`tests/test_register.py`,
 - the version holds exactly the contract's files and no run number outside `decisions.json`;
   its card is filled and the run folder's card is unchanged; the scoring reference comes from
   the run folder;
-- `open_version` gives the registered version and refuses a changed file; a lost `register`
-  entry is written on registering again, and a lost entry of another run is refused;
+- `open_version` gives the registered version and refuses a changed file, a record whose
+  entity or task was changed by hand, and a version copied under another use case with only
+  its record renamed; a lost `register` entry is written on registering again, and a lost
+  entry of another run is refused;
 - a published version is listed and fetched byte for byte; one changed byte in any file, or a
   file added or missing, is refused;
 - a number taken between the choice and the rename fails the registration, naming the number,
@@ -176,8 +187,9 @@ Then:
   force, or for a held feature the latest effective `flag` entry naming it.
   - **New since the sign-off in force:** the run is refused, naming each feature, its state
     and the entry: the person who signed has not seen it (D-031). A feature is new when the
-    log did not exclude it at the sign-off, or holds it for a finding that did not hold it
-    then. States are compared, not entry numbers, because a Feature Checks rerun writes a
+    `exclude` in force is not the one in force at the sign-off (any `exclude` written after
+    it is new, even on a feature already excluded), or when the log holds it for a finding that did not hold it
+    then. Holds compare findings, not entry numbers, because a Feature Checks rerun writes a
     finding's flag again whenever another feature joins or leaves it. Signing the run off
     again registers it as trained; settling the decision (`include`, `keep`) lifts it too;
     training again applies it, in a new run with its own sign-off.
@@ -216,8 +228,8 @@ Then:
    `06_models/_staging-<token>/`, a name Spark, Hive and Impala skip.
 3. It copies that folder back to the workspace's disk and checks it: the record has the staged
    record's bytes, and the folder holds exactly the record's files with their SHA-256.
-4. One rename that refuses an existing name moves it into place: HDFS's one all-or-nothing
-   step, so a version is published whole or not at all.
+4. One rename that refuses an existing name moves it into place (`transport.move_into_place`):
+   HDFS's one all-or-nothing step, so a version is published whole or not at all.
 5. When another registration took the number meanwhile, the rename refuses and `register`
    fails naming the number; nothing is published, and running `register` again takes the next
    number. No retry is built: two registrations of one use case in the same seconds are rare.
@@ -228,8 +240,9 @@ Then:
 
 What a failure leaves:
 - **Before the rename** (the gate, the checks, staging, the copy and its check): nothing on the shared root. The local staging folder is always removed, and
-  `publish_version` removes the staging folder it made beside the versions; when that removal
-  fails too, the error names the folder to remove by hand.
+  `publish_version` removes the staging folder it made beside the versions
+  (`transport.discard`); when that removal fails too, the error names the folder to remove by
+  hand.
 - **A killed registration** may leave its `_staging-<token>` folder: `list_registered` lists it
   as staging, and the framework never deletes it.
 - **After the rename,** when the `register` entry cannot be written: the version stays
@@ -244,12 +257,33 @@ What a failure leaves:
   only inside the block, and scoring reads the bundle from `f"{version.folder}/bundle"`; the
   record, the bundle and the resolved config stay usable after it. Without a version it takes
   the latest.
+- **The record is bound to the verified content** at every open: `open_version` refuses a
+  record, naming both values, unless
+  - its use case is the resolved config's, ignoring case;
+  - its entity is one the resolved config lists, and the data-definition hash recomputed from
+    the resolved config for that entity equals the bundle's recipe's and the record's
+    `data_definition_hash` (the model hash covers the recipe, so this ties the record's entity
+    and task to the model);
+  - its task is the bundle's;
+  - its `recipe_hash` and `feature_signature` are the ones recomputed from the bundle's recipe
+    and encoder, as the bundle's manifest takes them
+    ([model bundle](model_bundle.md));
+  - its `observation_window` is the resolved config's `time.observation_window` in its period
+    labels.
+
+  Every other key stays unbound: nothing compares it with the content. That includes `domain`,
+  the labels `product` and `activity`, `framework_version`, `validation_period`, `metrics`,
+  `scoring_reference` (which Inference reads) and the other identities the record repeats
+  (`config_hash`, `sources_digest`, `hash_version`).
 - **`list_registered`** reads the records under the shared root: one row per version, from its
   record, in the order of the version numbers, then the staging folders. A version whose record
   is missing or that this framework cannot read is a row saying why in `status`.
 - **`fetch_registered`** copies a version to a new local folder and checks every file there, so
   its reports open in a browser, which cannot open a file on HDFS; a copy that fails the check
-  is removed again, and an existing folder is refused.
+  is removed again, and an existing folder is refused. Notebook `06_register` fetches to
+  `<roots.data>/<use_case>/08_reporting/<version>`, away from `06_models`, which on a laptop is
+  the shared root itself, and shows the card's two registered parts, `lifecycle` and `sign_off`,
+  with the path of the one-page card.
 - **The workspace's view:** `list_runs`' column `registered` holds the version a run became, and
   `show_run`'s `registered` line names the version and its entry
   ([model bundle](model_bundle.md#runjson)).
@@ -270,9 +304,9 @@ with the framework version that reads it. Every open, and every registration (th
 and the copy read back), holds a whole version in the operating system's temporary folder,
 reports and drift reference included. The version's file and folder names are part of its
 format and freeze from 1.0. Whatever checksum side files the run folder's `bundle/` holds are
-copied with it. Reading a version does not compare the record's other identities with the
-manifest's, nor recompute the recipe hash; Inference's reader owns that (M2.4 step 3).
-`sources_digest` hashes the source entries with their defaults; the hardening of the hashes
+copied with it. The record is in no file's hash, so the parts of it that opening a version
+leaves unbound ([reading](#reading-fetching-and-retiring)) are protected by nothing but the
+shared root's permissions. `sources_digest` hashes the source entries with their defaults; the hardening of the hashes
 before 1.0 owns that (OD-29). An older framework that reads an audit log holding a newer
 entry field fails on the config model's "extra inputs" message. Whether the shared root's
 permissions let a second user publish into a `06_models/` folder the first one made is
@@ -289,7 +323,8 @@ publish_version(env, spark, use_case, staged, version) -> str          # the ver
 open_version(env, spark, use_case, version=None) -> Generator[RegisteredVersion, None, None]  # a with block
 list_registered(env, spark, use_cases=None) -> pd.DataFrame            # None: every use case
 fetch_registered(env, spark, use_case, version, to) -> str             # returns to
-registered_records(env, spark, use_case) -> dict[str, dict]            # every record, strictly
+read_record(env, spark, use_case, version) -> dict                     # one record, from the shared root
+registered_records(env, spark, use_case) -> dict[str, dict]            # every record, by read_record
 file_hashes(folder) -> dict[str, str]                                  # the record's files
 build_record(gated, key, cfg, event, entries, later) -> dict           # record.py: all but files
 RegisteredVersion(use_case, version, folder, record, bundle, resolved) # folder: inside the block
@@ -319,7 +354,7 @@ documentation and no table at the grain of a client. No file in it names a run, 
 | `registration.json` | the record and the registered event in one (below) | `register`, written last in the staged folder |
 | `bundle/` | the model file, `bundle.json`, `manifest.json` | the run's `bundle/`, byte for byte |
 | `resolved_config.yml` | the resolved config the model was trained from; eligibility and features at scoring come from it | the run's `training/resolved_config.yml`, the one whose hash `run.json` records |
-| `model_card.json` | the card's record, with `details.model_key`, `details.product` and `details.activity` (the config's at registration), `sign_off` (`signed_by`, `signed_at`, `reason`, `entry`, and the record's `later_decisions`, empty when none) and `lifecycle` (`state`: `registered`, `model_version`, `registered_at`, `registered_by`) filled | Evaluation's card; these parts are filled in this copy only, and the run folder's card keeps Evaluation's |
+| `model_card.json` | the card's record, with `details.model_key`, `details.product` and `details.activity` (the config's at registration), `details.framework_versions.card` (the registering framework version, which renders both pages again), `sign_off` (`signed_by`, `signed_at`, `reason`, `entry`, and the record's `later_decisions`, empty when none) and `lifecycle` (`state`: `registered`, `model_version`, `registered_at`, `registered_by`) filled | Evaluation's card; these parts are filled in this copy only, and the run folder's card keeps Evaluation's |
 | `model_card.html`, `model_card_page.html` | the card's page and its one-page form | rendered again from this copy's record |
 | `drift_reference/` | `drift_edges.parquet`, `drift_features.parquet`, `drift_scores.parquet`, `_drift_reference.json` | the run's `evaluation/tables/` and `evaluation/_drift_reference.json`, byte for byte |
 | `reports/eda.html`, `reports/feature_checks.html` | the two reports the run was trained against | the run's `analysis/eda_report.html` and `analysis/feature_checks_report.html` |
@@ -338,27 +373,29 @@ workspace's audit log (its `register` entry).
 | `product`, `activity` | the config's labels as they stand at registration, null when unset (D-128); the version's card carries the same; scoring takes them from here |
 | `model_version`, `note` | `v003`, the name the batch's record and the score rows use; an optional line of text |
 | `registered_at`, `registered_by` | UTC time; the session's Hadoop user name. The log's `register` entry records the operating system's user as its `by` |
-| `framework_version` | the version that registered. `register` refuses a run trained by a version of another major or minor number (the manifest's `framework_version`), so it is also the version that trained; scoring refuses another minor version (D-143 (a)) |
+| `framework_version` | the version that registered. `register` refuses a run trained by a version of another major or minor number (the manifest's `framework_version`), so it is also the version that trained; scoring refuses a version registered by another major or minor number, patch versions being one (D-143 (a), [inference](inference.md#the-framework-version)) |
 | `task` | the task of Training's resolved config |
 | `model_hash`, `recipe_hash`, `feature_signature`, `config_hash`, `data_definition_hash`, `resolved_input_hash`, `sources_digest`, `hash_version` | every identity, under the names the run's records use: the model hash the bundle's, `sources_digest` `run.json`'s, the rest the manifest's |
 | `observation_window`, `validation_period`, `trained_at` | the window of Training's resolved config as `{first, last}` period labels, the validation period `evaluation.json` scored, and the manifest's `written_at` |
 | `log_entries` | the run's own entries in the version's `decisions.json`, by number: `{replayed_to, training, evaluation, sign_off}`; `training` or `evaluation` is null when the log lacks that `run` entry, which `register` prints |
 | `later_decisions` | one item per final feature that the log, as it stood at registration, would exclude or hold, each decided between training and the sign-off in force (a later one refuses the run): `{feature, state, entry}`, `state` `excluded` or `held`; empty when none (D-142 (a)) |
 | `metrics` | the card's pooled rows of the headline metrics (no stratum, period pooled) as long rows, `{part, period, metric, value}` (D-016 (d)); the card holds the rest |
-| `scoring_reference` | what a scoring call compares against, frozen from the run folder: `sources` (`training.json`'s: each logical source's physical entry as trained); `matched_share`, flat `{source: share}` for the joined feature sources only, each one's share of the spine's rows from Training's join entries (a scoring call joins no target); `eligible_rows` per period of the window, from `evaluation.json`, the validation period left out; `target_mean`, `evaluation.json`'s `base` (the unsampled train split's mean target: the rate for a binary task); `features`, each final feature's `null_share` and `unseen_share` on the test split, as Evaluation's feature table has them (unsampled, clients held out of fitting; `unseen_share` null for a numeric): the train frame is counted after sampling, so its null share depends on outcomes under negative downsampling, and a categorical's unseen share in train is zero by construction |
+| `scoring_reference` | what a scoring call compares against, frozen from the run folder: `sources` (`training.json`'s: each logical source's physical entry as trained); `matched_share`, `{source: {period label: share}}` for the joined feature sources only, each one's share of the spine's rows in each period of the observation window, from Training's join entries (a scoring call joins no target; the gap, validation and later periods left out); `eligible_rows` per period of the window, from `evaluation.json`, the validation period left out; `target_mean`, `evaluation.json`'s `base` (the unsampled train split's mean target: the rate for a binary task); `features`, each final feature's `null_share` and `unseen_share` on the test split, as Evaluation's feature table has them (unsampled, clients held out of fitting; `unseen_share` null for a numeric): the train frame is counted after sampling, so its null share depends on outcomes under negative downsampling, and a categorical's unseen share in train is zero by construction |
 | `files` | every other file of the version (hidden ones, Spark's `.crc` and `_SUCCESS` included) by its `/`-separated path in the folder, with its SHA-256; verified at every open and fetch |
 
 **Reading a version** (`lifecycle/versions.py`; signatures in [interface](#interface)).
 
 | Function | Gives |
 |---|---|
-| `open_version` | a `with` block holding a `RegisteredVersion`: the whole version copied locally and verified (every file's SHA-256, the model hash, the resolved config's hash), its `folder`, record, bundle and resolved config; the latest version when none is named |
+| `open_version` | a `with` block holding a `RegisteredVersion`: the whole version copied locally and verified (every file's SHA-256, the model hash, the resolved config's hash), the record bound to that content ([reading](#reading-fetching-and-retiring)), its `folder`, record, bundle and resolved config; the latest version when none is named |
+| `read_record` | one version's record as published, read from the shared root alone (the files are not checked); `FileNotFoundError` when it is missing, `ValueError` when `version` is not a version name (`v003`), this framework cannot read the record or it names another version or use case |
+| `registered_records` | every version's record of a use case by its name, through `read_record`, so one missing or unreadable record fails naming it |
 | `list_registered` | one row per version under the shared root, from the records, in the order of the version numbers; a record that is missing or of another `registration_schema_version` and a folder left by a killed registration (`_staging-<token>`) are each a row saying so, never deleted |
 | `fetch_registered` | the version copied to a new local folder and every file checked, where its reports open |
 
 **`register`** returns the record it published. Scoring takes a version's identity, `product`
 and `activity` from `registration.json`, and `open_version` checks that record against the
-bundle (the model hash recomputed) and the resolved config (its hash). The audit log's
+bundle and the resolved config ([reading](#reading-fetching-and-retiring)). The audit log's
 `register` entry, written after the version is published, holds the run, the version and the
 model hash.
 

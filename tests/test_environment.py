@@ -19,6 +19,7 @@ from core_modelling.environment import (
     ScoreSettings,
     Source,
     SparkSettings,
+    _spark_settings,
     audit_log_dir,
     data_path,
     feature_dir,
@@ -210,6 +211,21 @@ def test_a_session_launched_with_other_settings_is_refused(tmp_path: Path) -> No
     assert result.returncode != 0
     assert "spark.driver.memory: running '1g', requested '2g'" in result.stderr
     assert "'--driver-memory 1g pyspark-shell'" in result.stderr
+
+
+def test_ansi_mode_is_fixed_off(spark: SparkSession, unit_env: EnvironmentConfig) -> None:
+    """A new session runs with ANSI mode off, `spark.extra` cannot switch it on, and a running
+    session switched on is refused: scoring's type conversions count a value that does not parse
+    as null, where ANSI mode would raise."""
+    assert _spark_settings(SparkSettings())["spark.sql.ansi.enabled"] == "false"
+    with pytest.raises(ValidationError, match="'spark.sql.ansi.enabled' is fixed"):
+        SparkSettings(extra={"spark.sql.ansi.enabled": "true"})
+    spark.conf.set("spark.sql.ansi.enabled", "true")
+    try:
+        with pytest.raises(RuntimeError, match="ansi.enabled: running 'true', requested 'false'"):
+            get_spark_session(unit_env)
+    finally:
+        spark.conf.set("spark.sql.ansi.enabled", "false")
 
 
 def _in_thread(env: EnvironmentConfig) -> SparkSession | Exception:

@@ -38,8 +38,9 @@ old names are in [Retired names](#retired-names).
   master layer first needs them, never parsed from the use case's name (D-128).
 - **Instance:** a use case applied to one entity. A use case lists the entities it applies to (often
   just one), and each gets its own models.
-- **Model key:** `(entity, domain, use case, split)`, which identifies one line of model versions.
-  `split` is `all` in Phase 2. It is reserved so per-segment models can be added later without
+- **Model key:** `(entity, domain, use case, split)`, which identifies a model across entities
+  and domains. Versions are numbered per use case, since a shared root holds one entity
+  (`docs/components/lifecycle.md`). `split` is `all` in Phase 2. It is reserved so per-segment models can be added later without
   changing schemas.
 
 ## Time
@@ -58,7 +59,8 @@ old names are in [Retired names](#retired-names).
 - **Validation period (`v`):** the out-of-time (OOT) period the model is judged on
   (`time.validation_period`). `v ≥ tk + w` by period index, so its target window never overlaps
   a training target window (D-088; `docs/components/config.md`).
-- **Inference period:** the period being scored; a run argument.
+- **Inference period:** the period being scored; an argument of each Inference call, never a
+  default (`docs/components/inference.md`).
 - **Panel edge:** periods near either end of the data where a full window is missing. Targets
   there are null.
 - **Gap periods:** the periods between the observation window and the validation period. Their
@@ -356,7 +358,7 @@ old names are in [Retired names](#retired-names).
 - **Driver mode:** scoring on the session's driver in chunks, the default
   (`spark.python_on: driver`), so no Python runs on Spark's workers; `executors` scores inside
   Spark, with equal scores (`docs/components/environment.md`, D-144).
-- **Register:** local → registered, producing an immutable, hashed version of a model key. A
+- **Register:** local → registered, producing an immutable, hashed version of a use case. A
   registered model is any model a person has defended (the feature sign-off, D-031) and wants to
   keep; `promote` picks the production candidate among them (D-033).
 - **Promote:** choosing a registered version for production. The approved PR is the promotion
@@ -394,15 +396,19 @@ old names are in [Retired names](#retired-names).
   parameters, final features, encoder, the specs the fit follows and the data-definition hash;
   not the fitted numbers (`docs/components/model_bundle.md`, "The hashes"). A [refit](#stages-and-modelling)
   is one more fit of the same recipe.
-- **Code version:** framework version + use-case repo commit, recorded with every model.
-- **Scoring batch / `scoring_batch_id`** (specified, M2.4): one call of Inference, published whole
-  or not at all (`docs/components/inference.md`, D-143).
+- **Code version:** the framework's own version, `framework_version`, recorded with every
+  model, record and score row; no repository commit is stored, since a commit id from outside
+  means nothing inside the bank (D-144 (f)).
+- **Scoring batch / `scoring_batch_id`:** one use case's published scores from one Inference
+  call, published whole or not at all; the call's batches share one `scoring_batch_id`
+  (`docs/components/inference.md`, D-143).
 - **Bundle manifest:** the model bundle's `manifest.json`, holding `model_hash`, `recipe_hash`,
-  the feature signature and the run the bundle belongs to (`docs/components/model_bundle.md`).
-- **The batch's record** (`_batch.json`, specified, M2.4): what links a scoring batch to the
-  versions that produced it (`docs/components/inference.md`).
-- **Reinference** (`from_batch`): the use cases and versions of a stored batch, scored again on the
-  same period, which reproduces it (`docs/components/inference.md`).
+  the feature signature and the config's identities; it names no run, since the bundle travels
+  into a registered version (`docs/components/model_bundle.md`).
+- **The batch's record** (`_batch.json`): what links a scoring batch to the version that
+  produced it (`docs/components/inference.md`).
+- **Reinference** (`from_batch`): the use cases and versions of a stored batch, scored again, on
+  its own period or another (`docs/components/inference.md` → Reinference).
 - **Scores table (master layer):** the framework's own scores output: long format, fully traceable
   to version, model and config, shared by every pinned version (D-007). **Consumable tables** in a
   consumer platform's format are built from it outside the framework (D-016).
@@ -417,8 +423,8 @@ old names are in [Retired names](#retired-names).
   native model file, `bundle.json` and `manifest.json`, in versioned formats (D-051); never a
   pickle (`docs/components/model_bundle.md`).
 - **Drift reference:** the feature and score distributions written by Evaluation per run, on the
-  true population, that monitoring compares against (D-054): three tables in `evaluation/tables/`
-  (`docs/components/monitoring.md`).
+  true population, that monitoring compares against (D-054): three tables in `evaluation/tables/`,
+  copied into a registered version's `drift_reference/` (`docs/components/monitoring.md`).
 - **Framework pin:** the framework version a use case runs with. Its models are scored with it, and
   the use case upgrades it at its own pace (D-047).
 - **Base image:** the internal devcontainer image the package ships in, through Nexus. Images are

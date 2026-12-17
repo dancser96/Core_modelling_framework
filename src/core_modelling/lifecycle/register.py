@@ -336,9 +336,13 @@ def _later_decisions(entries: list[Entry], final: list[str]) -> list[dict]:
 def _check_signed_after(run: str, entries: list[Entry], later: list[dict], signing: Entry) -> None:
     """Refuse a run when the log excludes or holds one of its final features (`later`, from
     `_later_decisions`) and did not when `signing`, its sign-off, was given: the person who
-    signed has not seen it. States are compared, not entry numbers: a stage rerun writes a
-    finding's flag again whenever another feature joins or leaves it. A sign-off given after it,
-    or the decision settled, lifts the refusal."""
+    signed has not seen it. An exclusion is seen only when the `exclude` in force is the one in
+    force at the sign-off: any `exclude` written after it (even on a feature already excluded,
+    or after an include) is a decision the signer never saw.
+    A hold is compared by its findings, not entry numbers: a stage rerun writes a finding's flag
+    again whenever another feature joins or leaves it, and a finding closed and flagged again is
+    the finding the person signed. A sign-off given after it, or the decision settled, lifts the
+    refusal."""
     before = [entry for entry in entries if entry.seq < signing.seq]
     _, excluded_then = decisions_in_force(before)
     held_then, held_now = open_flags(before), open_flags(entries)
@@ -346,7 +350,7 @@ def _check_signed_after(run: str, entries: list[Entry], later: list[dict], signi
     for item in later:
         name = item["feature"]
         if item["state"] == "excluded":
-            seen = name in excluded_then
+            seen = excluded_then.get(name) == item["entry"]
         else:
             seen = set(held_now[name]) <= set(held_then.get(name, []))
         if not seen:
@@ -384,10 +388,12 @@ def _registered_card(
 ) -> dict:
     """A copy of Evaluation's card with what registration fills: the model `key`, the config's
     `product` and `activity` as they stand now, `sign_off` from the entry covering the feature
-    list with the decisions made after training (`later`, the record's `later_decisions`), and
-    `lifecycle` from the `event`. The run folder's card is unchanged."""
+    list with the decisions made after training (`later`, the record's `later_decisions`),
+    `lifecycle` from the `event`, and this framework version as the card's writer, since
+    `register` renders both pages again. The run folder's card is unchanged."""
     out = copy.deepcopy(card)
     out["details"].update(model_key=key, **{label: getattr(cfg, label) for label in LABELS})
+    out["details"]["framework_versions"]["card"] = __version__
     out["sign_off"] = {"signed_by": signing.by.id, "signed_at": signing.time,
                        "reason": signing.reason, "entry": signing.seq,
                        "later_decisions": later}  # fmt: skip

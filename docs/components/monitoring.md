@@ -1,5 +1,5 @@
 # Monitoring
-**Status:** designing; its input, the drift reference Evaluation writes, built 2026-11-17 (M2.3 major step 3) · **Legacy:** none (score/outcome logging was prepared in the crunch) · earlier name: Tracking
+**Status:** designing; its input, the drift reference Evaluation writes, built 2026-11-17 (M2.3 major step 3), copied into each registered version since 2026-12-15 (M2.4) · **Legacy:** none (score/outcome logging was prepared in the crunch) · earlier name: Tracking
 **Related:** [inference](inference.md) · [lifecycle](lifecycle.md) · [reporting](reporting.md) · [dataset](dataset.md)
 (drift baselines) · [evaluation](evaluation.md) (writes the drift reference) · [model bundle](model_bundle.md)
 (the run folder, `model_hash`, the encoder) · [EDA](eda.md) (the edges, levels and PSI) · [target factory](target_factory.md) (labels) · D-007, D-009, D-016, D-021, D-040, D-054, D-079, D-139, D-141 · OD-13, OD-14
@@ -37,7 +37,8 @@ flags, and where they are written. The content is a few health and drift measure
 The only part of Monitoring that exists. Layer 2's
 yardstick, one per model: Evaluation writes it into the run's `evaluation/` folder
 (`evaluation/records/drift_reference.py::build_drift_reference(analysis, counts, features)`, called by
-[evaluation](evaluation.md)), and it belongs to the bundle's `model_hash`, which
+[evaluation](evaluation.md)), a registered version holds its copy under `drift_reference/`, and
+it belongs to the bundle's `model_hash`, which
 `evaluation.json` records ([model bundle](model_bundle.md)). One Spark aggregate of its own:
 EDA already counted every feature on every eligible row, and the score side
 (`reference_score_counts`) counts the scored test rows.
@@ -76,9 +77,13 @@ EDA already counted every feature on every eligible row, and the score side
    the reference's own sidecar, `evaluation/_drift_reference.json`. The sidecar holds
    `drift_reference_schema_version`, `model_hash`, `framework_version` and `written_at`, so the
    reference says which model it belongs to without the stage json; it names no run, since the
-   reference travels into a registered version. Nothing reads it yet: Monitoring checks it when it is built. An Evaluation
-   rerun rewrites the reference with `evaluation/`; register takes its own snapshot of it, so
-   a production model's yardstick cannot move (M2.4, not built).
+   reference travels into a registered version. `register` refuses a run whose sidecar is
+   missing or of another `drift_reference_schema_version`, and copies the three tables and the
+   sidecar byte for byte into the version's `drift_reference/` folder
+   ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)). An Evaluation rerun
+   rewrites the reference with `evaluation/`; the version's copy stays as registered, so a
+   registered model's yardstick cannot move. Nothing computes drift from it yet: Monitoring
+   does, when it is built.
 
 **Stored tables** (`evaluation/tables/`, named with the prefix `drift_` because `features` is
 already the feature table's name):
@@ -100,6 +105,9 @@ already the feature table's name):
 - Simple, transparent maths: this serves the business and model maintenance, not research.
 
 ## Open questions
+- Input drift at scoring: a batch's record holds only each feature's null and unseen shares, not
+  the rows in the reference's bins, so layer 2 must either rebuild the scored rows from the
+  sources or have inference store bin counts per batch (to decide in M3).
 - Tooling and dashboards: the platform / MLOps team's to handle (D-079, OD-13). MLflow suits the
   registry and experiment tracking better than tracking decay over time.
 - How monitoring feeds the model inventory (OD-14).

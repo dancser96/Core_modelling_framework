@@ -12,9 +12,12 @@ removes only the folders it made: a staging folder left by a killed registration
 
 The shared root may be `hdfs://`, which neither `pathlib` nor the bundle's loaders read, so every
 reader copies the version to the workspace's disk first (`copy_tree`) and checks it there: the
-files against the record at every open and fetch, and at an open also the model hash and the
-resolved config's hash. `open_version` keeps its verified copy for the length of a `with` block,
-since scoring reads a bundle from a folder. The record's format is `REGISTRATION_SCHEMA_VERSION`
+files against the record at every open and fetch, and at an open also the model hash, the
+resolved config's hash and what the record says of them: the record itself is hashed by nothing,
+so its use case, entity, task, recipe hash, feature signature and observation window are bound
+to the verified content (`_check_record_bound`).
+`open_version` keeps its verified copy for the length of a `with` block, since scoring reads a
+bundle from a folder. The record's format is `REGISTRATION_SCHEMA_VERSION`
 with exactly `RECORD_KEYS`; `register` writes it, its `files` from `file_hashes`.
 """
 
@@ -34,11 +37,19 @@ from pyspark.sql import SparkSession
 from core_modelling import transport
 from core_modelling.artifacts import local_path
 from core_modelling.config.audit_log import read_resolved_config
-from core_modelling.config.identities import resolved_input_hash, short
+from core_modelling.config.identities import (
+    data_definition_hash,
+    feature_signature,
+    recipe_hash,
+    resolved_input_hash,
+    short,
+    signed_features,
+)
 from core_modelling.config.replay import VERSION_NUMBER
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, registered_dir
 from core_modelling.model.bundle import Bundle, build_bundle, read_bundle_files
+from core_modelling.periods import period_spec
 
 REGISTRATION_SCHEMA_VERSION = 1
 RECORD_FILE = "registration.json"
@@ -125,9 +136,17 @@ def publish_version(
     try:
         transport.copy_tree(spark, staged, staging)
         _check_copy(spark, staging, record, record_bytes)
-        _move_into_place(spark, staging, target, version)
+        transport.move_into_place(
+            spark,
+            staging,
+            target,
+            taken=f"{version} is taken: another registration published {target} meanwhile; "
+            f"{PUBLISH_FIX}, which takes the next number",
+            published=f"{target} is there: this call may have published it; `registered` lists "
+            "it, and registering the run again writes the missing log entry",
+        )
     except BaseException as error:
-        _discard(spark, staging, error)
+        transport.discard(spark, staging, error)
         raise
     return target
 
@@ -152,7 +171,8 @@ def _read_version(folder: str, use_case: str, version: str, origin: str) -> Regi
     """`version` of `use_case` from its copy at the local `folder`, verified: every file against
     the record (`_verify_folder`), the model hash the bundle's loader recomputes against the
     record's, and the resolved config's hash against the record's `resolved_input_hash`.
-    `origin`, the version's folder on the shared root, names it in messages."""
+    `origin`, the version's folder on the shared root, names it in messages; the record is then
+    bound to what was verified (`_check_record_bound`)."""
     record = _verify_folder(folder, use_case, version, origin)
     bundle = build_bundle(
         read_bundle_files(f"{folder}/{BUNDLE_FOLDER}"), f"{origin}/{BUNDLE_FOLDER}"
@@ -171,6 +191,7 @@ def _read_version(folder: str, use_case: str, version: str, origin: str) -> Regi
             f"reads it otherwise than {record['framework_version']}, which registered it; "
             f"{RECORD_FIX}"
         )
+    _check_record_bound(record, bundle, resolved, origin)
     return RegisteredVersion(
         use_case=use_case,
         version=version,
@@ -179,6 +200,81 @@ def _read_version(folder: str, use_case: str, version: str, origin: str) -> Regi
         bundle=bundle,
         resolved=resolved,
     )
+
+
+def _check_record_bound(record: dict, bundle: Bundle, resolved: UseCaseConfig, origin: str) -> None:
+    """Refuse a record that says other than the verified content does, naming both values: whose
+    and what model it is (`_owner_mismatch`) and the identities it repeats
+    (`_identity_mismatch`). `origin` names the version in messages."""
+    mismatch = _owner_mismatch(record, bundle, resolved) or _identity_mismatch(
+        record, bundle, resolved
+    )
+    if mismatch:
+        raise ValueError(
+            f"{origin}: {mismatch}, so the record does not describe the version's content; "
+            f"{RECORD_FIX}"
+        )
+
+
+def _owner_mismatch(record: dict, bundle: Bundle, resolved: UseCaseConfig) -> str:
+    """Why the record's use case, entity or task is not the verified content's, "" when each is:
+    its use case against the resolved config's (in any case), its entity through
+    `data_definition_hash(resolved, entity)` against the hash in the bundle's recipe (which the
+    model hash covers) and the record's own, which ties the record's entity and task to the
+    model, and its task against the bundle's."""
+    entity, recipe = record["entity"], bundle.content["recipe"]["data_definition_hash"]
+    if str(record["use_case"]).lower() != resolved.use_case.lower():
+        mismatch = (
+            f"the record's use case is {record['use_case']!r}, the resolved config's "
+            f"{resolved.use_case!r}"
+        )
+    elif entity not in resolved.entities:
+        mismatch = (
+            f"the record's entity is {entity!r}, the resolved config lists "
+            f"{sorted(resolved.entities)}"
+        )
+    elif (found := data_definition_hash(resolved, entity)) != recipe:
+        mismatch = (
+            f"the resolved config's data definition of entity {entity!r} hashes to "
+            f"{short(found)}, the bundle's recipe holds {short(recipe)}"
+        )
+    elif record["data_definition_hash"] != recipe:
+        mismatch = (
+            f"the record's data_definition_hash is {short(str(record['data_definition_hash']))}, "
+            f"the bundle's recipe holds {short(recipe)}"
+        )
+    elif record["task"] != bundle.task:
+        mismatch = f"the record's task is {record['task']!r}, the bundle's {bundle.task!r}"
+    else:
+        mismatch = ""
+    return mismatch
+
+
+def _identity_mismatch(record: dict, bundle: Bundle, resolved: UseCaseConfig) -> str:
+    """Why the record's `recipe_hash`, `feature_signature` or `observation_window` is not the
+    verified content's, "" when each is: the two hashes recomputed from the bundle's recipe and
+    encoder as `write_bundle` takes them for the manifest, the window the resolved config's
+    `time.observation_window` in its period labels, as `build_record` stores it."""
+    recipe = bundle.content["recipe"]
+    signed = signed_features(bundle.encoder, recipe["monotone"])
+    hashes = {"recipe_hash": recipe_hash(recipe), "feature_signature": feature_signature(signed)}
+    for key, found in hashes.items():
+        if record[key] != found:
+            return f"the record's {key} is {short(str(record[key]))}, the bundle's {short(found)}"
+    labels, stored = window_labels(resolved), record["observation_window"]
+    if stored != labels:
+        return (
+            f"the record's observation_window is {stored['first']} to {stored['last']}, the "
+            f"resolved config's {labels['first']} to {labels['last']}"
+        )
+    return ""
+
+
+def window_labels(cfg: UseCaseConfig) -> dict[str, str]:
+    """The config's observation window as its first and last period labels: the form a version's
+    record stores it in."""
+    window, spec = cfg.time.observation_window, period_spec(cfg)
+    return {"first": spec.label(window.first), "last": spec.label(window.last)}
 
 
 def list_registered(
@@ -215,7 +311,7 @@ def fetch_registered(
         transport.copy_tree(spark, source, to)
         _verify_folder(to, use_case, version, source)
     except BaseException as error:
-        _discard(spark, to, error)
+        transport.discard(spark, to, error)
         raise
     return to
 
@@ -226,16 +322,23 @@ def registered_records(
     """Every version of `use_case` on the shared root by its name, in the order of their numbers,
     with its record as published, read from the shared root alone (the files are not checked):
     what `register` reads to find a model already published. A version whose record is missing
-    or that this framework cannot read fails naming it, since nobody can then tell its model."""
-    models = registered_dir(env, use_case)
-    records = {}
-    for name in _version_names(transport.list_names(spark, models)):
-        path = f"{models}/{name}/{RECORD_FILE}"
-        if not transport.exists(spark, path):
-            raise FileNotFoundError(f"{path} is missing, so {name} is no version: {VERSION_FIX}")
-        records[name] = _parse_record(transport.read_bytes(spark, path), path, RECORD_FIX)
-        _check_names(records[name], use_case, name, path)
-    return records
+    or that this framework cannot read fails naming it (`read_record`), since nobody can then
+    tell its model."""
+    names = _version_names(transport.list_names(spark, registered_dir(env, use_case)))
+    return {name: read_record(env, spark, use_case, name) for name in names}
+
+
+def read_record(env: EnvironmentConfig, spark: SparkSession, use_case: str, version: str) -> dict:
+    """`version`'s record of `use_case` as published, read from the shared root alone (the files
+    are not checked). A record that is missing, that this framework cannot read or that names
+    another version or use case fails naming it."""
+    _check_version_name(version)
+    path = f"{registered_dir(env, use_case, version)}/{RECORD_FILE}"
+    if not transport.exists(spark, path):
+        raise FileNotFoundError(f"{path} is missing, so {version} is no version: {VERSION_FIX}")
+    record = _parse_record(transport.read_bytes(spark, path), path, RECORD_FIX)
+    _check_names(record, use_case, version, path)
+    return record
 
 
 def file_hashes(folder: str) -> dict[str, str]:
@@ -266,51 +369,6 @@ def _check_copy(spark: SparkSession, staging: str, record: dict, record_bytes: b
                 f"{staging}: the copy's {RECORD_FILE} is not the staged one; {PUBLISH_FIX}"
             )
         _check_files(back, record, staging, PUBLISH_FIX)
-
-
-def _move_into_place(spark: SparkSession, staging: str, target: str, version: str) -> None:
-    """Rename `staging` to `target` by the rename that refuses an existing name; a version
-    another registration published meanwhile fails naming its number, with no rewrite and no
-    retry. Any other error may come after the store applied the rename (a dropped gateway, an
-    interrupt), so it is re-raised with a note when `target` is there (`_note_published`)."""
-    try:
-        transport.rename_exclusive(spark, staging, target)
-    except FileExistsError as taken:
-        raise FileExistsError(
-            f"{version} is taken: another registration published {target} meanwhile; "
-            f"{PUBLISH_FIX}, which takes the next number"
-        ) from taken
-    except BaseException as error:
-        _note_published(spark, target, error)
-        raise
-
-
-def _note_published(spark: SparkSession, target: str, error: BaseException) -> None:
-    """Note on `error` that `target` is there, so this call may have published it, and what to
-    do; when that cannot be checked either, note so."""
-    try:
-        if transport.exists(spark, target):
-            error.add_note(
-                f"{target} is there: this call may have published it; `registered` lists it, "
-                "and registering the run again writes the missing log entry"
-            )
-    # Any error: the handler only adds a note, and the caller re-raises the original error.
-    except Exception as check:
-        error.add_note(f"whether {target} was published could not be checked ({check})")
-
-
-def _discard(spark: SparkSession, folder: str, error: BaseException) -> None:
-    """Remove `folder`, which this call made, after `error`; a folder that is not there (the copy
-    never began, or the rename moved it) is left alone. When the removal fails too, `error`
-    stays the one raised, with a note naming what may be left."""
-    try:
-        if transport.exists(spark, folder):
-            transport.remove_tree(spark, folder)
-            error.add_note(f"{folder}, made by this call, is removed")
-    # Any error (a py4j one the transport does not map, an AttributeError from a stopped
-    # session): the handler only adds a note, and the caller re-raises the original error.
-    except Exception as cleanup:
-        error.add_note(f"{folder}, made by this call, may be left ({cleanup}): remove it by hand")
 
 
 def _find_version(

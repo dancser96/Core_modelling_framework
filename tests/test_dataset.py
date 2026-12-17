@@ -27,7 +27,12 @@ from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Eligibility
-from core_modelling.dataset.eligibility import apply_eligibility, modelling_tags, resolve_candidates
+from core_modelling.dataset.eligibility import (
+    _check_plain_sql,
+    apply_eligibility,
+    modelling_tags,
+    resolve_candidates,
+)
 from core_modelling.dataset.model_input import METADATA_FILE, read_model_input, save_model_input
 from core_modelling.dataset.panel import (
     DROP_REASONS,
@@ -805,16 +810,62 @@ def test_condition_must_be_boolean_and_step_names_must_be_new(keyed_panel: DataF
     "sql, what",
     [("hash(*) % 2 = 0", "a star"), ("income > (SELECT 1)", "a subquery"),
      ("income > avg(income) OVER ()", "a window"), ("rand() < 0.5", "a non-deterministic function"),
-     ("datediff(current_date(), period) > 180", "a non-deterministic function")],
-    ids=["star", "subquery", "window", "rand", "current_date"],
+     ("datediff(current_date(), period) > 180", "a non-deterministic function"),
+     ("datediff(current_date, period) > 180", "a non-deterministic function"),
+     ("current_timestamp > period", "a non-deterministic function"),
+     ("datediff(curdate(), period) > 180", "a non-deterministic function"),
+     ("random() < 0.5", "a non-deterministic function"),
+     ("shuffle(array(1, 2))[0] = 1", "a non-deterministic function"),
+     ("unix_timestamp() > 0", "a non-deterministic function"),
+     ("period < date'today'", "a date relative to today"),
+     ("period < DATE 'yesterday'", "a date relative to today"),
+     ("period < timestamp'now'", "a date relative to today"),
+     ("period < cast(' Tomorrow ' as date)", "a date relative to today"),
+     ("period < timestamp'yesterday Europe/Paris'", "a date relative to today"),
+     ("current_user() = 'a'", "a non-deterministic function"),
+     ("current_user = 'a'", "a non-deterministic function"),
+     ("user = 'a'", "a non-deterministic function"),
+     ("current_timezone() = 'UTC'", "a non-deterministic function"),
+     ("current_database() = 'a'", "a non-deterministic function"),
+     ("current_schema() = 'a'", "a non-deterministic function"),
+     ("current_catalog() = 'a'", "a non-deterministic function"),
+     ("input_file_block_start() > 0", "a non-deterministic function"),
+     ("input_file_block_length() > 0", "a non-deterministic function"),
+     ("reflect('java.util.UUID', 'randomUUID') = 'a'", "a non-deterministic function"),
+     ("java_method('java.util.UUID', 'randomUUID') = 'a'", "a non-deterministic function"),
+     ("`rand`() < 0.5", "a non-deterministic function"),
+     ("rand /* x */ () < 0.5", "a comment, and comments are not allowed in a condition"),
+     ("income > 0 -- x", "a comment, and comments are not allowed in a condition")],
+    ids=["star", "subquery", "window", "rand", "current_date", "bare_current_date",
+         "bare_current_timestamp", "curdate", "random", "shuffle", "unix_timestamp",
+         "date_today", "date_yesterday", "timestamp_now", "cast_tomorrow", "zoned_yesterday",
+         "current_user",
+         "bare_current_user", "bare_user", "current_timezone", "current_database",
+         "current_schema", "current_catalog", "input_file_block_start",
+         "input_file_block_length", "reflect", "java_method", "backticks", "block_comment",
+         "line_comment"],
 )  # fmt: skip
 def test_condition_is_a_plain_expression(keyed_panel: DataFrame, sql: str, what: str) -> None:
-    """A star in a call, a subquery, a window function and a non-deterministic function are
-    refused before Spark sees them: the first three could read beyond the row's own source
-    columns, the last would change the population between the build and a later run (§4.9)."""
+    """A comment, a star in a call, a subquery, a window function, a function whose value
+    depends on the run and a date relative to today are refused before Spark sees them: a
+    comment could hide a call, the next three could read beyond the row's own source columns,
+    the last two would change the population between the build and a later run (§4.9)."""
     odd = _eligibility(analysis=[{"name": "odd", "define": sql}])
     with pytest.raises(ValueError, match=f"eligibility step 'odd': .* holds {what}"):
         apply_eligibility(keyed_panel, odd, MONTH)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["current_date_flag = 1", "my_current_timestamp IS NULL", "brand = 'a'", "random_group = 1",
+     "now_active = 1", "user_segment = 'a'", "unix_timestamp(opened) > 0", "User = 'a'"],
+)  # fmt: skip
+def test_a_column_named_like_a_function_passes_the_screen(sql: str) -> None:
+    """The screen refuses a function, not a column whose name contains one, nor a bare `user`
+    when a column has that name (Spark resolves the column first)."""
+    columns = ["current_date_flag", "my_current_timestamp", "brand", "random_group", "now_active",
+               "user_segment", "opened", "user"]  # fmt: skip
+    _check_plain_sql("ok", sql, columns)
 
 
 def test_candidates_follow_the_patterns_minus_the_reserved_names(

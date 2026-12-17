@@ -1556,3 +1556,11 @@ try" lists stay in the review guides and are gathered in the plan's m4.5).
   removed; the read-back of the copy and the lost-entry recovery stay. `lifecycle.md` → Limits
   names the case it guarded.
 - "Q883. Run them now" **Outcome:** in the log entry of 2026-12-16.
+
+### The EDS's word on steps 2, 3 and 4 (2026-12-16), verbatim
+- "Start Step 4 build. I will review step 3 and 4 together so build one review file for the
+  two. You can take step 2 as reviewed, but don't delete the worknotes"
+  **Outcome:** step 2 is taken as reviewed and its contract is final for 0.7; `review_2.md`
+  and its "To try" list stay until the stage closes. Step 3's guide became the guide of steps
+  3 and 4 (`review_3_4.md`); its defaults A237 to A256 and questions Q884 to Q889 stay open
+  there for the joint review. Step 4 started on 2026-12-16.

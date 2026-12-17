@@ -5,7 +5,7 @@ _Written 2026-12-14, approved by the EDS on 2026-12-15 with its defaults as writ
 question, the cells) · the plan's own defaults, A183–A219, are in §11 · checked on 2026-12-14 by a fresh-context review against the settled design,
 the code it names and its own file ownership; its findings are applied_
 
-**Where it stands (2026-12-15): approved; step 1 is built and in review, step 2 is being built.** Four
+**Where it stands (2026-12-16): approved; steps 1 and 2 are built and in review, step 3 is being built.** Four
 major steps, each ending in the EDS's review with a review guide: the spec and the ground; the
 records and register; inference; for users and the move. Thirty-two minor steps, each ending in
 a review subagent. Each major step is a batch with its own chat: it owns its files, and what the
@@ -17,9 +17,9 @@ the rest (§7).
 | Major step | State | Chat (handover) | Review 1 | Review 2 | Closed |
 |---|---|---|---|---|---|
 | 1 The spec and the ground | built 2026-12-15; review 1's fixes are in | `m2-4-s1` | 2026-12-15 | | |
-| 2 The records and register | built 2026-12-15, in the EDS's review ([guide](review_2.md)) | `m2-4-s2` | | | |
-| 3 Inference | — | `m2-4-s3` | | | |
-| 4 For users and the move | — | `m2-4-s4` | | | |
+| 2 The records and register | built 2026-12-15; taken as reviewed on the EDS's word ([guide](review_2.md), kept) | `m2-4-s2` | 2026-12-16 | 2026-12-16 | |
+| 3 Inference | built 2026-12-16; reviewed together with step 4 ([guide](review_3_4.md)) | `m2-4-s3` | | | |
+| 4 For users and the move | built 2026-12-17 (0.7.0); reviewed together with step 3 ([guide](review_3_4.md)) | `m2-4-s4` | | | |
 
 Each chat sets its row when it starts, at each review and when the step closes.
 
@@ -564,7 +564,7 @@ step 1, or on its defaults)
 - As m1.11. The ML audit covers the whole chain from the bundle through a version and the
   rows to the scores, and is the stage's chain audit (A194); `compat-guardian` the scores'
   columns and `_batch.json`; `silent-failure-hunter` the caught use case and the checks. The
-  review guide is `review_3.md`.
+  review guide is `review_3_4.md` (one guide for steps 3 and 4, on the EDS's word).
 
 ### Major step 4: for users and the move
 
@@ -616,7 +616,7 @@ step 3's, §3; all three are reviewed here)
 - The full suite and the four families' slow test; `doc-sync` with the secondary docs
   (`UPDATES.md`, the roadmap's rows, the glossary's wording); the stage's lasting questions
   into `docs/guides/bank_build_faq.md` (A196); `__version__` 0.7.0, and one line in the `/bank-zip` command that a later zip raises it
-  first; the review guide (`review_4.md`); `/efficiency`. On the EDS's word: the commit, `/bank-zip`, and this folder
+  first; the review guide (`review_3_4.md`, shared with step 3); `/efficiency`. On the EDS's word: the commit, `/bank-zip`, and this folder
   deleted.
 
 ## 6. Tests: what is written, what runs, who runs it
@@ -895,6 +895,45 @@ reachable is the overlap of each review with the next build.
     not parse or names another data definition.
   - **A235.** A note on `register` is one line.
   - **A236.** The passed-over warning gives a count; the 1→0 occurrences column is `closures`.
+- **Step 3's** (each with its reason in [the review guide of steps 3 and 4](review_3_4.md) §3):
+  - **A237.** The period's position has a fifth value, `after_window`.
+  - **A238.** The plan's refusals stop the whole call, all named at once.
+  - **A239.** The tests score three use cases from two registered versions, copied under
+    other names as consistent versions.
+  - **A240.** A failed call raises an `ExceptionGroup`.
+  - **A241.** The source warnings are per use case, printed when its rows are read.
+  - **A242.** Nothing is published when the rows scored differ from the eligible rows counted.
+  - **A243.** The outcome table carries `scoring_batch_id`.
+  - **A244.** The eligibility screen also refuses the bare time functions, `curdate()`,
+    `random()`, `shuffle()` and `unix_timestamp()` without an argument.
+  - **A245.** Notebook 06 fetches to `<roots.data>/<use_case>/08_reporting/<version>`.
+  - **A246.** Reinference: refused on another model under a stored name; no override reused;
+    warnings where a source or the rows differ from the stored batch.
+  - **A247.** A version's record is bound to its verified content on open (use case, entity
+    through the data-definition hash, task).
+  - **A248.** `_batch.json` gains `scores_schema_version`, `model_library`, `hash_version`,
+    `domain`; `finished_at` is stamped at the publish; the order is write, count, record,
+    rename.
+  - **A249.** `scoring_reference.matched_share` is per period over the window (replaces
+    A230).
+  - **A250.** Inference's plan reads only the chosen version's record; the latest is the
+    highest number whatever its record holds.
+  - **A251.** Use-case names are read ignoring case; a name given twice is refused.
+  - **A252.** `read_scores` counts each batch against its record; `find_batch` skips stray
+    names.
+  - **A253.** Two newest batches in one second are refused, with the fix by hand.
+  - **A254.** Warnings are printed when found; the failure line carries the error's notes.
+  - **A255.** The period's last-day check runs per use case.
+  - **A256.** The plan has its own module, `inference/plan.py`.
+- **Step 4's** (each with its reason in [the review guide of steps 3 and 4](review_3_4.md) §3):
+  - **A257.** Two more rows in `check` on the root publishing goes to.
+  - **A258.** `spark.sql.ansi.enabled` is fixed to false.
+  - **A259.** `recipe_hash`, `feature_signature` and `observation_window` are bound on open.
+  - **A260.** Notebook 07 shows the distribution as a table and the batch through its rows.
+  - **A261.** The run-through's person steps were made by the main thread on synthetic data.
+  - **A262.** `save_model_input` refuses a save that would drop another use case's target.
+  - **A263.** The eligibility screen refuses comments, special date strings and ten more
+    functions.
 
 **Risks.**
 1. **The transport meets a real NameNode only inside.** Both exclusive operations ran there on

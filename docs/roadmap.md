@@ -83,7 +83,7 @@ Why this shape:
 | M2.1 Foundation | 10-26 – 11-02 | One config gives the train, test and validation frames, with eligibility and split logs | Closed by the EDS (0.2.0) |
 | M2.2 Understanding | 11-03 – 11-13 | The traps are flagged, the EDA + Feature Checks report opens offline and reads well, the ledger shows each feature's trail | Closed by the EDS 2026-11-11 (0.3.0) |
 | M2.3 Modelling | 11-16 – 12-10 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | Closed by the EDS 2026-12-10 (0.6.0) |
-| M2.4 The bank build | 12-14 – 12-23 | Register to HDFS and score from registered versions, on a cluster as on a laptop; packed and ready to move | Building: steps 1 and 2 of 4 built, step 2 in the EDS's review (2026-12-15) |
+| M2.4 The bank build | 12-14 – 12-23 | Register to HDFS and score from registered versions, on a cluster as on a laptop; packed and ready to move | Built (2026-12-17, version 0.7.0), the run-through on canonical done; steps 3 and 4 in the EDS's review, the zip on the EDS's word |
 | M2.5 In the bank | From the move to about the end of January | 0.x runs inside the bank; the crunch's ten use cases are redone and their scores refreshed; a few data scientists have tried it | — |
 
 ### M2.4: the bank build (exact scope)
@@ -97,9 +97,9 @@ tier. It closes at version 0.7.0.
 | # | Piece | What is built | Why now |
 |---|---|---|---|
 | 1 | Transport | Python reads, writes, lists, copies and renames files through the Hadoop file library the Spark session holds, in one place in the environment adapter, for the workspace's disk and an `hdfs://` path alike (T2–T4, D-144); the environment file gains one shared root, `roots.shared` | Inside the bank, registered versions and scores live on HDFS |
-| 2 | Paths Spark touches | A path without a scheme means the workspace's disk and reaches Spark with `file://` in front; the model input's place may be an `hdfs://` path, its sidecar written through the transport; Evaluation's scores table stays in the run folder | Inside the bank a path without a scheme is the user's HDFS home, and Spark runs on the workspace machine (seen there on 2026-12-14) |
+| 2 | Paths Spark touches | A path without a scheme means the workspace's disk and reaches Spark with `file://` in front; the model input's place may be an `hdfs://` path, its sidecar written through the transport; Evaluation's scores table stays in the run folder | Inside the bank a path without a scheme resolves on HDFS, and Spark runs on the workspace machine (seen there on 2026-12-14) |
 | 3 | Driver mode | The scoring and the encoding shares run on the driver in chunks or on Spark's workers, chosen in the environment file (`spark.python_on`, default `driver`); the baseline position needs no Python on the workers in either mode | Spark's workers inside the bank have the model libraries (seen on 2026-12-14) but not yet the framework; the crunch scored on the driver |
-| 4 | Register | `register`: its gate (a named run, evaluated and signed off, registered as it was trained); a version `v001`… per use case under the shared root, published whole by one rename and hash-verified at every open, holding the bundle, the resolved config, the whole audit log as one file, the model card, the drift reference and the four reports; `registration.json` as its record; a listing and a local fetch of versions (D-142) | The crunch's promoted store, as an explicit, gated step (D-033) |
+| 4 | Register | `register`: its gate (a named run, evaluated and signed off, registered as it was trained); a version `v001`… per use case under the shared root, published whole by one rename and hash-verified at every open, holding the bundle, the resolved config, the whole audit log as one file, the model card, the drift reference and the three reports; `registration.json` as its record; a listing and a local fetch of versions (D-142) | The crunch's promoted store, as an explicit, gated step (D-033) |
 | 5 | Inference | Scoring for one or many use cases: each one's latest or named registered version, on one named period; eligibility and features from the version's resolved config (`CLAUDE.md` §4.9); the checks before a score is written; one batch folder per use case and call, kept beside the earlier ones, with its record; reinference from a stored batch; registered versions only (D-143) | The crunch's scoring, manifest and reinfer (T6, T7) |
 | 6 | The one-page model card | A printable one-page form of the model card, simple in this version; no overview across use cases is built | A model is easier to discuss with others from one page |
 | 7 | For users | Guided notebooks 06 (register), 07 (inference) and `00_environment_check`, thin; `init <folder> --config <name>`, which copies the notebooks and the config template out of the clone; a bank setup guide from the zip to a first run, with the list of what to test inside; the bank's session settings in the example environment file | A few data scientists start without the EDS beside them |
@@ -141,10 +141,11 @@ registered version is scored with the version that registered it (D-047), and `d
 1. On synthetic data, two use cases that share one model input go from their configs to one
    scoring batch through the guided notebooks and the CLI, and a regression use case registers
    and scores too.
-2. `register` refuses a run that is not evaluated or not signed off, and names every final
-   feature excluded or held since it trained; a registered version read back from the shared
-   root verifies its hashes; a batch holds every scored use case once; reinference from a
-   stored batch gives the same scores.
+2. `register` refuses a run that is not evaluated or not signed off, or whose final features
+   were excluded or flagged after the sign-off, and names every such decision made between
+   training and the sign-off; a registered version read back from the shared root verifies its
+   hashes; a scoring call publishes one batch per scored use case; reinference from a stored
+   batch gives the same scores.
 3. The same runs give the same scores with `python_on` set to `driver` and to `executors`. The
    transport is tested on local folders through the same Hadoop library that reaches HDFS; its
    two exclusive operations were also run on HDFS inside the bank on 2026-12-14.
@@ -177,7 +178,7 @@ change made inside comes back in words and is re-applied here before the next zi
      categorical features: the saved models were byte-identical at 1 to 8 threads for every
      family on the development machine only.
 3. **The use cases:** one end to end first, from its config to a registered version and scores;
-   then the other nine; then one scoring batch for all ten, the refreshed insights.
+   then the other nine; then one scoring call for all ten, the refreshed insights.
 4. **A few data scientists** try it on a use case of their own, from the setup guide.
 5. **Feedback** is sorted as it arrives: a fix for 0.7.x (carried in as a new zip), an item for
    the build-out (M3 or M4), or the backlog (M5). The bank-size timings of Training and
@@ -200,7 +201,10 @@ integrations, regression end to end; the levels are in [Depth per component](#de
 - The 1.0 hardening: the hashes and their versions (OD-29), typed parquet schemas, the frozen
   run folder, migrations from the first released config, and a registered version read and
   scored by every later framework version (its record, bundle and resolved config; a frozen
-  version scored by the test suite, D-047).
+  version scored by the test suite, D-047). Two candidates from M2.4's audits: an older version
+  verified by its files' hashes and the scheme numbers it stores, its config hash recomputed
+  only under the scheme that wrote it; and a small scoring fixture stored in each version (rows
+  with their expected score), which a later framework rescores before it publishes.
 - Tests for every function; CI / Sonar (D-014).
 - A run-through as the release rehearsal, then release 1.0 and its change request.
 

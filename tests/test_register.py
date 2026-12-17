@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import yaml
-from conftest import ENTITY, Registered, copy_workspace
+from conftest import ENTITY, Registered, build_entry, copy_workspace
 from pyspark.sql import SparkSession
 
 from core_modelling import __version__
@@ -24,7 +24,12 @@ from core_modelling.config.identities import resolved_input_hash
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir, registered_dir
 from core_modelling.evaluation.records.drift_reference import DRIFT_REFERENCE_FILE
 from core_modelling.lifecycle import register
-from core_modelling.lifecycle.register import CARD_FILE, DRIFT_FILES
+from core_modelling.lifecycle.register import (
+    CARD_FILE,
+    DRIFT_FILES,
+    _check_signed_after,
+    _later_decisions,
+)
 from core_modelling.lifecycle.versions import (
     RECORD_FILE,
     RECORD_KEYS,
@@ -100,15 +105,21 @@ def _edit_json(path: Path, **values: object) -> None:
     path.write_text(json.dumps({**json.loads(path.read_text()), **values}, indent=2))
 
 
-def _logged_matched_share(registered: Registered) -> dict[str, float]:
-    """Each feature source the config joins to its spine with the matched share Training's log
-    holds for it, its one `joined` entry: the registered record's expected `matched_share`."""
+def _logged_matched_share(registered: Registered) -> dict[str, dict[str, float]]:
+    """Each feature source the config joins to its spine with its matched share in each period
+    of the observation window, from Training's log: its one `joined` entry's `matched` over the
+    spine entry's `rows`. The registered record's expected `matched_share`."""
     run_folder = _run_folder(registered.env, registered.cfg, registered.run)
     log = json.loads((run_folder / "training" / "log.json").read_text())
-    joins = [entry for entry in log if entry.get("step") == "join" and entry["role"] == "joined"]
+    joins = [entry for entry in log if entry.get("step") == "join"]
+    [rows] = [entry["rows"] for entry in joins if entry["role"] == "spine"]
+    window = registered.cfg.time.observation_window
+    labels = period_labels(window.first, window.last, period_spec(registered.cfg))
     expected = {}
     for source in feature_source_names(registered.cfg, ENTITY)[1:]:
-        [expected[source]] = [join["matched_share"] for join in joins if join["source"] == source]
+        [matched] = [join["matched"] for join in joins
+                     if join["role"] == "joined" and join["source"] == source]  # fmt: skip
+        expected[source] = {label: matched[label] / rows[label] for label in labels}
     return expected
 
 
@@ -335,6 +346,19 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     assert all(value in page for value in labels.values())
 
 
+def test_an_exclusion_renewed_after_the_sign_off_is_unseen() -> None:
+    """A feature excluded before the sign-off, included after it and excluded again is refused,
+    naming the later exclude: the sign-off saw another decision than the one in force."""
+    signing = build_entry(2, "sign_off", stage="training", run_id="r001", signature="s" * 64,
+                          features=["tenure"])  # fmt: skip
+    entries = [build_entry(1, "exclude", features=["tenure"]), signing,
+               build_entry(3, "include", features=["tenure"]),
+               build_entry(4, "exclude", features=["tenure"])]  # fmt: skip
+    later = _later_decisions(entries, ["tenure"])
+    with pytest.raises(ValueError, match=re.escape("since: tenure (excluded, entry 4)")):
+        _check_signed_after("r001", entries, later, signing)
+
+
 def test_version_holds_the_contract_files_and_names_no_run(registered_card: Registered) -> None:
     """The version holds exactly the contract's files, each listed in its record with its
     SHA-256, the record its keys in order; the bundle and the drift reference are the run's byte
@@ -360,7 +384,8 @@ def test_version_holds_the_contract_files_and_names_no_run(registered_card: Regi
 
 def test_registered_card_is_filled_in_the_version_only(registered_card: Registered) -> None:
     """The version's card carries the sign-off, the lifecycle and the model key, as the record
-    does; the run folder's card keeps them empty."""
+    does, and names the registering framework version as its writer; the run folder's card keeps
+    them empty."""
     env, record = registered_card.env, registered_card.record
     card = json.loads((_version_folder(env, record) / "model_card.json").read_text())
     lifecycle = ("model_version", "registered_at", "registered_by")
@@ -369,6 +394,7 @@ def test_registered_card_is_filled_in_the_version_only(registered_card: Register
     assert card["sign_off"]["reason"] == REASON
     model_key = {key: record[key] for key in ("use_case", "entity", "domain")}
     assert card["details"]["model_key"] == model_key
+    assert card["details"]["framework_versions"]["card"] == __version__
     run_folder = _run_folder(env, registered_card.cfg, registered_card.run)
     in_run = json.loads((run_folder / "evaluation" / "model_card.json").read_text())
     filled = (in_run["sign_off"], in_run["lifecycle"], in_run["details"]["model_key"])
@@ -377,8 +403,9 @@ def test_registered_card_is_filled_in_the_version_only(registered_card: Register
 
 def test_scoring_reference_comes_from_the_run_folder(registered_card: Registered) -> None:
     """The record's scoring reference: the sources as trained, the joined feature source's
-    matched share as Training logged it (no target source's), the eligible rows of the window's
-    periods as Evaluation counted them, the train split's mean target, and each final feature's
+    matched share per period of the window as Training logged its counts (no target source's,
+    no period after the window), the eligible rows of the window's periods as Evaluation
+    counted them, the train split's mean target, and each final feature's
     shares on the test split as Evaluation's features table holds them."""
     record, cfg = registered_card.record, registered_card.cfg
     reference = record["scoring_reference"]
@@ -386,11 +413,12 @@ def test_scoring_reference_comes_from_the_run_folder(registered_card: Registered
     training = json.loads((run_folder / "training" / "training.json").read_text())
     evaluation = json.loads((run_folder / "evaluation" / "evaluation.json").read_text())
     assert reference["sources"] == training["sources"]
-    expected = _logged_matched_share(registered_card)
-    assert expected and reference["matched_share"] == expected
     window = cfg.time.observation_window
     labels = period_labels(window.first, window.last, period_spec(cfg))
     assert record["validation_period"] not in labels
+    expected = _logged_matched_share(registered_card)
+    assert expected and reference["matched_share"] == expected
+    assert all(list(shares) == labels for shares in expected.values())
     assert reference["eligible_rows"] == {label: evaluation["eligible_rows"][label]
                                           for label in labels}  # fmt: skip
     assert reference["target_mean"] == evaluation["base"]
