@@ -260,7 +260,8 @@ old names are in [Retired names](#retired-names).
   what each decides at each decision point is D-132 (`docs/components/config.md`). Not a
   lifecycle tier.
 - **Decision audit log:** the append-only record of every decision taken after Target Factory, by
-  a person or a rule; the config itself never changes. Replaying the config plus entries 1–n
+  a person or a rule; the config itself never changes, and only a person's reason is rewritten
+  in place (`update_reason`). Replaying the config plus entries 1–n
   gives the **resolved config**, and the feature ledger is the log's per-feature part (D-125;
   `docs/components/config.md`).
 - **Revert:** the audit-log operation that goes back to the state after an earlier entry; the
@@ -400,15 +401,20 @@ old names are in [Retired names](#retired-names).
   model, record and score row; no repository commit is stored, since a commit id from outside
   means nothing inside the bank (D-144 (f)).
 - **Scoring batch / `scoring_batch_id`:** one use case's published scores from one Inference
-  call, published whole or not at all; the call's batches share one `scoring_batch_id`
+  call, published whole or not at all. Its `scoring_batch_id` is the call's UTC time and the
+  version that scored (`20261217T010203Z-v001`), so the batches of one call share its time
   (`docs/components/inference.md`, D-143).
+- **Choosing the versions:** Inference's first step in a call: the use cases the call names
+  (or a stored call's), each one's version and how it was chosen, and every refusal named
+  before anything is scored; printed under `To score:` (`docs/components/inference.md`).
 - **Bundle manifest:** the model bundle's `manifest.json`, holding `model_hash`, `recipe_hash`,
   the feature signature and the config's identities; it names no run, since the bundle travels
   into a registered version (`docs/components/model_bundle.md`).
 - **The batch's record** (`_batch.json`): what links a scoring batch to the version that
   produced it (`docs/components/inference.md`).
-- **Reinference** (`from_batch`): the use cases and versions of a stored batch, scored again, on
-  its own period or another (`docs/components/inference.md` → Reinference).
+- **Reinference** (`from_batch`): the use cases and versions of a stored call, named by its time
+  or any of its batch ids, scored again as new batches, on its own period or another
+  (`docs/components/inference.md` → Reinference).
 - **Scores table (master layer):** the framework's own scores output: long format, fully traceable
   to version, model and config, shared by every pinned version (D-007). **Consumable tables** in a
   consumer platform's format are built from it outside the framework (D-016).

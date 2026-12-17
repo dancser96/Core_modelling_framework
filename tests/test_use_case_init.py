@@ -137,6 +137,83 @@ def test_init_sets_the_config_in_a_cell_stored_as_one_string(
     assert f'Path("{expected}")' in source and source.endswith("\nprint(x)")
 
 
+def _fake_clone(tmp_path: Path, source: list[str], template: str) -> Path:
+    """A clone holding one notebook `02_b.ipynb` with one code cell of `source`, and the
+    template text `template`."""
+    clone = tmp_path / "clone"
+    (clone / "notebooks").mkdir(parents=True)
+    (clone / "conf/base").mkdir(parents=True)
+    (clone / "conf/base/TEMPLATE.yml").write_text(template)
+    notebook = {"cells": [{"cell_type": "code", "source": source}]}
+    (clone / "notebooks/02_b.ipynb").write_text(json.dumps(notebook))
+    return clone
+
+
+def test_init_sets_the_entity_and_the_use_cases_to_score(tmp_path: Path) -> None:
+    """With an entity, every `ENTITY = ` line of the copies and the template's entity key name
+    it; the inference copy scores this use case."""
+    init_use_case(str(tmp_path), "my_case", "entity_b")
+    for name in set(STAGE_NOTEBOOKS) - {"00_environment_check.ipynb"}:
+        lines = [line for line in _code_lines(tmp_path / name) if line.startswith("ENTITY = ")]
+        assert lines == ['ENTITY = "entity_b"'], name
+    use_cases = [
+        line for line in _code_lines(tmp_path / "07_inference.ipynb") if "USE_CASES =" in line
+    ]
+    assert len(use_cases) == 1 and use_cases[0].startswith('USE_CASES = ["my_case"]')
+    assert list(yaml.safe_load((tmp_path / "my_case.yml").read_text())["entities"]) == ["entity_b"]
+
+
+def test_init_without_an_entity_sets_the_use_cases_but_leaves_the_entity(tmp_path: Path) -> None:
+    """Without an entity the `ENTITY` lines and the template's placeholder stay as shipped; the
+    inference copy still scores this use case."""
+    init_use_case(str(tmp_path), "my_case")
+    original = _code_lines(use_case_init._clone_root() / "notebooks/07_inference.ipynb")
+    copy = _code_lines(tmp_path / "07_inference.ipynb")
+    changed = [new for old, new in zip(original, copy, strict=True) if old != new]
+    assert len(changed) == 1 and changed[0].startswith('USE_CASES = ["my_case"]')
+    assert list(yaml.safe_load((tmp_path / "my_case.yml").read_text())["entities"]) == ["<entity>"]
+
+
+@pytest.mark.parametrize("entity", ["", "  ", 'a"b', "a: b", "a #b", "a\nb"])
+def test_init_refuses_an_entity_it_cannot_write(tmp_path: Path, entity: str) -> None:
+    """An entity that is no plain name (empty, or one a YAML key or a line of code would read
+    otherwise) is refused before anything is written."""
+    with pytest.raises(ValueError, match="the entity .* must match"):
+        init_use_case(str(tmp_path / "uc"), "my_case", entity)
+    assert not (tmp_path / "uc").exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "entity", "missing"),
+    [(["run(ENTITY)\n"], "entity_b", "ENTITY"), (["run(USE_CASES)\n"], None, "USE_CASES")],
+)
+def test_init_refuses_a_notebook_without_the_line_it_must_set(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: list[str],
+    entity: str | None,
+    missing: str,
+) -> None:
+    """A notebook using `ENTITY` (when an entity is given) or `USE_CASES` with no line to set
+    would run on the clone's example: refused, nothing written."""
+    clone = _fake_clone(tmp_path, source, "use_case: <use_case>\nentities:\n  <entity>:\n")
+    monkeypatch.setattr(use_case_init, "_clone_root", lambda: clone)
+    with pytest.raises(ValueError, match=f"02_b.ipynb uses {missing} but has no line"):
+        init_use_case(str(tmp_path / "uc"), "my_case", entity)
+    assert not (tmp_path / "uc").exists()
+
+
+def test_init_refuses_an_entity_when_the_template_has_no_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entity with no `<entity>` key in the template to set is refused, nothing written."""
+    clone = _fake_clone(tmp_path, ["x = 1\n"], "use_case: <use_case>\nentities:\n  a:\n")
+    monkeypatch.setattr(use_case_init, "_clone_root", lambda: clone)
+    with pytest.raises(ValueError, match="has no line '\\^  <entity>:' to set"):
+        init_use_case(str(tmp_path / "uc"), "my_case", "entity_b")
+    assert not (tmp_path / "uc").exists()
+
+
 def test_init_command_prints_what_it_wrote(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

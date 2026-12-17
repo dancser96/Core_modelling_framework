@@ -1,18 +1,26 @@
 """The environment check reports every check as a row: all pass on the laptop, and a root that
 cannot be written gives failed rows, never an exception."""
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 from pyspark.sql import SparkSession
 
+from core_modelling import environment_check
 from core_modelling.environment import EnvironmentConfig, Roots
 from core_modelling.environment_check import (
     CHECKED_VERSIONS,
+    READ_VERSIONS,
+    _check_versions,
     _reported,
     _root_row,
     _spark_parquet,
     check_environment,
 )
+from core_modelling.libraries import library_version
 
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
 
@@ -65,3 +73,91 @@ def test_the_checked_versions_are_the_requirements_pins() -> None:
         if "==" in line and not line.startswith("#")
     )
     assert pins == CHECKED_VERSIONS
+
+
+# pyyaml off its pin, so the install runs; jinja2 and pydantic at theirs
+FAKE_PINS = {
+    "pyyaml": "0.0.1",
+    "jinja2": library_version("jinja2"),
+    "pydantic": library_version("pydantic"),
+}
+PIP = [sys.executable, "-m", "pip", "install", "--no-input"]
+PIP += [f"{library}=={pin}" for library, pin in FAKE_PINS.items()]
+
+
+def _fake_run(
+    monkeypatch: pytest.MonkeyPatch, pins: dict[str, str], outputs: list[tuple[int, str, str]]
+) -> list[list[str]]:
+    """Stand `subprocess.run` in for the install's processes, with `pins` as the checked
+    versions: each call takes the next `(exit code, stdout, stderr)`; the commands run are
+    returned. A real `pip install` would change the dev environment, so this is the one place a
+    stand-in is right."""
+    monkeypatch.setattr(environment_check, "CHECKED_VERSIONS", pins)
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        """The next output, recording the command."""
+        expected = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True}
+        assert kwargs == {**expected, "check": False}
+        commands.append(command)
+        return subprocess.CompletedProcess(command, *outputs[len(commands) - 1])
+
+    monkeypatch.setattr(environment_check.subprocess, "run", run)
+    return commands
+
+
+def test_an_install_runs_only_when_asked_and_a_version_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With install off nothing runs and the failed row names `check --install`; with every
+    library at its pin, install on runs nothing either."""
+    commands = _fake_run(monkeypatch, FAKE_PINS, [])
+    rows = _check_versions(install=False)
+    assert commands == [] and [row["passed"] for row in rows] == [False, True, True]
+    assert rows[0]["found"] == f"{library_version('pyyaml')} (pin 0.0.1)"
+    assert "check --install" in rows[0]["decides"]
+    at_pins = _fake_run(monkeypatch, {"jinja2": FAKE_PINS["jinja2"]}, [])
+    assert [row["passed"] for row in _check_versions(install=True)] == [True]
+    assert at_pins == []
+
+
+def test_one_install_of_every_pin_and_the_rows_from_a_fresh_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One pip call with every pin, then one fresh read: pyyaml now at its pin asks for a
+    restart, pydantic moved off its pin by the install fails, jinja2 stays passed."""
+    after = {**FAKE_PINS, "pydantic": "0.0.2"}
+    outputs = [(0, "Successfully installed", ""), (0, json.dumps(after) + "\n", "")]
+    commands = _fake_run(monkeypatch, FAKE_PINS, outputs)
+    pyyaml, jinja2, pydantic = _check_versions(install=True)
+    assert commands == [PIP, [sys.executable, "-c", READ_VERSIONS, *FAKE_PINS]]
+    assert not pyyaml["passed"] and pyyaml["decides"].startswith("installed: restart the kernel")
+    assert (
+        pyyaml["found"] == f"0.0.1 after pip install; was {library_version('pyyaml')} (pin 0.0.1)"
+    )
+    assert jinja2["passed"]
+    pin = FAKE_PINS["pydantic"]
+    assert (pydantic["passed"], pydantic["found"]) == (False, f"was {pin}; now 0.0.2")
+    assert pydantic["decides"].startswith(f"pydantic is not at {pin} after pip install")
+
+
+def test_a_failed_install_shows_pips_last_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pip fails: one attempt, the library off its pin fails with pip's last error line, the
+    others stay passed."""
+    error = "ERROR: Could not find a version\nERROR: No matching distribution found for pyyaml\n"
+    commands = _fake_run(monkeypatch, FAKE_PINS, [(1, "Looking in indexes", error)])
+    pyyaml, *others = _check_versions(install=True)
+    assert commands == [PIP] and not pyyaml["passed"] and all(row["passed"] for row in others)
+    assert pyyaml["found"].endswith(
+        "pip install failed: ERROR: No matching distribution found for pyyaml"
+    )
+    assert pyyaml["decides"] == "ask the platform team for the pins"
+
+
+def test_the_fresh_interpreter_reads_the_installed_versions() -> None:
+    """The command run after an install prints the versions this process reads (no install)."""
+    names = ["pyyaml", "scikit-learn"]
+    read = subprocess.run(
+        [sys.executable, "-c", READ_VERSIONS, *names], capture_output=True, text=True, check=True
+    )
+    assert json.loads(read.stdout) == {name: library_version(name) for name in names}

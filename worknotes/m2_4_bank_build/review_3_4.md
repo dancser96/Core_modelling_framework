@@ -4,7 +4,7 @@ on 2026-12-17). `__version__` is 0.7.0. On the EDS's word: the commit, `/bank-zi
 stage's close.
 **Related:** [the plan](plan.md) (§5 major steps 3 and 4) · [review 1](review_1.md) ·
 [review 2](review_2.md) (taken as reviewed; kept for its "To try" list) ·
-[bank setup](../../docs/guides/bank_setup.md) ·
+[getting started](../../docs/guides/getting_started.md) · [the move into the bank](../../docs/guides/bank_move.md) ·
 [bank build FAQ](../../docs/guides/bank_build_faq.md) ·
 [inference](../../docs/components/inference.md) ·
 [lifecycle](../../docs/components/lifecycle.md) · D-142, D-143, D-144
@@ -23,6 +23,21 @@ read top to bottom:
 
 Defaults A237 to A256 and questions Q884 to Q889 were taken in step 3, A257 to A263 and Q890
 to Q898 in step 4; below they sit under their part.
+
+## 0. After the review (2026-12-17)
+The EDS reviewed this guide in two remark rounds; both are verbatim, with outcomes, at the end
+of [answers.md](answers.md). The sections below describe the state that was reviewed. What the
+fix round changed, by part (the "To try" walk of §7 holds, with the names below):
+
+| Part | Changed after the review |
+|---|---|
+| A | `check_environment(env, spark, install=False)`, `check --install`, notebook 00's `INSTALL`: one `pip install` of every pin when a library is off its pin; a library brought to its pin fails its row until the kernel restarts (Q902). `init --entity` (Q896). `training.max_iter` is 60 at both levels (Q890). |
+| B | The sign-off gate compares entry numbers only; a held feature's entry is the later of its latest flag and its latest `include` (Q893). A second `exclude` of an excluded feature is refused; `update_reason` / `decide --update-reason N` rewrites a person's reason in place (Q894, Q900). The one-page card has a train (out-of-fold) column, the configured slices and its considerations as sentences; a card written before is refused with "run Evaluation again" (Q903). |
+| C | A call names its use cases; `infer` with none is refused before a session starts (Q889, Q901). "The plan" is "choosing the versions": `inference/choice.py`, `choose_versions`, `Chosen`, `print_choice`, printed `To score:` (Q905). The converted-categorical refusal is gone (Q884). |
+| D | A batch id is `<call time UTC to the second>-<version>`, e.g. `20261217T010203Z-v001`; no random token, and nothing is built for two calls of one second: the same-second refusal of A253 is dropped (Q899). `from_batch` stays and takes a call's time or a batch id (Q904). A batch folder of the earlier form is refused by `read_scores`: remove a local `07_model_output` from before. |
+| E | `bank_setup.md` is two guides, `getting_started.md` and `bank_move.md` (Q906). Notebook 07 displays the outcome and keeps scoring a batch again as an appendix. No local version label; the move is an as-is copy (Q897, Q898). Nothing for entities (Q895). |
+
+Open: whether a registered version's copy of the audit log is cut to the entries in force.
 
 ## 1. What was built
 **A. Before a run**
@@ -68,7 +83,7 @@ to Q898 in step 4; below they sit under their part.
 - **Notebook `07_inference`** (13 cells): the run with its plan, the outcome, the scores read
   back with the score's distribution per use case, what each score row carries, a reinference
   compared row by row.
-- **`docs/guides/bank_setup.md`:** from the zip to a first run inside, the environment file's
+- **`docs/guides/getting_started.md` and `docs/guides/bank_move.md`:** from the zip to a first run inside, the environment file's
   bank block, `check`, `init`, the table statement over a use case's scores, how a fix comes
   back, and 22 rows of what can only be tested inside, each with what its result decides.
 - **`docs/guides/bank_build_faq.md`:** the stage's lasting questions (about forty), your own
@@ -297,7 +312,7 @@ About two hours. The tests are not on the list except one.
 **E. The move** (30 minutes)
 
 13. **`notebooks/07_inference.ipynb`**.
-14. **`docs/guides/bank_setup.md`**, whole, as someone on the first day inside. Right: every
+14. **`docs/guides/getting_started.md` and `docs/guides/bank_move.md`**, whole, as someone on the first day inside. Right: every
     command runs as written; section 7's rows each say how to test and what the result decides.
 15. `docs/guides/bank_build_faq.md`: skim the headings; read "Framework versions and upgrades".
 

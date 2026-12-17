@@ -5,13 +5,14 @@
 `read_stage` returns them, so Evaluation writes the card with its own folder and a written run
 folder can rebuild it under the config it was evaluated with; `check_card_inputs` refuses a run
 folder it cannot be built from before Evaluation scores anything. Every value is read from
-those or from the resolved config: the card writes no sentence and parses none. A
-consideration is a stage, a code and its values: Evaluation's and Training's warning records
-copied without their sentences, and the moved validation period, which only the audit log
-records. Sign-off and lifecycle stay empty until `decide` and `register` fill them
-(M2.4); the registered model key is None until then. The card names no run: it is copied into
-a registered version, and run numbers are counted per workspace, so the model is named by its
-hashes and the day it was trained. `reporting/card.py` renders the dict.
+those or from the resolved config, and the card parses no sentence. A consideration is a
+stage, a code, its first sentence (`text`, what was found) and its values: Evaluation's and
+Training's warning records without their why and what-to-do, and the moved validation period,
+which only the audit log records and whose sentence the card writes. Sign-off and lifecycle
+stay empty until `decide` and `register` fill them (M2.4); the registered model key is None
+until then. The card names no run: it is copied into a registered version, and run numbers are
+counted per workspace, so the model is named by its hashes and the day it was trained.
+`reporting/card.py` renders the dict.
 """
 
 import math
@@ -47,6 +48,10 @@ CARD_FOLD_KEYS = ("dealing", "fold", "rows", "clients", "converting_clients", "p
                   "target_min", "target_max")  # fmt: skip
 CARD_SEARCH_KEYS = ("family", "trials", "seconds", "seconds_per_trial", "seconds_longest",
                     "best_fold_metric", "best_trial", "share_seconds")  # fmt: skip
+# The slices table's columns the card copies, for the configured slices pooled per part
+CARD_SLICE_COLUMNS = ("part", "slice", "rows", "target", "capture", "capture_low", "capture_high",
+                      "rate", "rate_low", "rate_high", "lift", "lift_low", "lift_high",
+                      "unavailable")  # fmt: skip
 CARD_CALIBRATION_COLUMNS = ("method", "chosen", "parameters", "oof_loss", "true_rate",
                             "sampled_rate", "offset", "factor", "factor_low", "factor_high",
                             "half_total_rows")  # fmt: skip
@@ -59,7 +64,7 @@ SCORE_COLUMN = "score"
 EVALUATION_KEYS = ("run_id", "model_hash", "config_hash", "validation_period", "eligible_rows",
                    "choices", "earlier_validations", "warnings",
                    "training_warnings")  # fmt: skip
-EVALUATION_TABLES = ("metrics", "baselines", "features")
+EVALUATION_TABLES = ("metrics", "baselines", "features", "slices")
 CARD_TRAINING_TABLES = ("signoff", "calibration")  # Training's tables the card reads
 
 
@@ -94,8 +99,8 @@ def build_card(
         "training": _training(training, trained["calibration"], bundle.content),
         "performance": _performance(tables, meta, resolved),
         "considerations": [
-            *_warning_codes(meta["warnings"], "evaluation"),
-            *_warning_codes(meta["training_warnings"], "training"),
+            *_warning_considerations(meta["warnings"], "evaluation"),
+            *_warning_considerations(meta["training_warnings"], "training"),
             *_moved_validation(meta),
         ],
         "sign_off": {},
@@ -286,43 +291,55 @@ def _training(training: dict, calibration: pd.DataFrame, content: dict) -> dict:
 
 
 def _performance(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict:
-    """The headline metrics' names, the intervals' level and replicates, the long metric rows and
-    the baselines comparison (`available` where the comparison names no reason); no gate."""
+    """The headline metrics' names, the intervals' level and replicates, the long metric rows,
+    the baselines comparison (`available` where the comparison names no reason) and `slices`:
+    the configured slices' rows of the slices table pooled per part of `PARTS`
+    (`CARD_SLICE_COLUMNS`, `unavailable` the reason of a slice not available, else ''); no
+    gate."""
     baselines = tables["baselines"]
     baselines = baselines.assign(available=baselines["unavailable"].eq(""))
     columns = ["scorer", "part", "metric", "value", "low", "high", "available"]
+    slices = tables["slices"]
+    configured = slices.loc[slices["configured"] & slices["part"].isin(PARTS)
+                            & (slices["period"] == POOLED)]  # fmt: skip
     return {
         "headline": meta["choices"]["headline"],
         "intervals": resolved.evaluation.intervals.model_dump(mode="json"),
         "metrics": tables["metrics"][CARD_METRIC_COLUMNS].to_dict("records"),
         "baselines": baselines[columns].to_dict("records"),
+        "slices": configured[list(CARD_SLICE_COLUMNS)].to_dict("records"),
     }
 
 
-def _warning_codes(warnings: list, stage: str) -> list[dict]:
+def _warning_considerations(warnings: list, stage: str) -> list[dict]:
     """A stage's warning records (`stage_warnings.build_warning`) as considerations: `stage`,
-    each one's `code` and `values`, its three sentences dropped. A warning that is not such a
-    record (a sentence, or a flat record of an older framework version) fails."""
-    codes = []
+    each one's `code`, its first sentence `text` (what was found) and its `values`; its why and
+    what-to-do are dropped. A warning that is not such a record (a sentence, or a flat record of
+    an older framework version) fails."""
+    considerations = []
     for warning in warnings:
         if not (isinstance(warning, dict) and isinstance(warning.get("values"), dict)
-                and "code" in warning):  # fmt: skip
+                and "code" in warning and "text" in warning):  # fmt: skip
             raise ValueError(
-                f"{stage.capitalize()}'s warning {warning!r} is no record with a code and values: "
-                f"it was written by an older framework version; run {stage} again"
+                f"{stage.capitalize()}'s warning {warning!r} is no record with a code, a text and "
+                f"values: it was written by an older framework version; run {stage} again"
             )
-        codes.append({"stage": stage, "code": warning["code"], "values": warning["values"]})
-    return codes
+        considerations.append({"stage": stage, "code": warning["code"], "text": warning["text"],
+                               "values": warning["values"]})  # fmt: skip
+    return considerations
 
 
 def _moved_validation(meta: dict) -> list[dict]:
     """The consideration no warning states, from the audit log: validation periods earlier
-    Evaluation runs scored other than this one's (`meta["earlier_validations"]`)."""
+    Evaluation runs scored other than this one's (`meta["earlier_validations"]`), with a sentence
+    worded as a warning's `text` (no closing full stop)."""
     earlier = {entry["validation_period"] for entry in meta["earlier_validations"]}
     moved = sorted(earlier - {meta["validation_period"]})
     if not moved:
         return []
-    return [{"stage": "evaluation", "code": "validation_period_moved",
+    text = (f"earlier Evaluation runs of this use case scored the validation periods "
+            f"{', '.join(moved)}, other than this run's {meta['validation_period']}")  # fmt: skip
+    return [{"stage": "evaluation", "code": "validation_period_moved", "text": text,
              "values": {"earlier_periods": moved}}]  # fmt: skip
 
 

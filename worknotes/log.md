@@ -2,13 +2,66 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-17 — The EDS's review of steps 3 and 4: the fix round
+- **Third remarks (same day).** The two guides are reworked on the EDS's word:
+  `getting_started.md` §2 gives two ways to start a use case, both optional (`init` into a
+  folder of its own, or in place in the branch); `bank_move.md` is "what to change before
+  anything" and "what to look at, stage by stage, on the first use case", with no check that has
+  no output of its own. **Open:** the EDS finds a never-tidied audit log too strict (users would
+  delete the folder and lose their decisions); a tidy view, a tidy registered copy and a reset
+  are proposed as Q908 to Q910, not built.
+- Two remark rounds on `m2_4_bank_build/review_3_4.md`, verbatim with outcomes at the end of
+  `m2_4_bank_build/answers.md`. Settled, and built in this round:
+  - **Training budget:** `training.max_iter` is 60 at both levels (D-132: the levels now differ
+    at three points).
+  - **The sign-off gate goes by entry number alone** (D-142 (a)): a final feature excluded or
+    held by an entry after the sign-off refuses the run until it is signed off again; a held
+    feature's entry is the later of its latest flag and its latest `include`. Registering is
+    the user's step once things are wrapped up, so back-and-forth before it stays free.
+  - **An exclusion is recorded once** (D-125): a second `exclude` of an excluded feature is
+    refused, and `update_reason` (`decide --update-reason N`) rewrites a person's decision
+    reason in place, written through a temporary file. A reason feeds no hash.
+  - **A scoring call names its use cases** (D-143): the command line refuses `infer` with none
+    before a session starts. "The plan" is now "choosing the versions" (`choose_versions`,
+    `inference/choice.py`, printed `To score:`).
+  - **Batch id** `<call time UTC to the second>-<version>` (`20261217T010203Z-v001`), no random
+    token, and nothing is built for two calls of one second (the EDS, three times: it does not
+    happen). A batch folder of the earlier form is refused by `read_scores`.
+  - **A categorical converted for scoring is no refusal** any more: unseen values are a data
+    matter, and the threshold is Monitoring's.
+  - **`check_environment(env, spark, install=False)`** (D-144 (f); `check --install`, notebook
+    00's `INSTALL`): one `pip install` of every pin when a library is off its pin, then the
+    versions read again in a fresh interpreter. A library brought to its pin still fails the
+    row until the kernel is restarted. Inside the bank pip searches the provisioned libraries
+    (the EDS's report; unverified by a run).
+  - **The one-page card:** a train (out-of-fold) column, a table of the configured slices, the
+    considerations as sentences; the card stores `performance.slices` and each consideration's
+    `text`, and a card written before is refused with "run Evaluation again".
+  - **`init --entity`**; notebook 07 displays the outcome and keeps scoring a batch again as an
+    appendix.
+  - **Two guides** in place of `bank_setup.md`: `docs/guides/getting_started.md` (a new user's
+    first use case) and `docs/guides/bank_move.md` (the move and what is tested inside).
+- Not built, on the EDS's word: anything for entities (their simplification is its own chat
+  after M2.4 closes), a local version label (the move is an as-is copy; the EDS feeds back what
+  the bank needs changed).
+- Code review of the round (three reviewers): a hole in the gate (an `include` after the
+  sign-off that holds a feature again), fixed; the install could wait on a prompt, fixed. A
+  reviewer's finding on two calls of one second was first built for and then taken out.
+- Tests: the full suite once, **1,623 passed, none failed** (31 minutes; the 15 slow tests
+  deselected as always); after the same-second code was taken out, the inference batch,
+  inference, command-line and code-rule tests again: 31 passed. `ruff check .` has one error,
+  a scratch cell of the EDS's in notebook `05_evaluation`.
+- Open with the EDS: whether a registered version's copy of the audit log is cut to the
+  entries in force (the working log stays whole: run numbers, the validation periods earlier
+  runs scored and the gate read its old entries).
+
 ### 2026-12-17 — M2.4 major step 4 built: for users and the move (0.7.0)
 - On the EDS's word of 12-16: step 2 is taken as reviewed (its worknotes kept), steps 3 and 4
   are reviewed together from one guide, `m2_4_bank_build/review_3_4.md`, merged along the path a
   use case takes (five parts, the same in every section; defaults A237–A263 and questions
   Q884–Q898 per part in its §3).
 - Built: notebook `07_inference`; notebooks 01 to 06 with every example value as a named top
-  line; `docs/guides/bank_setup.md` (22 rows of what can only be tested inside) and
+  line; `docs/guides/bank_move.md` (22 rows of what can only be tested inside), `docs/guides/getting_started.md` and
   `docs/guides/bank_build_faq.md`; `__version__` 0.7.0; `/bank-zip` asks for a raised patch
   number on a later zip.
 - The stage reviews (holistic, compatibility, bank parity, an ML audit of the fix rounds; a

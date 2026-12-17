@@ -1,15 +1,17 @@
 """The CLI (D-024): `python -m core_modelling run <config>… [--stages …] [--entity …]` runs the
 stages, and `run <config> --stages evaluation --run r007` evaluates a named run; `decide
 <config> --entity E --reason R …` appends one decision to the audit log (D-125), e.g. `--keep
-F… --findings S…`, or the feature sign-off with `--sign-off --run r007`; `runs
-<config> --entity E` lists the use case's runs and `show-run <config> --entity E --run r007`
-shows one (D-139); `register <config> --entity E --run r007 [--note TEXT]` publishes a signed-off
-run as the next registered version and `registered [use_case…]` lists the versions on the shared
-root; `infer [use_case…] --period 2026-11-30 --entity E` scores registered versions on one
-period and publishes a batch per use case (D-143); `check` runs the environment check and exits
-non-zero when a check failed (D-144). Parsing only; the logic is `run`, `record_decision`,
-`sign_off`, `list_runs`, `show_run`, `register`, `list_registered`, `run_inference` and
-`check_environment`.
+F… --findings S…`, or the feature sign-off with `--sign-off --run r007`, and `--update-reason N`
+rewrites the reason of decision N in place; `runs <config> --entity E` lists the use case's runs
+and `show-run <config> --entity E --run r007` shows one (D-139); `register <config> --entity E
+--run r007 [--note TEXT]` publishes a signed-off run as the next registered version and
+`registered [use_case…]` lists the versions on the shared root; `infer use_case… --period
+2026-11-30 --entity E` scores registered versions on one period and publishes a batch per use
+case (D-143), and `infer --from-batch 20261217T010203Z …` scores a stored call's use cases
+again; `check [--install]` runs the environment check and exits non-zero when a check failed
+(D-144); `init <folder> --config NAME [--entity E]` starts a use case's folder. Parsing only;
+the logic is `run`, `record_decision`, `update_reason`, `sign_off`, `list_runs`, `show_run`,
+`register`, `list_registered`, `run_inference`, `check_environment` and `init_use_case`.
 """
 
 import argparse
@@ -19,7 +21,7 @@ from datetime import date
 import yaml
 
 from core_modelling.config import load_config
-from core_modelling.config.audit_log import record_decision
+from core_modelling.config.audit_log import record_decision, update_reason
 from core_modelling.config.identities import short
 from core_modelling.environment import get_spark_session, load_environment, models_dir
 from core_modelling.environment_check import check_environment
@@ -30,7 +32,7 @@ from core_modelling.runs import list_runs, show_run, sign_off
 from core_modelling.use_case_init import init_use_case
 
 ENV_HELP = "the environment file (else $CORE_MODELLING_ENVIRONMENT)"
-# The decision operands `--sign-off` takes none of: a sign-off is its own entry (D-125 (c)).
+# The decision operands `--sign-off` and `--update-reason` take none of: each is its own act.
 DECISION_OPERANDS = ("exclude", "include", "keep", "findings", "set", "revert_to", "stage")
 
 
@@ -43,7 +45,8 @@ def _parse_setting(text: str) -> dict[str, object]:
 
 
 def _add_decide(commands: argparse._SubParsersAction) -> None:
-    """The `decide` subcommand: one decision, or the sign-off of a run."""
+    """The `decide` subcommand: one decision, the sign-off of a run, or a decision's reason
+    rewritten."""
     decide = commands.add_parser("decide", help="append one decision to the audit log")
     decide.add_argument("config", help="the use-case config file")
     decide.add_argument("--entity", required=True)
@@ -60,6 +63,9 @@ def _add_decide(commands: argparse._SubParsersAction) -> None:
         "--sign-off", action="store_true", help="sign off the final feature list of --run"
     )
     decide.add_argument("--run", metavar="RUN", help="with --sign-off: the run, e.g. r007")
+    decide.add_argument(
+        "--update-reason", type=int, metavar="N", help="rewrite the reason of entry N in place"
+    )
     decide.add_argument("--evidence", nargs="*", default=(), metavar="TEXT")
     decide.add_argument("--stage")
     decide.add_argument("--env", help=ENV_HELP)
@@ -70,6 +76,7 @@ def _add_init(commands: argparse._SubParsersAction) -> None:
     init = commands.add_parser("init", help="copy the guided notebooks and the config template")
     init.add_argument("folder", help="the use case's folder (created when absent)")
     init.add_argument("--config", required=True, help="the config's name: <folder>/<config>.yml")
+    init.add_argument("--entity", help="the entity set in the config and the notebooks")
 
 
 def _add_register(commands: argparse._SubParsersAction) -> None:
@@ -100,7 +107,7 @@ def _add_infer(commands: argparse._SubParsersAction) -> None:
     """The `infer` subcommand: registered versions scored on one period."""
     infer = commands.add_parser("infer", help="score registered versions on one period")
     infer.add_argument(
-        "use_case", nargs="*", help="default: every use case with a registered version"
+        "use_case", nargs="*", help="the use cases to score (none with --from-batch)"
     )
     infer.add_argument(
         "--period", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
@@ -116,8 +123,9 @@ def _add_infer(commands: argparse._SubParsersAction) -> None:
         help="read a logical source from another table for this call; repeatable",
     )  # fmt: skip
     infer.add_argument(
-        "--from-batch", metavar="BATCH", help="score a stored batch's use cases and versions"
-    )
+        "--from-batch", metavar="BATCH",
+        help="score a stored call's use cases and versions again: its time or one of its batch ids",
+    )  # fmt: skip
     infer.add_argument("--env", help=ENV_HELP)
 
 
@@ -147,29 +155,45 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_register(commands)
     _add_infer(commands)
     check = commands.add_parser("check", help="check the workspace against the environment file")
+    check.add_argument(
+        "--install", action="store_true",
+        help="try to install a pinned library version that differs",
+    )  # fmt: skip
     check.add_argument("--env", help=ENV_HELP)
     _add_init(commands)
     return parser
 
 
-def _check_sign_off(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Refuse `--sign-off` without `--run`, or with a decision's operands or evidence, and
-    `--run` without `--sign-off`."""
-    if not args.sign_off:
-        if args.run is not None:
-            parser.error("decide: --run goes with --sign-off only")
+def _check_decide(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse `--sign-off` without `--run`, `--run` without `--sign-off`, and `--sign-off` or
+    `--update-reason` with a decision's operands, evidence or the other."""
+    if not args.sign_off and args.run is not None:
+        parser.error("decide: --run goes with --sign-off only")
+    if args.sign_off and args.run is None:
+        parser.error("decide --sign-off needs --run, e.g. --run r007")
+    if args.sign_off:
+        flag, what = "--sign-off", "a sign-off"
+    elif args.update_reason is not None:
+        flag, what = "--update-reason", "a reason update"
+    else:
         return
     extra = [f"--{name.replace('_', '-')}" for name in DECISION_OPERANDS
              if getattr(args, name) is not None]  # fmt: skip
     extra += ["--evidence"] if args.evidence else []
-    if args.run is None:
-        parser.error("decide --sign-off needs --run, e.g. --run r007")
+    extra += ["--update-reason"] if args.sign_off and args.update_reason is not None else []
     if extra:
-        parser.error(f"decide --sign-off records a sign-off alone; it takes no {extra}")
+        parser.error(f"decide {flag} records {what} alone; it takes no {extra}")
 
 
 def _decide(args: argparse.Namespace) -> None:
-    """Record the sign-off or the decision, its number printed."""
+    """Record the sign-off or the decision, or rewrite a decision's reason; the entry's number
+    printed."""
+    if args.update_reason is not None:
+        entry = update_reason(
+            args.config, args.entity, args.update_reason, args.reason, env_path=args.env
+        )
+        print(f"entry {entry.seq}: the reason of its {entry.op} by {entry.by.id} is updated")
+        return
     if args.sign_off:
         cfg, env = load_config(args.config), load_environment(args.env)
         entry = sign_off(cfg, args.entity, env, args.run, args.reason)
@@ -214,8 +238,9 @@ def _registered(args: argparse.Namespace) -> None:
 
 
 def _infer(args: argparse.Namespace) -> None:
-    """Score the period; `run_inference` prints its plan and its outcome table, and raises when
-    a use case failed, after the others are published."""
+    """Score the period; `run_inference` refuses a call that names no use case and no stored
+    batch, prints what it chose to score and its outcome table, and raises when a use case
+    failed, after the others are published."""
     versions = _pairs_once(args.version, "--version")
     tables = _pairs_once(args.source, "--source")
     env = load_environment(args.env)
@@ -247,7 +272,7 @@ def _check(args: argparse.Namespace) -> None:
     that differs from the file, or a `roots.shared` without a scheme on a non-disk default
     file system, stops at `get_spark_session` with its fix named, before any row."""
     env = load_environment(args.env)
-    table = check_environment(env, get_spark_session(env))
+    table = check_environment(env, get_spark_session(env), install=args.install)
     print(table.to_string(index=False))  # to_string truncates no column
     if not table["passed"].all():
         sys.exit(1)
@@ -265,18 +290,21 @@ def main(argv: list[str] | None = None) -> None:
         for entity, stages in out.items():
             print(f"{entity}: ran {', '.join(stages)}")
     elif args.command == "decide":
-        _check_sign_off(parser, args)
+        _check_decide(parser, args)
         _decide(args)
     elif args.command == "register":
         _register(args)
     elif args.command == "registered":
         _registered(args)
     elif args.command == "infer":
+        if not args.use_case and args.from_batch is None:  # refused before a session starts
+            parser.error("infer: name the use cases to score, or give --from-batch to score a "
+                         "stored batch's")  # fmt: skip
         _infer(args)
     elif args.command == "check":
         _check(args)
     elif args.command == "init":
-        for path in init_use_case(args.folder, args.config):
+        for path in init_use_case(args.folder, args.config, args.entity):
             print(f"wrote {path}")
     else:
         cfg, env = load_config(args.config), load_environment(args.env)

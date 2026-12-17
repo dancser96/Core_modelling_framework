@@ -88,7 +88,7 @@ def _error(tmp_path: Path, raw: dict) -> str:
 def test_example_loads_with_level_defaults_and_explicit_values() -> None:
     """Null level fields take the assisted defaults; explicit values stay."""
     cfg = load_config(EXAMPLE)
-    assert cfg.training.max_iter == 200
+    assert cfg.training.max_iter == 60
     assert cfg.evaluation.slices.top_pct == [0.01, 0.10]  # explicit, not the level's list
     assert cfg.training.calibration.method == "platt"
     assert cfg.features.excluded == []
@@ -1172,9 +1172,9 @@ def test_lifecycle_section_fails_as_unknown(tmp_path: Path, raw: dict) -> None:
     assert "lifecycle" in _error(tmp_path, raw)
 
 
-@pytest.mark.parametrize(("level", "budget"), [("autonomous", 60), ("assisted", 200)])
+@pytest.mark.parametrize(("level", "budget"), [("autonomous", 60), ("assisted", 60)])
 def test_trial_budget_by_level(tmp_path: Path, raw: dict, level: str, budget: int) -> None:
-    """60 trials at `autonomous`, 200 at `assisted` (D-132); an explicit budget stays."""
+    """60 trials at both levels (D-132); an explicit budget stays."""
     raw["automation_level"] = level
     assert _load(tmp_path, raw).training.max_iter == budget
     raw["training"]["max_iter"] = 7

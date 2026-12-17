@@ -52,8 +52,9 @@ MONTHLY = {"observation_window": {"first": "2025-01", "last": "2025-06"},
 
 def test_convert_types_converts_without_loss(spark: SparkSession) -> None:
     """Text that parses becomes a double; a whole number of a categorical trained on text becomes
-    the trained levels' text ("3", not "3.0"); a column of its trained family and one trained on
-    no value are left as they are."""
+    the trained levels' text ("3", not "3.0"), also when none of its values is a trained level
+    (Monitoring judges its unseen share); a column of its trained family and one trained on no
+    value are left as they are."""
     rows = spark.createDataFrame(
         [(" 1.5", 1, 3.0, "7", "north", True), ("2", 2, 4.0, "5", None, None),
          (None, None, None, None, "south", None)],
@@ -72,6 +73,10 @@ def test_convert_types_converts_without_loss(spark: SparkSession) -> None:
     values = [tuple(row) for row in converted.collect()]
     assert values == [(1.5, "1", "3", 7.0, "north", True), (2.0, "2", "4", 5.0, None, None),
                       (None, None, None, None, "south", None)]  # fmt: skip
+    unseen = spark.createDataFrame([(7,), (8,)], "code bigint")
+    entry = {"name": "code", "kind": "unordered", "levels": ["1"], "pooled": [], "raw_type": "text"}
+    converted, _ = convert_types(unseen, {"features": [entry]})
+    assert [row.code for row in converted.collect()] == ["7", "8"]
 
 
 REFUSED = "refused_qz"  # a feature name no message holds by chance
@@ -85,12 +90,6 @@ REFUSED = "refused_qz"  # a feature name no message holds by chance
         (f"{REFUSED} double", [2.5], {"kind": "ordered", "levels": ["2"], "raw_type": "text"},
          "lose"),
         (
-            f"{REFUSED} bigint",
-            [7, 8],
-            {"kind": "unordered", "levels": ["1"], "pooled": ["2"], "raw_type": "text"},
-            "none of their values",
-        ),
-        (
             f"{REFUSED} boolean",
             [True],
             {"kind": "unordered", "levels": ["true"], "pooled": [], "raw_type": "text"},
@@ -103,8 +102,8 @@ REFUSED = "refused_qz"  # a feature name no message holds by chance
 def test_convert_types_refuses(
     spark: SparkSession, schema: str, values: list, entry: dict, message: str
 ) -> None:
-    """A value the conversion would lose, a converted categorical matching no trained level, a
-    difference that does not convert and a missing column are refused, naming the feature."""
+    """A value the conversion would lose, a difference that does not convert and a missing
+    column are refused, naming the feature."""
     rows = spark.createDataFrame([(value,) for value in values], schema)
     with pytest.raises(ValueError, match=message) as refused:
         convert_types(rows, {"features": [{"name": REFUSED, **entry}]})

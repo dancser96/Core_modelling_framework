@@ -4,8 +4,9 @@ its schema version, survives a JSON round trip, carries the bundle's final featu
 metric row, and is the same built from Evaluation's result in memory as from the written folder.
 The page renders a card read back from JSON, names every section and embeds no script, and the
 one-page card shows its seven blocks with the registered fields "not registered". The helpers'
-tests (the considerations, Evaluation's warning records, the refusals, the page of a small card,
-the one-page card of a filled and of an empty registration) need no Spark.
+tests (the considerations, Evaluation's warning records, the card's slices, the refusals, the
+page of a small card, the one-page card of a filled and of an empty registration, its train
+column and slices, an older card's refusal) need no Spark.
 """
 
 import json
@@ -20,13 +21,16 @@ import pytest
 from core_modelling import __version__
 from core_modelling.artifacts import StageResult, read_stage
 from core_modelling.config import UseCaseConfig
+from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS
 from core_modelling.evaluation.records.card import (
+    CARD_METRIC_COLUMNS,
     _check_evaluation,
     _moved_validation,
+    _performance,
     _plain,
     _records,
     _require,
-    _warning_codes,
+    _warning_considerations,
     build_card,
 )
 from core_modelling.evaluation.records.meta import (
@@ -42,6 +46,7 @@ from core_modelling.reporting.card import (
     NOT_REGISTERED,
     PAGE_FEATURES,
     PAGE_HEADINGS,
+    PAGE_SLICES,
     PAGE_WARNINGS,
     render_card,
     render_card_page,
@@ -49,7 +54,7 @@ from core_modelling.reporting.card import (
 from core_modelling.run_artifacts import _check_run_pieces, _read_run_json
 from core_modelling.runs import RUN_SCHEMA_VERSION
 from core_modelling.stage_warnings import WARNING_KEYS, build_warning
-from core_modelling.statistics.score_cells import PARTS
+from core_modelling.statistics.score_cells import PARTS, POOLED
 
 
 @pytest.fixture(params=["evaluated_card", "evaluated_regression"])
@@ -162,22 +167,48 @@ def test_a_training_record_enters_the_card_with_the_declared_keys_only() -> None
         _records(records, ("family", "seconds"), "search")
 
 
-def test_considerations_are_codes_from_records() -> None:
-    """Each stage's warning records enter as stage, code and values, their sentences dropped; a
-    sentence or a flat record of an older version fails; a moved validation period, which only
-    the audit log records, raises its own code."""
+def test_considerations_are_codes_with_their_sentence() -> None:
+    """Each stage's warning records enter as stage, code, first sentence and values, the why and
+    what-to-do dropped; a sentence or a flat record of an older version fails; a moved
+    validation period, which only the audit log records, raises its own code and sentence."""
     record = build_warning("nulls_not_in_train", "t", "w", "d", features=["a"])
-    expected = {"code": "nulls_not_in_train", "values": {"features": ["a"]}}
-    assert _warning_codes([record], "training") == [{"stage": "training", **expected}]
+    expected = {"code": "nulls_not_in_train", "text": "t", "values": {"features": ["a"]}}
+    assert _warning_considerations([record], "training") == [{"stage": "training", **expected}]
     for older in ("a sentence", {"code": "nulls_not_in_train", "features": ["a"], "text": "t"}):
-        with pytest.raises(ValueError, match="no record with a code and values"):
-            _warning_codes([older], "evaluation")
+        with pytest.raises(ValueError, match="no record with a code, a text and values"):
+            _warning_considerations([older], "evaluation")
     meta = {"validation_period": "2025-11",
             "earlier_validations": [{"validation_period": "2025-10"},
                                     {"validation_period": "2025-11"}]}  # fmt: skip
-    assert _moved_validation(meta) == [{"stage": "evaluation", "code": "validation_period_moved",
-                                        "values": {"earlier_periods": ["2025-10"]}}]  # fmt: skip
+    (moved,) = _moved_validation(meta)
+    assert moved["code"] == "validation_period_moved"
+    assert moved["values"] == {"earlier_periods": ["2025-10"]}
+    assert moved["text"] == ("earlier Evaluation runs of this use case scored the validation "
+                             "periods 2025-10, other than this run's 2025-11")  # fmt: skip
     assert _moved_validation({**meta, "earlier_validations": []}) == []
+
+
+def test_the_cards_slices_are_the_configured_ones_pooled_per_part(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """Of the slices table the card keeps the configured slices' rows pooled on test and on
+    validation, a slice not available with its reason; never a capture depth no slice asked
+    for, a single period or the validation period's test clients."""
+    rows = [("test", POOLED, "top 1%", True, ""), ("validation", POOLED, "top 1%", True, ""),
+            ("validation", POOLED, "top 10,000", True, "above the part"),
+            ("test", "2025-01", "top 1%", True, ""), ("test", POOLED, "top 5%", False, ""),
+            ("validation_test_clients", POOLED, "top 1%", True, "")]  # fmt: skip
+    slices = pd.DataFrame([dict.fromkeys(SLICE_COLUMNS, 0.5) | {"part": part, "period": period,
+                           "slice": label, "configured": flag, "unavailable": reason}
+                           for part, period, label, flag, reason in rows])  # fmt: skip
+    baselines = pd.DataFrame(columns=["scorer", "part", "metric", "value", "low", "high",
+                                      "unavailable"])  # fmt: skip
+    tables = {"slices": slices, "baselines": baselines,
+              "metrics": pd.DataFrame(columns=CARD_METRIC_COLUMNS)}  # fmt: skip
+    kept = _performance(tables, {"choices": {"headline": ["roc_auc"]}}, variant())["slices"]
+    assert [(row["part"], row["slice"], row["unavailable"]) for row in kept] == [
+        ("test", "top 1%", ""), ("validation", "top 1%", ""),
+        ("validation", "top 10,000", "above the part")]  # fmt: skip
 
 
 def test_runs_passed_over_are_counted_never_named() -> None:
@@ -188,7 +219,7 @@ def test_runs_passed_over_are_counted_never_named() -> None:
     (warning,) = _passed_over_warnings(passed_over)
     assert warning["values"] == {"newer_runs": 2} and tuple(warning) == WARNING_KEYS
     assert "2 newer runs were passed over" in warning["text"]
-    shown = warnings_block([warning]) + json.dumps(_warning_codes([warning], "evaluation"))
+    shown = warnings_block([warning]) + json.dumps(_warning_considerations([warning], "evaluation"))
     assert not re.search(r"\br\d{3}", shown)
     assert _passed_over_warnings([]) == []
 
@@ -321,15 +352,20 @@ def test_the_card_page_prints_integers_as_they_are_and_floats_plainly() -> None:
 
 
 def _page_card() -> dict:
-    """A registered card with the keys the one-page card reads: six considerations and nine
-    final features, so the page cuts both."""
+    """A registered binary card with the keys the one-page card reads: six considerations, nine
+    final features and five configured slices, so the page cuts all three; the last slice is
+    not available on validation."""
     baselines = [{"scorer": scorer, "part": part, "metric": metric, "value": 0.7, "low": 0.6,
                   "high": 0.8, "available": scorer == "model"}
                  for scorer in ("model", "single_feature") for part in PARTS
                  for metric in ("log_loss", "roc_auc", "ap")]  # fmt: skip
+    slices = [{"part": part, "slice": f"top {i}%", "capture": 0.25, "rate": 0.125, "lift": 2.5,
+               "unavailable": "too narrow" if (i, part) == (5, "validation") else ""}
+              for i in range(1, PAGE_SLICES + 2) for part in PARTS]  # fmt: skip
     return {
         "schema_version": CARD_SCHEMA_VERSION,
         "details": {**SMALL_DETAILS, "product": "card", "activity": None, "family": "xgboost",
+                    "task": "binary",
                     "hashes": {"model_hash": "a" * 64, "config_hash": "b" * 64,
                                "data_definition_hash": "c" * 64},
                     "framework_versions": {"training": "0.6.0", "card": "0.6.0"}},
@@ -341,6 +377,7 @@ def _page_card() -> dict:
             "score": {"column": "score", "estimate": "rate", "conditional_on": "staying"},
         },
         "data": {"observation_window": {"first": "2025-01", "last": "2025-06"},
+                 "sampling": {"method": None},
                  "validation_period": "2025-09",
                  "train_folds": [{"dealing": d, "rows": 10, "positive_rows": 1}
                                  for d in (1, 1, 2)],
@@ -348,10 +385,13 @@ def _page_card() -> dict:
         "features": {"final": [{"feature": f"f{i}", "share_train_oof": i / 45,
                                 "direction_model": "+"} for i in range(9)],
                      "held": [{"feature": "h"}], "excluded": []},
+        "training": {"train_metrics": {"metric": "log_loss", "out_of_fold": 0.25,
+                                       "out_of_fold_concordance": 0.875,
+                                       "in_sample_concordance": 0.9375}},
         "performance": {"headline": ["log_loss", "roc_auc"], "intervals": {"level": 0.95},
-                        "baselines": baselines},
-        "considerations": [{"stage": "training", "code": f"code_{i}", "values": {"n": i}}
-                           for i in range(PAGE_WARNINGS + 1)],
+                        "baselines": baselines, "slices": slices},
+        "considerations": [{"stage": "training", "code": f"code_{i}", "text": f"finding {i}",
+                            "values": {"n": i}} for i in range(PAGE_WARNINGS + 1)],
         "sign_off": {"signed_by": "approver", "signed_at": "2026-12-16T09:00:00+00:00",
                      "reason": "reviewed", "entry": 7, "later_decisions": []},
         "lifecycle": {"state": "registered", "model_version": "v003",
@@ -377,7 +417,8 @@ def test_the_one_page_card_of_a_filled_and_an_empty_registration() -> None:
         assert ">roc_auc on validation<" in page and "ap on" not in page
         assert ">0.7 [0.6, 0.8]<" in page and ">not available<" in page
         assert ">f8<" in page and f">f{8 - PAGE_FEATURES}<" not in page
-        assert ">code_4<" in page and ">code_5<" not in page and "1 more in the model card" in page
+        assert ">Finding 4.<" in page and ">Finding 5.<" not in page and ">code_4<" not in page
+        assert "1 more in the model card" in page
         assert ">20<" in page and ">2<" in page
         assert "<script" not in page
 
@@ -387,7 +428,7 @@ def test_both_card_pages_name_the_decisions_the_sign_off_followed() -> None:
     and on the one-page card, never as a table; with none, neither page has such a line."""
     later = [{"feature": "f1", "state": "excluded", "entry": 12},
              {"feature": "f2", "state": "held", "entry": 13}]  # fmt: skip
-    card = {**_page_card(), "training": {}}
+    card = _page_card()
     signed = {**card, "sign_off": {**card["sign_off"], "later_decisions": later}}
     lines = [
         "<p>At this sign-off the audit log excludes f1 (entry 12); the model keeps it as "
@@ -399,3 +440,70 @@ def test_both_card_pages_name_the_decisions_the_sign_off_followed() -> None:
         page = render(signed)
         assert all(line in page for line in lines) and "later_decisions" not in page
         assert "At this sign-off" not in render(card)
+
+
+def _performance_row(page: str, scorer: str) -> str:
+    """The one-page card's performance table row of `scorer`, its cells as HTML."""
+    rows = re.findall(r"<tr>(.*?)</tr>", page.split('id="performance"')[1], flags=re.S)
+    return next(row for row in rows if f">{scorer}<" in row)
+
+
+def test_the_one_page_cards_train_column_is_the_models_out_of_fold_value() -> None:
+    """Each headline metric's train column holds Training's out-of-fold value on the model's row
+    only (the declared metric's, then the order metric's concordance), never the in-sample one;
+    a headline metric without a like-for-like train value reads `not available`."""
+    card = _page_card()
+    page = render_card_page(card)
+    for metric in ("log_loss", "roc_auc"):
+        assert f">{metric} on train (out-of-fold)<" in page
+    model, baseline = (_performance_row(page, scorer) for scorer in ("model", "single_feature"))
+    assert ">0.25<" in model and ">0.875<" in model and "0.9375" not in page
+    assert ">0.25<" not in baseline and ">0.875<" not in baseline
+    train = {**card["training"]["train_metrics"], "metric": "ap"}
+    model = _performance_row(render_card_page({**card, "training": {"train_metrics": train}}),
+                             "model")  # fmt: skip
+    assert ">not available<" in model and ">0.875<" in model
+
+
+def test_a_sampled_train_split_shows_no_declared_metric_on_train() -> None:
+    """With a keep fraction below 1 the declared metric's train value is at the sampled rate,
+    unlike test's, so its cell reads `not available`; the order metric's stays."""
+    card = _page_card()
+    sampling = {"method": "negative_downsampling", "keep_fraction": 0.2}
+    page = render_card_page({**card, "data": {**card["data"], "sampling": sampling}})
+    model = _performance_row(page, "model")
+    assert ">0.25<" not in model and ">not available<" in model and ">0.875<" in model
+
+
+def test_the_one_page_card_shows_the_configured_slices_per_part() -> None:
+    """A row per configured slice up to `PAGE_SLICES`, then the count of the rest; per part the
+    capture, rate and lift in the report's formats, `not available` for a slice declared so;
+    a card without a configured slice shows no slices table."""
+    card = _page_card()
+    page = render_card_page(card)
+    assert (
+        ">capture on test<" in page and ">rate on validation<" in page and ">lift on test<" in page
+    )
+    assert ">25.0%<" in page and ">12.50%<" in page and ">2.50<" in page
+    assert f">top {PAGE_SLICES}%<" in page and f">top {PAGE_SLICES + 1}%<" not in page
+    assert "Configured slices" in page and page.count("1 more in the model card") == 2
+    narrow = [row | {"slice": "top 1%"} for row in card["performance"]["slices"][-2:]]
+    one = render_card_page({**card, "performance": {**card["performance"], "slices": narrow}})
+    assert ">not available<" in one.split("Configured slices")[1]
+    none = render_card_page({**card, "performance": {**card["performance"], "slices": []}})
+    assert "Configured slices" not in none
+
+
+def test_the_one_page_card_refuses_a_card_written_before_its_keys() -> None:
+    """A card of this schema version without the slices or the considerations' sentences is
+    refused with one message naming them and the fix, never a KeyError."""
+    card = _page_card()
+    performance = {k: v for k, v in card["performance"].items() if k != "slices"}
+    considerations = [{k: v for k, v in item.items() if k != "text"}
+                      for item in card["considerations"]]  # fmt: skip
+    older = {**card, "performance": performance, "considerations": considerations}
+    with pytest.raises(
+        ValueError,
+        match="lacks performance.slices and considerations' text: .*run Evaluation again",
+    ):
+        render_card_page(older)

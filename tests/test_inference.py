@@ -4,9 +4,10 @@ Evaluation scored (those with a known label) the score Evaluation stored for its
 to read), and each batch's record repeats its version's identities; a reinference of the batch,
 with the Python steps on the executors, gives the same scores, one whose model is gone is
 refused, and one under other libraries or another framework version warns; a use case that
-fails leaves the others published and the call raising; what the plan can refuse is refused
-before anything is scored, an unreadable later version blocking only the default call; a
-call's override scores and is recorded; the CLI refuses a name given twice."""
+fails leaves the others published and the call raising; what choosing the versions can refuse
+is refused before anything is scored, a call naming no use case included, and an unreadable
+version blocks only a call that chooses it; a call's override scores and is recorded; the CLI
+refuses a name given twice."""
 
 import json
 import re
@@ -25,8 +26,8 @@ from core_modelling.dataset.panel import build_panel
 from core_modelling.environment import EnvironmentConfig, models_dir, read_source, spark_path
 from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
 from core_modelling.inference import read_scores, run_inference
-from core_modelling.inference.batch import BATCH_FILE, SCORES_SCHEMA_VERSION, find_batch
-from core_modelling.inference.plan import Planned
+from core_modelling.inference.batch import BATCH_FILE, SCORES_SCHEMA_VERSION, call_time, find_batch
+from core_modelling.inference.choice import Chosen
 from core_modelling.inference.run import IDENTITIES, _stored_software_warnings
 from core_modelling.lifecycle.versions import RECORD_FILE, read_record
 
@@ -96,7 +97,8 @@ def test_validation_period_scores_equal_those_evaluation_stored(
     registered_regression: Registered,
     scored_batch: tuple[EnvironmentConfig, pd.DataFrame],
 ) -> None:
-    """One call scores the three use cases once each, under one batch id. Each scores every
+    """One call scores the three use cases once each, each batch id the call's time and its
+    version. Each scores every
     eligible client of the validation period, with or without a known label, once; and every
     client Evaluation scored (the labelled ones) gets the score and the margin it stored for
     that run: the version, the rows and the scoring path are those of the evaluated model. Each
@@ -104,7 +106,11 @@ def test_validation_period_scores_equal_those_evaluation_stored(
     env, outcome = scored_batch
     card = registered_card.record["use_case"]
     assert list(outcome["use_case"]) == sorted([card, SPEND, TWIN])
-    assert set(outcome["outcome"]) == {"published"} and outcome["scoring_batch_id"].nunique() == 1
+    assert set(outcome["outcome"]) == {"published"}
+    assert list(outcome["scoring_batch_id"]) == [
+        f"{call_time(outcome['scoring_batch_id'].iloc[0])}-{version}"
+        for version in outcome["version"]
+    ]
     runs = {card: registered_card, TWIN: registered_card, SPEND: registered_regression}
     counts = {
         of.run: _eligible_rows(spark, trained_env, of)
@@ -132,7 +138,7 @@ def test_reinference_on_the_executors_gives_the_same_scores(
 ) -> None:
     """`from_batch` scores the stored batch's use cases with its versions, and with the Python
     steps on the executors every score and margin equals the first batch's, scored on the
-    driver; the new batch's records name the one they were reinferred from."""
+    driver; the new batch's records name the call they were reinferred from by its time."""
     env, first = scored_batch
     batch_id = first["scoring_batch_id"].iloc[0]
     on_executors = env.spark.model_copy(update={"python_on": "executors"})
@@ -147,7 +153,7 @@ def test_reinference_on_the_executors_gives_the_same_scores(
             _published(spark, env, before.detail), _published(spark, env, after.detail)
         ) == 0  # fmt: skip
     records = find_batch(env, spark, again["scoring_batch_id"].iloc[0])
-    assert {record["from_batch"] for record in records.values()} == {batch_id}
+    assert {record["from_batch"] for record in records.values()} == {call_time(batch_id)}
     assert {record["version_chosen"] for record in records.values()} == {"from_batch"}
     assert {record["python_on"] for record in records.values()} == {"executors"}
 
@@ -157,11 +163,11 @@ def test_a_reinference_warns_when_the_libraries_or_the_framework_differ() -> Non
     version than the stored batch scored with, and not at all when both are the stored ones."""
     stored = {"model_library": {"lightgbm": "4.6.0", "xgboost": "3.2.0"},
               "framework_version": "0.4.0"}  # fmt: skip
-    planned = Planned("cc", "v001", "from_batch", {}, stored)
-    assert _stored_software_warnings(planned, stored) == []
+    chosen = Chosen("cc", "v001", "from_batch", {}, stored, "20261217T010203Z-v001")
+    assert _stored_software_warnings(chosen, stored) == []
     record = {"model_library": {"lightgbm": "4.6.0", "xgboost": "3.3.0"},
               "framework_version": "0.5.0"}  # fmt: skip
-    assert _stored_software_warnings(planned, record) == [
+    assert _stored_software_warnings(chosen, record) == [
         "xgboost 3.3.0 is installed and the stored batch scored with 3.2.0, so this batch may "
         "not reproduce it",
         "core_modelling 0.5.0 scores and the stored batch was scored by 0.4.0, so this batch may "
@@ -173,8 +179,7 @@ def test_a_failing_use_case_leaves_the_others_published_and_the_call_raising(
     spark: SparkSession, registered_card: Registered, tmp_path: Path
 ) -> None:
     """A use case whose version fails its check when opened is caught: the other one of the
-    call is published under the call's batch id, the failed one has no batch, and the call
-    raises naming it."""
+    call is published, the failed one has no batch, and the call raises naming it."""
     shared = tmp_path / "shared"
     card, damaged = registered_card.record["use_case"], "cc_damaged"
     for name in (card, damaged):
@@ -185,22 +190,23 @@ def test_a_failing_use_case_leaves_the_others_published_and_the_call_raising(
     env = registered_card.env.model_copy(update={"roots": roots})
     period = registered_card.cfg.time.validation_period
     with pytest.raises(ExceptionGroup, match=f"failed for {damaged} .published: {card}") as raised:
-        run_inference(env, spark, period, ENTITY)
+        run_inference(env, spark, period, ENTITY, [card, damaged])
     assert len(raised.value.exceptions) == 1
     assert read_scores(env, spark, [card], period).count() > 0
     assert not (shared / damaged / "07_model_output").exists()
 
 
-def test_the_plan_refuses_before_anything_is_scored(
+def test_choosing_the_versions_refuses_before_anything_is_scored(
     spark: SparkSession,
     registered_card: Registered,
     scored_batch: tuple[EnvironmentConfig, pd.DataFrame],
 ) -> None:
     """A run number where a version is expected, another entity, a source none of the versions
-    was trained on, a period that is no plain date, an unknown or empty version, `versions`
-    naming a use case the call does not score, `from_batch` beside `use_cases`, a version that
-    is no text, a use case named twice in two cases and one with nothing registered stop the
-    call; several refusals are named in one error; and no batch is added."""
+    was trained on, a period that is no plain date, no use case named (None or empty), an
+    unknown or empty version, `versions` naming a use case the call does not score,
+    `from_batch` beside `use_cases`, a version that is no text, a use case named twice in two
+    cases and one with nothing registered stop the call; several refusals are named in one
+    error; and no batch is added."""
     env, outcome = scored_batch
     card = registered_card.record["use_case"]
     period = registered_card.cfg.time.validation_period
@@ -216,6 +222,8 @@ def test_the_plan_refuses_before_anything_is_scored(
     with pytest.raises(TypeError, match="period is a date"):
         run_inference(env, spark, pd.Timestamp(period), ENTITY, [card])
     refused = [
+        ({"use_cases": None}, "`use_cases` is None: name the use cases to score"),
+        ({"use_cases": []}, r"`use_cases` is \[\]: name the use cases to score"),
         ({"versions": {card: "v009"}}, "no version v009"),
         ({"versions": {card: ""}}, "no version ; its versions"),
         ({"versions": {TWIN: "v001"}}, r"`versions` names \['cc_twin'\], which the call does not"),
@@ -233,15 +241,16 @@ def test_the_plan_refuses_before_anything_is_scored(
     assert sorted(path.name for path in shared.rglob("scoring_batch_id=*")) == before
 
 
-def test_an_unreadable_later_version_blocks_only_the_default_call(
+def test_an_unreadable_version_blocks_only_a_call_that_chooses_it(
     spark: SparkSession,
     registered_card: Registered,
     scored_batch: tuple[EnvironmentConfig, pd.DataFrame],
     tmp_path: Path,
 ) -> None:
     """A later version whose record this framework cannot read (`v002`, a copy of `v001`
-    with one key more, as a newer format would add) is the latest, so the default call is
-    refused naming its record and never falls back to `v001`; naming `v001` scores it."""
+    with one key more, as a newer format would add) is the latest, so a call that names the use
+    case alone is refused naming its record and never falls back to `v001`; naming `v001`
+    scores it."""
     card = registered_card.record["use_case"]
     env = _copy_use_case(scored_batch[0], card, tmp_path)
     models = tmp_path / "shared" / card / "06_models"
@@ -250,8 +259,8 @@ def test_an_unreadable_later_version_blocks_only_the_default_call(
     (models / "v002" / RECORD_FILE).write_text(json.dumps({**record, "added_later": None}))
     period = registered_card.cfg.time.validation_period
     with pytest.raises(ValueError, match=r"v002/registration.json.*carries \['added_later'\]"):
-        run_inference(env, spark, period, ENTITY)
-    outcome = run_inference(env, spark, period, ENTITY, versions={card: "v001"})
+        run_inference(env, spark, period, ENTITY, [card])
+    outcome = run_inference(env, spark, period, ENTITY, [card], versions={card: "v001"})
     assert list(outcome["version"]) == ["v001"] and list(outcome["outcome"]) == ["published"]
 
 
@@ -264,7 +273,8 @@ def test_a_reinference_whose_model_is_gone_is_refused(
     """A stored batch whose model hash is not that of the version now under its name is
     refused before anything is scored, naming both short hashes."""
     first_env, first = scored_batch
-    card, batch_id = registered_card.record["use_case"], first["scoring_batch_id"].iloc[0]
+    card = registered_card.record["use_case"]
+    batch_id = first.loc[first["use_case"] == card, "scoring_batch_id"].iloc[0]
     env = _copy_use_case(first_env, card, tmp_path)
     scores = tmp_path / "shared" / card / "07_model_output"
     [path] = scores.glob(f"period=*/scoring_batch_id={batch_id}/{BATCH_FILE}")
@@ -305,7 +315,7 @@ def test_an_override_scores_and_is_recorded(
 def test_the_cli_refuses_a_name_given_twice() -> None:
     """`infer` refuses a use case named twice in `--version`, and a source twice in `--source`,
     ignoring case, before anything is read: a dict would keep the last one without a word."""
-    call = ["infer", "--period", "2026-11-30", "--entity", ENTITY]
+    call = ["infer", "cc", "--period", "2026-11-30", "--entity", ENTITY]
     with pytest.raises(ValueError, match=r"--version names \['cc'\] more than once"):
         main([*call, "--version", "cc=v001", "--version", "CC=v002"])
     with pytest.raises(ValueError, match=r"--source names \['feed'\] more than once"):

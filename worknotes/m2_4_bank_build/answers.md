@@ -1564,3 +1564,143 @@ try" lists stay in the review guides and are gathered in the plan's m4.5).
   and its "To try" list stay until the stage closes. Step 3's guide became the guide of steps
   3 and 4 (`review_3_4.md`); its defaults A237 to A256 and questions Q884 to Q889 stay open
   there for the joint review. Step 4 started on 2026-12-16.
+
+## Review 3 and 4 (2026-12-17): the EDS's remarks on steps 3 and 4, verbatim
+First, on the guide's form: "So you've just copied review 4 in front of review 3 when I have
+asked you to combine it in a logical stepwise order, please do that" **Outcome:** `review_3_4.md`
+merged along the path a use case takes (five parts, the same in every section).
+
+Then the remarks (the numbers are the guide's defaults and questions). Each outcome below is
+what was answered in chat on 2026-12-17; **the fix round waits for the EDS's go**.
+
+- "A262. Can you please explain it better, and what the implications are?"
+- "A247. But does this mean that if upstream data changes, scoring will be refused? If yes,
+  that’s a problem as we don’t really want refusals on things that’s outside the scope of this
+  framework (unless really necessary, like the mixed-type columns)"
+  **Outcome:** no: the binding compares the record with the version's own files only.
+- "A237. Why is this needed?"
+- "A253. I don’t understand t, why are we covering same-second edge cases again?"
+  **Outcome:** proposed to drop the refusal with the batch id's new form (Q899).
+- "Q890. Change all defaults to 60 everywhere" **Outcome:** `training.max_iter` defaults to 60
+  at both automation levels (it was 200 at `assisted`); no example sets it.
+- "Q891. Default" · "Q892. Default" · "Q887. Default" · "Q886. Default"
+  **Outcome:** the defaults stand.
+- "Q893. No, the user’s job to register once things are wrapped up, if we don’t allow changes,
+  we are not allowing back-and-forths either" **Outcome:** a flag or an `exclude` on a final
+  feature whose entry is later than the sign-off refuses the run until it is signed off again,
+  by entry number alone.
+- "Q894. Why are we allowing two exclusions on the same feature at all, what’s the point?"
+  **Outcome:** proposed that `decide` refuses an `exclude` of a feature already excluded (Q900).
+- "Q895. Ignore these parts, one of the key LDS feedbacks will be to simplify entities, but
+  that will be in another chat after this is closed" **Outcome:** nothing changes for entities
+  in this stage; their simplification is a chat of its own after M2.4 closes.
+- "Q896. Yes" **Outcome:** `init` takes `--entity` and sets the notebooks' `ENTITY` lines, and
+  `USE_CASES` in `07_inference` from the config's name.
+- "Q897. How I think of this is that right before I move the code, you will write a guide of
+  things to change in the bank (like bank_setup.md), then I’ll do that and feed back for you
+  the key points and additional required fixes" **Outcome:** the local version label and the
+  rules for a fix made inside are dropped; the move's guide ends with what to feed back.
+- "Q898. For now, yes, it will be an as-is migration, doesn’t matter what it overwrites or not,
+  this is also why I’m not hung upon you touching so many files with every change request, it
+  just doesn’t matter for now." **Outcome:** the guide's steps for a later zip are dropped.
+- "Q889. Yes, I don’t even see why there should be calls with no use case named"
+  **Outcome:** proposed that a call names its use cases (Q901).
+- "Q884. It is most definitely a data issue, but 99% unseen would also be one so no real reason
+  to treat them differently, warning in monitoring" **Outcome:** the refusal of a converted
+  categorical with no trained level is dropped; the unseen share is recorded as for any
+  feature, and its threshold is Monitoring's.
+- "Q888. Default, but how will this happen in practice? Like we have a registered model, then
+  source changes, then we rescore, what happens?"
+- "When does the environment_check run? Important, because in my opinion it should be a
+  recursive, at least with library versions, that if they don’t match, retry updating those to
+  match versions, not just fail" **Outcome:** answered; no automatic install proposed (Q902).
+- "Model_card_page: Performance should show train-test-validation metrics, not just
+  test-validation. Also, include some more performance data concisely on evaluation slices. In
+  the meantime, what is pruning_differs_per_client?" **Outcome:** proposed in Q903.
+- "Section 2 in the inference notebook doesn’t print anything even though it says “check”"
+  **Outcome:** the cell displays the outcome table.
+- "What’s the point of Reinference in the inference notebook? It’s quite unlikely that a user
+  will have to competing inputs to check differences against, much more likely that there will
+  be one input but it’s changing upstream (see other comments). We can keep it as a reference,
+  but only in defined appendix and if the code isn’t a lot that produces this"
+  **Outcome:** the notebook's section becomes an appendix; the framework's `from_batch` is Q904.
+- "What is “The plan” in inference.md and why is it called like that? Update: From the code I
+  understand what step this is, but I don’t like the naming" **Outcome:** a rename, Q905.
+- "Refusing “A version's file, model or config hash differs”. As I said in other places too, a
+  primary goal is backwards compatibility, so shouldn’t we make a bit more effort trying to be
+  able to use earlier-trained models rather than plain refusing (therefore requiring full
+  retraining? Maybe you mean something else here, then please explain"
+- "My issue with the 07_model_output folder is that while everything else runs at v001, it has
+  a completely different batch id. Even if we you don’t think we should just use
+  scoring_batch_id=v001 (tell me why though), can we at least not make it timestamp+v001
+  instead of something else? Also, does the timestamp really have to be on seconds?"
+  **Outcome:** Q899.
+- "For the bank setup guide, first of all, I don’t understand the section 1. As I have already
+  said, I will download the zip, unzip it, then just add all the contents into a new branch of
+  the repo we are using, I don’t get why all these steps you provided are required. Then also
+  this guide serves two purposes that has to be separated; one of them the things I have to
+  test to make sure things are working and the other is an intro guide for a new user.
+  Separate the two, make them concise" **Outcome:** two guides (Q906 for their names).
+- "I have just started to rerun the entire workflow notebooks again (because versions moved)
+  and I have deleted r001 to r006 and still training notebook is writing r007, why?"
+  **Outcome:** by design: a run number is never given twice, and the audit log still names
+  r001 to r006.
+
+### The EDS's second answers on review 3 and 4 (2026-12-17), verbatim
+The questions Q899 to Q906 were asked in chat on 2026-12-17: Q899 the batch id as the call's
+time and the version, the random token and the same-second refusal dropped; Q900 `decide`
+refusing an `exclude` of an excluded feature; Q901 a scoring call must name its use cases;
+Q902 no automatic install of a pinned library by `check`; Q903 the one-page card with a train
+column (Training's out-of-fold value), a slices table (configured slices plus top 5, 10 and
+20%) and considerations as sentences; Q904 keep `from_batch`; Q905 "the plan" renamed to
+"choosing the versions" (`choose_versions`, `inference/choice.py`, printed as "To score:");
+Q906 two guides, `getting_started.md` and `bank_move.md`, in place of `bank_setup.md`.
+
+- "A247. Is config’s definition of the data only what the data section parameters of the
+  config are then?" **Outcome:** answered in chat: the entity, the task, the entity's sources,
+  `data.keys`, `data.eligibility`, `data.target`, `time.period`, `time.observation_window`,
+  `time.target_window` and `features.candidates`.
+- "“r007 after deleting r001 to r006”: your answer to this made me realize that you keep the
+  runs in the audit log; should we not tidy up the audit log to its effective items when
+  registering? I’m not sure what other redundant bits I’d find, but I don’t know why we need
+  to keep olds runs in an audit log" **Outcome:** open; answered in chat with Q907.
+- "“What I will change on your go”: agree to all those points, make the changes"
+  **Outcome:** built in the review's fix round (2026-12-17).
+- "Q899. Default" · "Q901. Default" · "Q904. Default" · "Q905. Default" · "Q906. Default"
+  **Outcome:** built as proposed.
+- "Q900. Okay, now I understand the reason. As the reasoning is a non-decisive text with
+  effectively only documentation purposes could we have a simple function update_reasoning
+  which could do this inplace (so no new log entry) and then refuse the re-entry, with this
+  solving both sides of concerns?" **Outcome:** built: `update_reason` rewrites a person's
+  decision entry's reason in place (`decide --update-reason N --reason …`), and a second
+  `exclude` of an excluded feature is refused.
+- "Q902. Check should get a parameter as default set to False, which if reset to True tries to
+  install it. There is no External internet, but even on the VM pip install works, just
+  instead of the internet it searches the provisioned libraries" **Outcome:** built:
+  `check_environment(env, spark, install=False)`, `check --install`, notebook 00's `INSTALL`.
+- "Q903. Default, but only configured slices for slices table" **Outcome:** built with the
+  configured slices only.
+- "Proceed with all changes as proposed or directed, except for the still open few points"
+
+### The EDS's third remarks on review 3 and 4 (2026-12-17), verbatim
+- **Q907** (should the audit log be cut to its effective entries at registration; default: no
+  for the working log, the registered copy could be cut). "My problem with your recommendation
+  is that you don't try to balance human laziness and readability with "correctness";
+  unfortunately the competing alternative here would be that a user just simply deletes the
+  decisions folder and then redo once, then khalas it's done, and we would be actually losing
+  loads of information. It's better for us to provide easy reset options and tidy output rather
+  than being too strict and risk incorrect usage. What do you think?" **Outcome:** agreed in
+  chat; proposed as Q908 to Q910 (a tidy view, a tidy registered copy, a reset that keeps the
+  decisions in force and the old log as one file). Nothing built until the EDS's word.
+- "Getting started: As point 2 is not mandatory (one can just stay where she is), mark the
+  alternative as optional too" **Outcome:** done. Read as: `init` into a folder of its own is one
+  way and staying in the branch is the other; `getting_started.md` §2 gives both, each marked
+  optional.
+- "Please rework the bank_move with the following assumption: Note in a section what I must
+  change before getting started with anything; then in another section what I would have to
+  test/pay attention to as I go onwards doing the first of the use cases; I don't want to "test
+  hdfs" with no actual output until I have something" **Outcome:** done. `bank_move.md` §1 is
+  what to change first, §2 what to look at stage by stage on the first use case (the check's
+  storage rows are read, not tested), §3 the three things off its path (a second user, a table
+  over the scores, the pinned draws), §4 what to feed back.
+

@@ -24,21 +24,21 @@ from core_modelling.inference.batch import (
     BATCH_FILE,
     BATCH_ID,
     _matching,
+    call_time,
     find_batch,
-    new_batch_id,
     publish_batch,
     read_scores,
     score_columns,
     scores_table,
 )
+from core_modelling.inference.choice import Call
 from core_modelling.lifecycle.versions import RegisteredVersion
 
 USE_CASE = "demo_use_case"
 PERIOD, EARLIER = date(2026, 11, 30), date(2026, 10, 31)
 REFRESHED = date(2026, 12, 1)
-# Three calls' batch ids, in the order they ran
-FIRST, SECOND, THIRD = "20261201T090000Z-aaaa", "20261202T090000Z-bbbb", "20261203T090000Z-cccc"
-SAME_SECOND = "20261201T090000Z-abcd"  # a call started in FIRST's second
+# Three calls' batch ids, in the order they ran, each with the version that scored
+FIRST, SECOND, THIRD = "20261201T090000Z-v001", "20261202T090000Z-v002", "20261203T090000Z-v001"
 COLUMNS = ["customer_id", "product", "activity", "score", "source", "date_refreshed", "use_case",
            "model_version", "model_hash", "margin", "framework_version",
            "schema_version"]  # fmt: skip
@@ -118,20 +118,31 @@ def test_the_column_order_is_pinned_and_a_clashing_id_column_is_refused(
             score_columns(clashing)
 
 
-def test_a_batch_id_is_the_utc_time_and_a_token() -> None:
-    """A batch id is the UTC time of the call to the second, then four hex digits."""
-    before = datetime.now(UTC).replace(microsecond=0)
-    batch_id = new_batch_id()
-    assert re.fullmatch(BATCH_ID, batch_id)
-    stamp = datetime.strptime(batch_id.split("-")[0], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-    assert before <= stamp <= datetime.now(UTC)
+def test_a_batch_id_is_the_call_time_and_the_version() -> None:
+    """A call's time is its UTC start to the second; a batch id is that time and a version;
+    `call_time` takes either and gives the time, and refuses any other text."""
+    started = datetime(2026, 12, 17, 1, 2, 3, 456_789, tzinfo=UTC)
+    call = Call(PERIOD, "entity_a", {}, None, started)
+    assert call.time == "20261217T010203Z"
+    for batch_id in ("20261217T010203Z-v001", "20261217T010203Z-v1000"):
+        assert re.fullmatch(BATCH_ID, batch_id) and call_time(batch_id) == call.time
+    assert call_time(call.time) == call.time
+    for wrong in ("20261217T010203Z-3f9a", "20261217T010203Z-r001", "20261217T010203Z-", "v001"):
+        assert not re.fullmatch(BATCH_ID, wrong)
+        with pytest.raises(ValueError, match="is neither a call's time nor a batch id"):
+            call_time(wrong)
 
 
 def test_a_folder_name_the_engines_read_must_be_one_the_framework_publishes() -> None:
     """The readers skip a name starting with `.`, or with `_` and holding no `=`, as Spark, Hive
     and Impala all do, and refuse any other name that is no period folder, naming the folder
     and the name: Spark reads `_name=value` as a partition folder."""
-    names = ["_staging-20261130T235959Z-dead", ".hidden", "period=2026-10-31", "period=2026-11-30"]
+    names = [
+        "_staging-20261130T235959Z-v001",
+        ".hidden",
+        "period=2026-10-31",
+        "period=2026-11-30",
+    ]
     assert _matching(names, _PERIOD_FOLDER, "scores") == ["2026-10-31", "2026-11-30"]
     for stray in ("period=2026-11-30 copy", "_period=2026-09-30"):
         with pytest.raises(ValueError, match=f"^scores holds '{stray}', which Spark"):
@@ -173,7 +184,8 @@ def test_a_rerun_is_a_second_batch_and_read_scores_reads_the_newest(
 ) -> None:
     """A rerun of a period is a second batch folder beside the first; `read_scores` reads the
     newest batch of each period (the one period when named) with the fourteen columns, and
-    refuses a use case or a period with none; `find_batch` finds the older batch's record."""
+    refuses a use case or a period with none; `find_batch` finds the older batch's record by
+    its id or by its call's time alone."""
     publish(spark, env, FIRST, "v001")
     publish(spark, env, SECOND, "v002", scores=(0.4, 0.6))
     publish(spark, env, THIRD, "v001", period=EARLIER)
@@ -196,8 +208,9 @@ def test_a_rerun_is_a_second_batch_and_read_scores_reads_the_newest(
     found = find_batch(env, spark, FIRST)
     assert list(found) == [USE_CASE]
     assert (found[USE_CASE]["scoring_batch_id"], found[USE_CASE]["rows_read_back"]) == (FIRST, 3)
-    with pytest.raises(FileNotFoundError, match="holds the batch 20261204T090000Z-dddd"):
-        find_batch(env, spark, "20261204T090000Z-dddd")
+    assert find_batch(env, spark, call_time(FIRST)) == found
+    with pytest.raises(FileNotFoundError, match="holds a batch of the call 20261204T090000Z$"):
+        find_batch(env, spark, "20261204T090000Z-v001")
 
 
 @pytest.mark.parametrize("key", ["batch_schema_version", "scores_schema_version"])
@@ -252,7 +265,7 @@ def test_a_failed_publish_removes_its_own_staging_and_keeps_one_left_behind(
     that is no int,
     a period that is a datetime and a name that is no batch id are refused before anything is
     staged."""
-    left = scores_folder(tmp_path) / "_staging-20261130T235959Z-dead"
+    left = scores_folder(tmp_path) / "_staging-20261130T235959Z-v001"
     left.mkdir(parents=True)
     (left / "part-0.parquet").write_bytes(b"left")
     table = scores_table(
@@ -320,21 +333,13 @@ def test_find_batch_skips_a_stray_name_in_another_use_case(
         read_scores(env, spark, ["other_use_case"])
 
 
-def test_two_newest_batches_in_one_second_are_refused_until_one_is_renamed(
+def test_a_published_batch_is_never_overwritten(
     spark: SparkSession, env: EnvironmentConfig, tmp_path: Path
 ) -> None:
-    """Two batches of a period that ran in the same second are refused, the message naming the
-    fix by hand; once one folder is renamed to a name starting with `_` and holding no `=`, the
-    readers and Spark pointed at the use case's folder read the other alone."""
+    """A publish onto a batch folder that exists is refused by the exclusive rename: the first
+    batch stays whole and the second publish's staging folder is removed."""
     publish(spark, env, FIRST)
-    publish(spark, env, SAME_SECOND, scores=(0.4, 0.6))
-    with pytest.raises(ValueError, match="ran in the same second, so none is the newest: rename"):
-        read_scores(env, spark, [USE_CASE])
-    superseded = batch_on_disk(tmp_path, FIRST)
-    superseded.rename(superseded.with_name(f"_superseded-{FIRST}"))
-    kept = read_scores(env, spark, [USE_CASE]).select("scoring_batch_id").distinct().collect()
-    assert [row.scoring_batch_id for row in kept] == [SAME_SECOND]
-    table = spark.read.parquet(spark_path(scores_dir(env, USE_CASE)))
-    assert sorted(map(tuple, table.groupBy("scoring_batch_id").count().collect())) == [
-        (SAME_SECOND, 2)
-    ]
+    with pytest.raises(FileExistsError, match="exists; this call published nothing"):
+        publish(spark, env, FIRST, scores=(0.4, 0.6))
+    assert [path.name for path in scores_folder(tmp_path).iterdir()] == ["period=2026-11-30"]
+    assert read_scores(env, spark, [USE_CASE]).count() == 3

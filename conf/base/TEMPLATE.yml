@@ -208,7 +208,7 @@ training:
   estimator_list: [lgbm, xgboost, xgb_limitdepth, catboost]
   # the run's trial budget, split equally over the families (the remainder to the first ones); a
   # rerun gives the same model; raise it when the metric still rises at the last trials
-  max_iter: null                         # null · level: autonomous 60 · assisted 200
+  max_iter: null                         # null · level: autonomous 60 · assisted 60
   # a budget per family, naming every listed family, in place of max_iter: e.g. a main run that
   # gives more trials to the family a quick run found best, {lgbm: 80, xgboost: 20, …}
   trials: null

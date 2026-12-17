@@ -424,7 +424,8 @@ def scored_batch(
         copy_version_as(registered, shared, name)
     roots = registered_card.env.roots.model_copy(update={"shared": f"file://{shared}"})
     env = registered_card.env.model_copy(update={"roots": roots})
-    return env, run_inference(env, spark, registered_card.cfg.time.validation_period, ENTITY)
+    period = registered_card.cfg.time.validation_period
+    return env, run_inference(env, spark, period, ENTITY, sorted(copies))
 
 
 def build_entry(seq: int, op: str, **fields: object) -> Entry:

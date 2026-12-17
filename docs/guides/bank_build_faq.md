@@ -4,10 +4,10 @@
 bank build (M2.4): the environment adapter and the transport, `register` and the registered
 versions, and inference with its scores. Each answer gives the rule and its reason and names the
 doc that owns the detail; when the two disagree, the owner is right. **Status:** M2.4 is
-built (the environment adapter, `register`, inference, notebook `07_inference` and the setup
-guide), in the EDS's review.
+built (the environment adapter, `register`, inference, notebook `07_inference`, the guide to the
+move and the guide to getting started), in the EDS's review.
 
-**Related:** [setup inside the bank](bank_setup.md) · [environment adapter](../components/environment.md) ·
+**Related:** [getting started](getting_started.md) · [the move into the bank](bank_move.md) · [environment adapter](../components/environment.md) ·
 [lifecycle](../components/lifecycle.md) (`register`, the versions) ·
 [inference](../components/inference.md) (the scores) ·
 [environment and bank parity](../context/environment.md) · [model bundle](../components/model_bundle.md) ·
@@ -90,7 +90,7 @@ needs only that the import works, and the environment check prints where the pac
 `--no-deps` because one library inside imports without package metadata under its name, which is
 also why the framework reads every library's version from the imported module
 ([environment](../components/environment.md#code-and-versions-inside-the-bank); the steps:
-[setup inside the bank](bank_setup.md#1-from-the-zip-to-an-importable-package)). The pins are
+[the move into the bank](bank_move.md#copy-in-and-make-it-importable)). The pins are
 the versions the workspace has installed, so what was verified here (the save-and-load round
 trips, FLAML's behaviour) holds on what runs inside
 ([environment and bank parity](../context/environment.md#seen-inside-the-bank-2026-12-14),
@@ -103,23 +103,24 @@ and two more on the root publishing goes to, the workers' Python, every pinned l
 saying what its result decides. A check
 the workspace refuses is a failed row carrying the error's message, so one screen shows what to
 fix; any other error is a bug and is raised. A session that differs from the file stops before
-the table, naming the fix ([environment](../components/environment.md#the-environment-check);
-what each row decides: [setup inside the bank](bank_setup.md#3-the-environment-check)).
+the table, naming the fix. A library not at its pin is installed at it by `check --install`
+(`INSTALL = True` in notebook `00_environment_check`): one `pip install`, which inside the bank
+finds the provisioned libraries, not the internet; the kernel is then restarted and the check
+run again ([environment](../components/environment.md#the-environment-check); what each row
+decides: [the move into the bank](bank_move.md#2-through-the-first-use-case-what-to-look-at)).
 
-**How does a fix made inside the bank come back?**
-Code flows one way: nothing comes out of the bank except in words. A fix to the framework is
-made inside by the EDS alone and reported the same day, as an example or verbatim; the repo
-gets the same fix and the next zip carries it. The others report, not patch, so the next zip
-overwrites no patch and the two copies do not drift apart as the crunch's did. The use cases'
-own files sit where no zip writes
-([setup inside the bank](bank_setup.md#6-how-a-fix-made-inside-comes-back)).
+**How does a fix for a problem found inside the bank come back?**
+Code flows one way: nothing comes out of the bank except in words. A problem is fed back as the
+error, verbatim or as an example where it holds a name from inside, and never patched in the
+branch: the fix is made in the repo outside and comes with the next zip, so the two copies do
+not drift apart as the crunch's did
+([the move into the bank](bank_move.md#4-what-to-feed-back)).
 
 **Why does every zip carry its own version number?**
 0.x runs from a branch, not from a package, so the number is what says which code wrote a record
-or a score row. A fix made inside changes the code under an unchanged number, so it gets a local
-label (`0.7.0+inside.1`) until the next zip carries the next patch number. The framework stores
-no git hash: a commit id from outside means nothing inside ([inference](../components/inference.md#the-framework-version),
-[setup inside the bank](bank_setup.md#6-how-a-fix-made-inside-comes-back), D-144 (f)).
+or a score row; a zip of fixes raises the patch number (0.7.1). The framework stores no git
+hash: a commit id from outside means nothing inside ([inference](../components/inference.md#the-framework-version),
+[the move into the bank](bank_move.md#4-what-to-feed-back), D-144 (f)).
 
 ## Register
 
@@ -159,10 +160,12 @@ names that case.
 **What happens to decisions made after the run was trained?**
 A run is registered as it was trained: audit-log entries after its training entry are not
 applied to it. A final feature the log would now exclude or hold refuses the run when that
-decision is later than the sign-off, because the signer has not seen it; signing off again
+entry is later than the sign-off, because the signer has not seen it; signing off again
 registers the run as trained, and training again applies the decision in a new run. A decision
-the sign-off already followed is named in the printout, the record and the card. States are
-compared, not entry numbers, since a Feature Checks rerun writes a finding's flag again
+the sign-off already followed is named in the printout, the record and the card. Entry numbers
+are compared: a run is registered once the work on it is wrapped up, so a flag a stage rerun
+writes again after the sign-off needs a new sign-off too. A decision's reason is corrected in
+place (`decide --update-reason N`), which appends no entry
 ([lifecycle](../components/lifecycle.md#the-gate), D-142 (a)).
 
 **What does a sign-off cover?**
@@ -206,6 +209,13 @@ checks first and acts second ([lifecycle](../components/lifecycle.md#publishing)
 No. The version is published whole, and only its `register` entry in the local audit log is
 missing. Registering the run again finds the version that holds this run's own model, writes
 the entry and publishes nothing ([lifecycle](../components/lifecycle.md#registered-once)).
+
+**Why is a run number never given twice?**
+The audit log names every run, and a sign-off or a `register` entry must never point at another
+model than the one it was written for. So the next number is one above the highest among the
+run folders and the runs the log names: deleting run folders does not give their numbers again
+([model bundle](../components/model_bundle.md#requirements-and-design-constraints),
+requirement 6).
 
 **How is a version retired, and is its number given again?**
 By removing its folder by hand; 0.x has no command for it, and a `retire` command is on the
@@ -252,7 +262,8 @@ An unregistered run is scored only by Evaluation, on its validation period; ther
 ([inference](../components/inference.md#choosing-the-versions), D-143 (a)).
 
 **What names the models to score, and why is no config read?**
-The use cases' names: each scores its latest version, the highest number, unless a mapping
+The use cases' names, which every call gives (a reinference takes the stored call's; a call
+naming none is refused): each scores its latest version, the highest number, unless a mapping
 `{use case: version}` names another (never a positional list). 0.x has no production tier, so
 the latest registered version is the candidate, and the batch's record says how each was
 chosen. A version carries its own resolved config, and eligibility and features come from it
@@ -292,7 +303,8 @@ What makes a score wrong by construction is refused: a missing feature, duplicat
 eligible row, a failed hash, a score that is not a number or out of range. A type that converts
 without loss is converted, scored and warned about: plain refusal would be too strict for a
 number that arrives as text. What makes a score questionable (row counts, null and unseen-level
-shares, the mean score) is recorded and printed, and judging it with thresholds is Monitoring's
+shares, the mean score) is recorded and printed, a categorical none of whose values the model
+saw included, and judging it with thresholds is Monitoring's
 ([inference](../components/inference.md#the-checks), D-143 (c)).
 
 **Is a frame refused when one row is empty?**
@@ -329,8 +341,23 @@ call, every refusal named at once. Whether a failure during scoring should publi
 instead stays open (OD-30) ([inference](../components/inference.md#when-a-use-case-fails),
 D-143 (d), (i)).
 
+**What happens when a source changes after a model is registered?**
+Scoring goes on; what changes is what the batch records:
+- **The content is corrected:** score the period again. It is a new batch beside the old one,
+  and the readers take the newest. Changed values are not detected, so compare the two batches
+  (the appendix of notebook `07_inference`).
+- **The table moves:** change its entry in the environment file; each batch then carries a
+  recorded warning that the source is read from elsewhere than it was trained on. A one-off
+  correction table needs no edit: `--source name=table` for one call.
+- **The schema changes:** a missing feature column fails that use case loudly; a changed type
+  is converted when nothing is lost and refused otherwise.
+
+([inference](../components/inference.md#the-sources),
+[the checks](../components/inference.md#the-checks))
+
 **What does a reinference guarantee?**
-`from_batch` scores the stored batch's use cases with the same versions; it is refused when a
+`from_batch`, a stored call's time or any of its batch ids, scores the stored call's use cases
+with the same versions; it is refused when a
 version now holds another model. On the batch's own period, with no reinference and no
 model-library warning printed, it reproduces the batch as far as the code checks: the same
 entries and the same row count. Equal values are not compared, so it assumes a source period
@@ -344,6 +371,12 @@ The framework does not own how scores are consumed: it publishes one table per u
 layout any engine reads and builds on, and builds no Hive table itself. A rerun is a new batch
 beside the old one, so nothing is replaced, and `read_scores` returns the newest batch per
 period ([inference](../components/inference.md#the-folders-and-why), D-143 (e)).
+
+**Why is the batch id not just the version?**
+A batch id is the call's time and the version (`20261217T010203Z-v001`). The version in it says
+which model gave the batch; the time lets a period scored again with the same version sit beside
+the earlier batch instead of overwriting it. The time comes first, so the newest batch of a
+period is the largest id ([inference](../components/inference.md#the-folders-and-why)).
 
 **Why a `period=` folder when the period is a column?**
 In a table split by period the folder is the column: Spark, Hive and Impala read `period=` as a

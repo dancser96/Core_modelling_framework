@@ -103,14 +103,14 @@ go to the libraries, which learn where they belong; nothing is imputed
 ([training](../components/training.md) → The search, items 1 and 6).
 
 **What do the trial budgets mean?**
-`training.max_iter` is the run's total: 60 at `autonomous`, 200 at `assisted`, split equally over
-the listed families (15 or 50 each for the default four), unless `training.trials` names every
+`training.max_iter` is the run's total: 60 at either automation level, split equally over the
+listed families (15 each for the default four), unless `training.trials` names every
 family's count. A trial is one configuration fitted on every fold and judged by its mean fold
 loss. Each family has a search of its own because FLAML's own selector starved a family (9 of 60
 trials) and ignores the seed (D-140 (b)); inside a family FLAML's local search (CFO) steps out from
 FLAML's start, clipped into the bounded ranges. The search view draws the best fold metric so far
 against the cumulative seconds, per family: a line still falling at its last trial wants more
-trials in the next run. Whether 60 and 200 are enough is open
+trials in the next run. Whether 60 is enough is open
 ([training](../components/training.md) → Open questions).
 
 **Why such narrow search ranges?**

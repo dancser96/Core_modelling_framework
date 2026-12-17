@@ -303,9 +303,10 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A final feature excluded and one held after the sign-off stop the registration, naming
-    both; signed off again, the run registers, also when a rerun then writes the seen finding's
-    flag again, and both are printed and kept in `later_decisions`. Labels set after Evaluation,
-    which ran without them, reach the record and the version's card and one-page form."""
+    both; a rerun writing the seen finding's flag again after the next sign-off stops it again;
+    signed off once more, the run registers, and both are printed and kept in
+    `later_decisions`. Labels set after Evaluation, which ran without them, reach the record and
+    the version's card and one-page form."""
     run = evaluated_card.meta["run_id"]
     env = _signed_copy(trained_env, card_quick, run, tmp_path / "workspace")
     training = _run_folder(env, card_quick, run) / "training" / "training.json"
@@ -322,12 +323,15 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     with pytest.raises(ValueError, match=f"holds its final features since: {unseen}"):
         register(labelled, ENTITY, env, spark, run)
     assert not _local(registered_dir(env, card_quick.use_case)).exists()
-    signing = sign_off(card_quick, ENTITY, env, run, "seen, registered as trained")
+    sign_off(card_quick, ENTITY, env, run, "seen, registered as trained")
     again = record_stage_entry(card_quick, ENTITY, env, stage="feature_checks", op="flag",
                                finding="checks.later_review", features=[held],
                                reason="the same finding, written again by a rerun")  # fmt: skip
+    with pytest.raises(ValueError, match=re.escape(f"since: {held} (held, entry {again.seq})")):
+        register(labelled, ENTITY, env, spark, run)
+    signing = sign_off(card_quick, ENTITY, env, run, "seen again, registered as trained")
     record = register(labelled, ENTITY, env, spark, run)
-    assert again.seq > signing.seq == record["log_entries"]["sign_off"]
+    assert again.seq < signing.seq == record["log_entries"]["sign_off"]
     assert record["later_decisions"] == [
         {"feature": excluded, "state": "excluded", "entry": entry.seq},
         {"feature": held, "state": "held", "entry": again.seq},
@@ -346,17 +350,41 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     assert all(value in page for value in labels.values())
 
 
-def test_an_exclusion_renewed_after_the_sign_off_is_unseen() -> None:
-    """A feature excluded before the sign-off, included after it and excluded again is refused,
-    naming the later exclude: the sign-off saw another decision than the one in force."""
-    signing = build_entry(2, "sign_off", stage="training", run_id="r001", signature="s" * 64,
-                          features=["tenure"])  # fmt: skip
-    entries = [build_entry(1, "exclude", features=["tenure"]), signing,
-               build_entry(3, "include", features=["tenure"]),
-               build_entry(4, "exclude", features=["tenure"])]  # fmt: skip
-    later = _later_decisions(entries, ["tenure"])
-    with pytest.raises(ValueError, match=re.escape("since: tenure (excluded, entry 4)")):
-        _check_signed_after("r001", entries, later, signing)
+def test_the_gate_compares_entry_numbers_with_the_sign_off() -> None:
+    """A later decision is unseen exactly when its entry follows the sign-off in force: an
+    exclusion renewed after it, and a flag the sign-off saw, closed and written again after it,
+    are refused; the exclusion and the flag written before it pass."""
+    flag = dict(finding="leakage.too_strong", stage="feature_checks", by={"kind": "stage",
+                "id": "feature_checks"})  # fmt: skip
+    signing = build_entry(3, "sign_off", stage="training", run_id="r001", signature="s" * 64,
+                          features=["tenure", "age"])  # fmt: skip
+    entries = [build_entry(1, "exclude", features=["tenure"]),
+               build_entry(2, "flag", features=["age"], **flag), signing]  # fmt: skip
+    seen = _later_decisions(entries, ["tenure", "age"])
+    _check_signed_after("r001", seen, signing)
+    entries += [build_entry(4, "include", features=["tenure"]),
+                build_entry(5, "exclude", features=["tenure"]),
+                build_entry(6, "flag", features=[], **flag),
+                build_entry(7, "flag", features=["age"], **flag)]  # fmt: skip
+    later = _later_decisions(entries, ["tenure", "age"])
+    unseen = re.escape("since: tenure (excluded, entry 5), age (held, entry 7)")
+    with pytest.raises(ValueError, match=unseen):
+        _check_signed_after("r001", later, signing)
+
+
+def test_an_include_after_the_sign_off_that_holds_a_feature_again_is_unseen() -> None:
+    """A feature flagged (2), excluded (4) and signed off as excluded (6) is held again by an
+    include after the sign-off (8): the hold is named by the include, which the signer never
+    saw, not by the older flag."""
+    flag = dict(finding="leakage.too_strong", by={"kind": "stage", "id": "feature_checks"})
+    signing = build_entry(6, "sign_off", stage="training", run_id="r001", signature="s" * 64,
+                          features=["age"])  # fmt: skip
+    entries = [build_entry(2, "flag", features=["age"], **flag),
+               build_entry(4, "exclude", features=["age"]), signing,
+               build_entry(8, "include", features=["age"])]  # fmt: skip
+    later = _later_decisions(entries, ["age"])
+    with pytest.raises(ValueError, match=re.escape("since: age (held, entry 8)")):
+        _check_signed_after("r001", later, signing)
 
 
 def test_version_holds_the_contract_files_and_names_no_run(registered_card: Registered) -> None:

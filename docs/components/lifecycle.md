@@ -8,7 +8,7 @@ inference in the crunch
 [config](config.md#decision-audit-log-d-125) (the audit log, the sign-off) ·
 [environment](environment.md) (`roots.shared`, the transport) · [inference](inference.md) (reads
 a version) · [monitoring](monitoring.md) · [reporting](reporting.md) (the model card) ·
-[bank build FAQ](../guides/bank_build_faq.md) · [bank setup](../guides/bank_setup.md) · D-016,
+[bank build FAQ](../guides/bank_build_faq.md) · [getting started](../guides/getting_started.md) · [the move into the bank](../guides/bank_move.md) · D-016,
 D-021, D-031, D-033, D-034, D-047, D-051, D-052, D-073, D-079, D-111, D-125, D-128, D-134,
 D-142, D-143, D-144 · OD-06, OD-08, OD-14, OD-23, OD-27
 
@@ -54,9 +54,9 @@ production.
   folder.
 - **A run is registered as it was trained, and the sign-off is the last word on its
   features.** Entries written after its training entry are not applied to it. A final feature
-  the log would now exclude or hold stops the registration when that decision is later than
-  the sign-off; one the sign-off follows is named, and registration goes on. To apply a
-  decision, train again.
+  the log would now exclude or hold stops the registration when that entry is later than the
+  sign-off; one the sign-off follows is named, and registration goes on. To apply a decision,
+  train again.
 - **Where versions live:** the environment file's `roots.shared` (null means `roots.data`, as on
   a laptop), reached through the transport ([environment](environment.md#the-contract-of-m24-keys-paths-transport),
   D-144).
@@ -72,8 +72,8 @@ production.
    so is a model already published, under a version the log names or by another run or
    workspace. A version that holds this run's own model while the log has no `register` entry
    for it lost that entry after publishing: the entry is written, and nothing is published.
-3. **Later decisions:** a final feature the log would now exclude or hold. One decided after
-   the sign-off in force refuses the run, naming it: the signer has not seen it. One the
+3. **Later decisions:** a final feature the log would now exclude or hold. One whose entry is
+   later than the sign-off in force refuses the run, naming it: the signer has not seen it. One the
    sign-off follows is a printed line, kept in the record and the registered card.
 4. **The number:** the next free version, and the `register` entry's shape checked before
    anything is published.
@@ -120,7 +120,7 @@ With the shared root on a second local folder (`tests/test_register.py`,
   unsigned run, a changed resolved config, another framework version, a note of several
   lines;
 - a run registered twice and the model of another run of the workspace are refused;
-- an exclusion and a flag later than the sign-off refuse the run; signed off again it
+- an exclusion and a flag written after the sign-off refuse the run; signed off again it
   registers with both named, and with the labels at registration; a regression run registers;
 - the version holds exactly the contract's files and no run number outside `decisions.json`;
   its card is filled and the run folder's card is unchanged; the scoring reference comes from
@@ -170,7 +170,9 @@ With the shared root on a second local folder (`tests/test_register.py`,
   its older formats, and trained again
   ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)).
 - **Evaluation's records in this format:** a card or a drift reference's sidecar of another
-  format number is refused: evaluate the run again.
+  format number is refused, and so is a card that lacks the keys the one-page card reads
+  (`check_page_keys`: `performance.slices`, the considerations' `text`), all before a version
+  number is taken: evaluate the run again.
 - **Trained by this framework version:** the manifest's `framework_version` has the running
   version's major and minor number (`0.7` of `0.7.2`); patch versions are one, another minor
   or major version is refused.
@@ -183,16 +185,20 @@ With the shared root on a second local folder (`tests/test_register.py`,
 Then:
 - **Held features** the model did not use may stay held, undecided (D-134); the card lists them.
 - **Decisions after training:** `register` compares the run's final features with the
-  exclusions in force and the open flags of the log as it stands. The entry is the `exclude` in
-  force, or for a held feature the latest effective `flag` entry naming it.
-  - **New since the sign-off in force:** the run is refused, naming each feature, its state
-    and the entry: the person who signed has not seen it (D-031). A feature is new when the
-    `exclude` in force is not the one in force at the sign-off (any `exclude` written after
-    it is new, even on a feature already excluded), or when the log holds it for a finding that did not hold it
-    then. Holds compare findings, not entry numbers, because a Feature Checks rerun writes a
-    finding's flag again whenever another feature joins or leaves it. Signing the run off
-    again registers it as trained; settling the decision (`include`, `keep`) lifts it too;
-    training again applies it, in a new run with its own sign-off.
+  exclusions in force and the open flags of the log as it stands. Each such feature has one
+  entry: the `exclude` in force, or for a held feature the later of the latest effective `flag`
+  of an open finding naming it and its latest effective `include` (which held it again when it
+  had been excluded while flagged). That entry's number is compared with the sign-off's,
+  nothing else.
+  - **Written after the sign-off in force:** the run is refused, naming each feature, its state
+    and the entry: the person who signed has not seen it (D-031). A run is registered once the
+    work on it is wrapped up, so whatever is written about its features after the sign-off
+    needs a new one. That includes any `exclude` after it, a flag written again after it (by
+    a stage rerun, or for a finding that closed and came back), and an `include` after it that
+    holds the feature again. Signing the run off again
+    registers it as trained and names the decisions made since; settling the decision
+    (`include`, `keep`) lifts the refusal too; training again applies it, in a new run with its
+    own sign-off.
   - **Already there at the sign-off:** one printed line each (the feature, its state, the
     entry, and "train again to apply it"). `registration.json` keeps the list as
     `later_decisions`, and so does the registered card's `sign_off` block, whose two pages show
@@ -257,6 +263,14 @@ What a failure leaves:
   only inside the block, and scoring reads the bundle from `f"{version.folder}/bundle"`; the
   record, the bundle and the resolved config stay usable after it. Without a version it takes
   the latest.
+- **What a refused hash means:** a file hash or the model hash that differs means the version's
+  folder was changed after registration (damage or a hand edit), whatever framework version
+  reads it. The resolved config's hash is the one check that depends on the reader's code: it
+  refuses when this framework reads the stored config otherwise than the version that
+  registered it. In 0.x Inference refuses a version of another major or minor number before it
+  opens it ([inference](inference.md#choosing-the-versions)); `open_version` itself checks no
+  framework version. From release 1.0 an older version is verified through its files and the
+  scheme numbers it stores and migrated on read ([limits](#limits)).
 - **The record is bound to the verified content** at every open: `open_version` refuses a
   record, naming both values, unless
   - its use case is the resolved config's, ignoring case;

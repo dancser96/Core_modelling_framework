@@ -642,7 +642,8 @@ required disclosure (`_limits` in `views/summary.py`):
 A warning is a record of `stage_warnings.py` (`build_warning`): `code`, `values` (the numbers and
 names behind it), `text` (what happened, with this run's numbers), `why` (why it matters) and
 `what_to_do`. It is printed where it fires, stored in `evaluation.json`'s `warnings` and shown in
-the summary with its why and what to do; the model card copies the code and the values. A
+the summary with its why and what to do; the model card copies the code, the `text` and the
+values. A
 warning never changes what a run does. Training's warnings and their table:
 [training](training.md).
 

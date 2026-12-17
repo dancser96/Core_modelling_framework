@@ -12,7 +12,7 @@ Everything in this folder except this README is ignored by git, and no zip carri
 
 On a laptop the environment file points the logical sources at the synthetic dataset in
 `data/01_raw/` and the data root at `data/`; inside the bank it holds the workspace's settings
-(`docs/guides/bank_setup.md`). The framework finds it by a path argument or the
+(`docs/guides/bank_move.md`). The framework finds it by a path argument or the
 `CORE_MODELLING_ENVIRONMENT` variable, never from the working directory. It is loaded beside the
 use-case config, never merged over it, and the hashes exclude it. Nothing here ever enters the
 repo, and nothing inside the bank ever leaves it.

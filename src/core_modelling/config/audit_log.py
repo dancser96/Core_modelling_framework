@@ -3,9 +3,10 @@
 The config is the intent, immutable once the target is built. Every later decision, by a person,
 a rule or a stage, is one small JSON file, `<seq>.json`, in the log folder of one use case and
 data definition (`audit_log_dir`, which carries the entity through the hash). Entries are never
-edited: a reversal is a new entry. The entry model and the replay (entries → resolved config) are
-in `replay.py`; this module stores and writes entries and holds the public functions
-`record_decision`, `resolve_config` and `show_decisions` (the CLI command `decide` is in
+edited, but for a person's reason (`update_reason`), which is documentation: a reversal is a new
+entry. The entry model and the replay (entries → resolved config) are in `replay.py`; this
+module stores and writes entries and holds the public functions `record_decision`,
+`update_reason`, `resolve_config` and `show_decisions` (the CLI command `decide` is in
 `__main__`), `read_resolved_config` for a saved resolved config, `load_entries`, a log's checked
 entries, and `record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature
 Checks', Training's and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that
@@ -20,6 +21,7 @@ import copy
 import getpass
 import json
 import logging
+import os
 import re
 from collections.abc import Sequence
 from datetime import date
@@ -52,6 +54,7 @@ from core_modelling.config.replay import (
     Entry,
     check_candidates,
     check_settable,
+    decisions_in_force,
     effective_entries,
     get_at,
     open_flags,
@@ -75,6 +78,7 @@ __all__ = [
     "record_register",
     "resolve_config",
     "show_decisions",
+    "update_reason",
 ]
 
 LOG_SCHEMA_VERSION = 1
@@ -99,6 +103,7 @@ RUN_ENTRY_EFFECT = {
     "entry.",
 }
 COLUMNS = ["seq", "time", "by", "stage", "op", "run", "what", "reason", "evidence"]
+DECISION_OPS = ("exclude", "include", "keep", "set", "revert")  # `record_decision`'s operations
 
 logger = logging.getLogger(__name__)
 
@@ -292,9 +297,9 @@ def _one_operation(
 def _check_includable(entries: list[Entry], current: dict, features: list[str]) -> None:
     """`include` reverses a person's `exclude` only: the feature is excluded now, and no effective
     entry (one no revert undid) is a rule's exclude of it, since a rule's exclude is reversed by
-    changing the rule. Any rule's exclude counts, not only the last: a person's later re-exclude
-    is a no-op that must not hide it. An excluded feature always has an effective exclude:
-    the replay writes `features.excluded` from the effective excludes alone."""
+    changing the rule. Any rule's exclude counts, not only the last: a person's exclude written
+    before it must not hide it. An excluded feature always has an effective exclude: the replay
+    writes `features.excluded` from the effective excludes alone."""
     effective = effective_entries(entries)
     for feature in features:
         if feature not in current["features"]["excluded"]:
@@ -305,6 +310,29 @@ def _check_includable(entries: list[Entry], current: dict, features: list[str]) 
             raise ValueError(
                 f"{feature!r} was excluded by rule {by_rule.by.id!r} (entry {by_rule.seq}); a "
                 "rule's exclude is reversed by changing the rule in the config, not by include"
+            )
+
+
+def _check_excludable(entries: list[Entry], features: list[str]) -> None:
+    """A person's `exclude` is recorded once: a feature whose `exclude` is in force (a person's
+    or a rule's) is refused: a second one changes nothing in the config, yet the register gate
+    reads it as a decision after the sign-off. A person's reason is corrected with
+    `update_reason`; a rule's exclude is changed with the rule, in the config."""
+    _, excluded = decisions_in_force(entries)
+    for feature in features:
+        if feature in excluded:
+            entry = entries[excluded[feature] - 1]
+            seq, by = entry.seq, entry.by
+            fix = (
+                f"its reason is corrected with update_reason(..., seq={seq}, reason=...) or "
+                f"decide --update-reason {seq} --reason ..."
+                if by.kind == "person"
+                else f"it is the {by.kind} {by.id!r}'s (stage {entry.stage}: {entry.reason}), "
+                "changed by changing the rule in the config"
+            )
+            raise ValueError(
+                f"{feature!r} is excluded already, by entry {seq}: an exclusion is recorded once; "
+                f"{fix}"
             )
 
 
@@ -339,6 +367,8 @@ def _feature_fields(
             )
     if op == "include":
         _check_includable(entries, current, features)
+    if op == "exclude":
+        _check_excludable(entries, features)
     return {"features": features, "stage": "feature_checks"}
 
 
@@ -568,6 +598,35 @@ def record_decision(
         **fields,
     )
     return _write_entry(entry, _start_log(cfg, entity, env))
+
+
+def update_reason(
+    config_path: str | Path, entity: str, seq: int, reason: str, env_path: str | None = None
+) -> Entry:
+    """Replace the reason of entry `seq`, a person's decision (`DECISION_OPS`), in its file, and
+    return the entry: nothing else in it changes and no entry is appended. A reason is
+    documentation: no hash, replay or gate reads it, and the files written before keep the old
+    text."""
+    if not reason or not reason.strip():
+        raise ValueError("a decision needs a non-empty reason")
+    cfg, env = load_config(config_path), load_environment(env_path)
+    entries = load_entries(cfg, entity, env)
+    if not 1 <= seq <= len(entries):
+        raise ValueError(f"the audit log holds entries 1 … {len(entries)}, not entry {seq}")
+    entry = entries[seq - 1]
+    if entry.by.kind != "person" or entry.op not in DECISION_OPS:
+        raise ValueError(
+            f"entry {seq} is a {entry.by.kind}'s {entry.op!r}: only the reason of a person's "
+            f"decision ({', '.join(DECISION_OPS)}) is updated in place"
+        )
+    updated = entry.model_copy(update={"reason": reason})
+    path = local_path(audit_log_dir(env, cfg, entity)) / f"{seq:04d}.json"
+    # The new text goes to a file the log's readers skip (they read `*.json`), then replaces the
+    # entry at once, so an interrupted write leaves the old entry whole.
+    staged = path.with_name(f"{path.name}.tmp")
+    write_json(updated.model_dump(mode="json", by_alias=True, exclude_unset=True), staged)
+    os.replace(staged, path)
+    return updated
 
 
 def _is_period_label(label: str, spec: Period) -> bool:

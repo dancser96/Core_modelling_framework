@@ -18,7 +18,7 @@ so moving the code inside needs configuration, not code edits.
 **Code flow is one-way.** To release: download a zip of the repo, then copy its contents into the
 internal repo. Nothing comes back out: no data, no outputs, no code. Changes made inside are
 reported back **in words** and re-applied here
-([how](../guides/bank_setup.md#6-how-a-fix-made-inside-comes-back)). After 0.x's branch, the
+([how](../guides/bank_move.md#4-what-to-feed-back)). After 0.x's branch, the
 package is published through Nexus into the base image: images are supported for a year, and
 the image a use case starts on sets its default framework version, which the use case pins and may raise within the image's year (D-024).
 
@@ -155,6 +155,9 @@ multi-objective studies and pruning against 5.0 before relying on them.
   results report measured 5.9 MB for a binary run and 5.6 MB for a regression run). Plotly
   rendering and report opening time inside the bank's JupyterLab are also unverified; the EDS's
   JupyterLab test inside the bank shows both.
+- **Reported, unverified by a run:** `pip install` works in a workspace without internet: it
+  searches the libraries the platform provisions instead. The environment check's install
+  relies on it ([environment](../components/environment.md#installing-a-pin)).
 - **Assumed, unverified (Evaluation, M2.3 step 3):** to check or time inside the bank
   ([evaluation](../components/evaluation.md#open-questions)):
   - under `spark.python_on: executors`, Evaluation scores inside Spark through `mapInPandas`,

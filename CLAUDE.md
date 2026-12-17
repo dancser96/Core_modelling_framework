@@ -353,7 +353,7 @@ Each fact has **one owner doc**; every other doc links to it instead of repeatin
 | `docs/components/<c>.md` | One component or versioned artifact, in three levels: summary (≈ 4%), how it fits together (with the summary ≈ 20%), details; template in `docs/components/README.md` | committed | Working on it |
 | `docs/context/lessons.md` | Traps (T-nn) and lessons | committed | Before related code |
 | `docs/context/environment.md` | Versions and bank behaviour | committed | IO / dependencies |
-| `docs/guides/*.md` | How-tos: setup (also inside the bank, `bank_setup.md`), Claude Code workflow, skills & agents; a stage's questions and answers (`eda_fc_faq.md`, `modelling_faq.md`, `bank_build_faq.md`) | committed | As needed |
+| `docs/guides/*.md` | How-tos: setup, a new user's first use case (`getting_started.md`), the move of a zip into the bank (`bank_move.md`), Claude Code workflow, skills & agents; a stage's questions and answers (`eda_fc_faq.md`, `modelling_faq.md`, `bank_build_faq.md`) | committed | As needed |
 | `worknotes/sync.md` | Sync page for the EDS and the Lead DS: what to review, open questions for both, recent developments | committed | Before each sync; `/brief` |
 | `worknotes/log.md` | Verbose trail behind the sync page | committed | When detail is needed |
 | `worknotes/handovers/<topic>.md` | One chat handover per topic (several in parallel) | committed | Only via `/resume <topic>` |

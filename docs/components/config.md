@@ -162,7 +162,7 @@ feature_checks:
 training:
   path: automl                           # FLAML, the only path in Phase 2 (D-020)
   estimator_list: [lgbm, xgboost, xgb_limitdepth, catboost]   # the families searched, FLAML's names; one entry fixes the family
-  max_iter: null                         # the run's trial budget, split over the families (a share below 2 runs 2): 60 autonomous, 200 assisted (D-132)
+  max_iter: null                         # the run's trial budget, split over the families (a share below 2 runs 2): 60 at either level (D-132)
   trials: null                           # {<family>: trials}: names every listed family and replaces max_iter
   time_budget_s: null                    # a cap per family; with it a run is reproducible to the recipe, not the model (D-094)
   seed: 42                               # every seeded step of Training; never set through the audit log
@@ -246,7 +246,7 @@ resolved config always states the value in force and a `set` on `training.object
 |---|---|---|---|
 | `path` | `automl` | FLAML, the only path in Phase 2 (D-020) | no |
 | `estimator_list` | `[lgbm, xgboost, xgb_limitdepth, catboost]` | The families searched, by FLAML's names; one entry fixes the family | yes (Training) |
-| `max_iter` | by level: 60 at `autonomous`, 200 at `assisted` | The trial budget of the run, split equally over the listed families, the remainder to the first ones; a family's share below 2 trials is raised to 2 with the warning `trials_raised_to_two` ([training](training.md#the-search), item 2) | yes (Training) |
+| `max_iter` | `60`, filled at load at both levels (D-132) | The trial budget of the run, split equally over the listed families, the remainder to the first ones; a family's share below 2 trials is raised to 2 with the warning `trials_raised_to_two` ([training](training.md#the-search), item 2) | yes (Training) |
 | `trials` | `null` | `{family: trials}`: a budget per family, at least 1 each; a 1 runs 2 trials with the same warning. When set it names every listed family and replaces `max_iter` | yes (Training) |
 | `time_budget_s` | `null` | A cap in seconds per family. With it a run is reproducible to the recipe, not the model (D-094) | yes (Training) |
 | `seed` | `42` | Every seeded step of Training | never (a test score must not pick its seed) |
@@ -502,7 +502,9 @@ decision audit log. Replaying the config plus entries 1–n gives a run's one in
 definition (entity, sources, eligibility, target spec, period, window, candidates): changing it
 means a new config, with fresh EDA and Feature Checks. Entries are never edited; a reversal is a
 new entry, feature by feature (`include`) or back to an earlier state as a whole (`revert`). The
-feature ledger is the same trail read per feature ([feature ledger](feature_ledger.md)).
+one exception is a person's reason, which is documentation: `update_reason` rewrites it in place
+([public functions](#public-functions)). The feature ledger is the same trail read per feature
+([feature ledger](feature_ledger.md)).
 
 **The cost.** The current state can't be read from the config file alone: a person reads it with
 `show_decisions` or `resolve_config` (below).
@@ -514,7 +516,7 @@ any extension-point entry.
 
 | By | Operation | At replay |
 |---|---|---|
-| person | `exclude`: drop features from the candidates | changes the input |
+| person | `exclude`: drop features from the candidates; a feature whose `exclude` (a person's or a rule's) is in force is refused, naming the feature and the entry | changes the input |
 | person | `include`: reverse a person's `exclude` | changes the input |
 | person | `keep`: settles the open flags it names (`findings`), each open on every feature it names; by default the features' open flags, which must then be the same on each (else one keep per finding set); also protects from automated pruning | changes the input |
 | person | `set`: change one listed setting (next section) | changes the input |
@@ -848,7 +850,7 @@ sign-off names who signed (D-031). `register` writes its own entry through `reco
 `promote` its own in M3.
 
 ### Public functions
-`record_decision`, `show_decisions`, `resolve_config` and `sign_off`, plus the CLI command
+`record_decision`, `update_reason`, `show_decisions`, `resolve_config` and `sign_off`, plus the CLI command
 `python -m core_modelling decide`, are Public API (D-024;
 [architecture](../architecture.md#public-api)); their signatures are in the Interface section
 below. `sign_off(cfg, entity, env, run, reason)` reads the run's final features from its
@@ -880,6 +882,21 @@ an earlier state is the fifth operation, `record_decision(…, revert_to=8, reas
 `decide --revert-to 8`; exactly one of the five (`exclude`, `include`, `keep`, `set`,
 `revert_to`) per call (the `revert` bullet above).
 
+An exclusion is recorded once: a person's `exclude` of a feature already excluded is refused,
+since it changes nothing in the config, yet the [register gate](lifecycle.md#the-gate) reads
+every entry after the sign-off as a decision the signer has not seen. When the exclude in force
+is a person's, the refusal points to correcting its reason; when it is a rule's, it names the
+rule, its stage and reason, and says the rule is changed in the config. A reason is corrected
+in place: `update_reason(config_path, entity, seq, reason, env_path=None)`, or
+`decide --update-reason 6 --reason "<text>"`, rewrites the reason of entry `seq` and appends
+nothing. The new entry goes to `<seq>.json.tmp` in the log folder, which no reader picks up,
+and then replaces the entry at once, so an interrupted write leaves the old entry whole; the
+earlier text is not kept. It is refused for an empty reason, an entry number the log does not hold, and any entry
+that is not a person's `exclude`, `include`, `keep`, `set` or `revert` (`DECISION_OPS`), so never
+a stage's entry, a rule's exclude, a sign-off or a register entry. A reason feeds no hash, no
+replay and no gate; files written earlier (a run's sign-off table, a card, a registered
+version's `decisions.json`) keep the text they were written with.
+
 `show_decisions(cfg, entity, env)` returns the log as a table, one row per entry, with the
 columns `seq`, `time`, `by`, `stage`, `op`, `run` (the entry's run number, empty for an entry
 without one), `what`, `reason` and `evidence`, as below. `what` reads `finding: a, b` for a
@@ -907,7 +924,7 @@ latest 2026-02; `what` names the first and the last.
 | 7 | 10-27 | person `<id>` | feature_checks | keep | | `login_digital_mobile_cnt, … (settles stability.concordance_unstable)` | Digital adoption grew after the app relaunch; monitoring watches it | #4; report → Stability |
 | 8 | 10-28 | stage training | training | run | `r001` | | — | run folder `r001` |
 | 9 | 10-28 | stage evaluation | evaluation | run | `r001` | `scored on 2025-11` | — | model results report, `r001` |
-| 10 | 10-28 | person `<id>` | training | set | | `training.max_iter: 200 → 300` | Search still improving at the last trials | model results report (search view), `r001` |
+| 10 | 10-28 | person `<id>` | training | set | | `training.max_iter: 60 → 300` | Search still improving at the last trials | model results report (search view), `r001` |
 | 11 | 10-29 | stage training | training | run | `r002` | | — | run folder `r002` |
 | 12 | 10-29 | stage evaluation | evaluation | run | `r002` | `scored on 2025-11` | — | model results report, `r002` |
 | 13 | 10-29 | person `<id>` | sign_off | exclude | | `nationality` | Not used for product targeting | sign-off view, `r002` |
@@ -929,10 +946,10 @@ model card list, and `register` needs no entry for them (D-134).
 
 | After | Excluded | Kept | Held (open flags) | `max_iter` | Input hash |
 |---|---|---|---|---|---|
-| config only | — | — | — | 200 | `h0` |
-| #5 | — | — | 9 (#1–2 quality 2, #3 leakage 2, #4 stability 5) | 200 | `h5` |
-| #6 | 2 (the leaks) | — | 7 | 200 | `h6` |
-| #7 → run `r001` | 2 | 5 | 2 (#1–2) | 200 | `h7` |
+| config only | — | — | — | 60 | `h0` |
+| #5 | — | — | 9 (#1–2 quality 2, #3 leakage 2, #4 stability 5) | 60 | `h5` |
+| #6 | 2 (the leaks) | — | 7 | 60 | `h6` |
+| #7 → run `r001` | 2 | 5 | 2 (#1–2) | 60 | `h7` |
 | #8–9 | unchanged: run markers are the trail | | | | `h7` |
 | #10 → run `r002` | 2 | 5 | 2 | 300 | `h10` |
 | #13 → run `r003` | 3 (+`nationality`) | 5 | 2 | 300 | `h13` |
@@ -973,7 +990,7 @@ show the model against each declared baseline, and a person judges it (D-032).
 | Run EDA and Feature Checks before training (D-031) | `run` runs them automatically, default content | the person runs them and reads the reports |
 | Key features in EDA | rule: top-N (N = 10, a correlated candidate skipped) plus the person's list | same |
 | Resolving Feature Checks' flags | open flags hold their features out of training; a person reviews them at the sign-off (D-134) | open flags hold their features out of training; the stage ends in the flag review, `keep` / `exclude` entries before training |
-| Training budget (`training.max_iter`, split over the listed families) | 60 trials | 200 trials; at either level a person may `set` it, or `training.trials`, through the log |
+| Training budget (`training.max_iter`, split over the listed families) | 60 trials | same; at either level a person may `set` it, or `training.trials`, through the log |
 | Calibration | follows the decision (D-049) | same |
 | Automated selection drops; search result; monitoring flags | rule | rule |
 | Feature sign-off; register; promote; retrain / retire / roll back; a level move | person, always | person, always |
@@ -1219,7 +1236,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
 - `snapshot_period(cfg: UseCaseConfig) -> date` (`schema.py`): the period EDA collects whole, as
   its last day; `last` resolves to the window's last period.
 - `LEVEL_DEFAULTS: dict[str, dict[str, object]]` (path → {autonomous, assisted}: `training.max_iter`,
-  60 and 200 (M2.3), and `evaluation.slices.top_pct`; `eda.key_features.top_n` is a plain default of 10), `MIGRATIONS:
+  60 at both, and `evaluation.slices.top_pct`; `eda.key_features.top_n` is a plain default of 10), `MIGRATIONS:
   dict[int, Callable[[dict], dict]]` (empty at `schema_version: 1`; a version above the current
   one fails loud).
 - The hashes (`identities.py`): `config_hash(cfg)`, `data_definition_hash(cfg, entity)` over
@@ -1255,8 +1272,11 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   validation period); `show_decisions(cfg, entity, env) -> pd.DataFrame`; `load_entries(cfg, entity,
   env, *, warn_if_missing=True) -> list[Entry]`, the log's entries read through the checked reader
   (an entry under another data definition fails citing its `seq`), which Feature Checks reads the
-  log with; the CLI command `decide` (`--revert-to N` writes a revert; M2.2 step 1: `--keep …
-  --findings …`, `--findings` without `--keep` refused by `record_decision`).
+  log with; `update_reason(config_path, entity, seq: int, reason: str, env_path=None) -> Entry`
+  rewrites the reason of a person's decision in its file and appends nothing
+  ([public functions](#public-functions)); the CLI command `decide` (`--revert-to N` writes a
+  revert; M2.2 step 1: `--keep … --findings …`, `--findings` without `--keep` refused by
+  `record_decision`; `--update-reason N --reason …` calls `update_reason`).
 - `record_stage_entry(cfg, entity, env, *, stage, op: Literal["flag", "run"], reason,
   features=None, finding=None, periods=None, evidence=(), run_id=None, validation_period=None,
   replayed_to=None, resolved_input_hash=None) -> Entry` (`audit_log.py`, M2.2 step 1; Feature Checks calls it

@@ -116,7 +116,9 @@ source tables, with nothing built for it.
   built in memory; eligibility, the observation window and the candidates change only by a new
   config, which reruns EDA onwards but keeps the saved table. Every later decision, by a person
   or a rule, is an append-only entry in the decision audit log (a `revert` entry goes back to
-  an earlier state without deleting anything), and replaying the config plus entries 1–n gives
+  an earlier state without deleting anything; the one exception to append-only is
+  `update_reason`, which rewrites a person's decision reason in place, since a reason feeds no
+  hash: [config](components/config.md#decision-audit-log-d-125)), and replaying the config plus entries 1–n gives
   a run's resolved input; the log never changes the data definition
   (D-125; design in [config](components/config.md#decision-audit-log-d-125)).
 - Breaking a schema follows `CLAUDE.md` §2 (version bump + migration + test).
@@ -156,8 +158,10 @@ change-request path and the open questions are owned by [lifecycle](components/l
   - `feature_signature`, `recipe_hash` and `model_hash`; a retrain in production is one more fit
     of a recipe (the link to its evaluated parent is M3's)
   - model key = (entity, domain, use case, split), with split = `all` in Phase 2
-  - `scoring_batch_id`
-  - code version = framework version + use-case repo commit
+  - `scoring_batch_id` = the call's time and the version that scored (`20261217T010203Z-v001`;
+    [inference](components/inference.md#the-folders-and-why))
+  - code version = the framework version, `framework_version`; no repository commit is stored
+    (D-144 (f))
   - every hash is computed on the migrated canonical form and stored with a `hash_version`
 - **The model bundle is a versioned artifact:** every part as plain data, JSON where possible;
   what is promoted is never pickle, while the sandpit (the local and registered tiers) may save any
@@ -209,7 +213,8 @@ change-request path and the open questions are owned by [lifecycle](components/l
   entity argument so are configs whose entity lists differ) and the matching Python API, plus
   separate `register` and `registered`, `promote` and `deploy` (M3) commands, `infer`, `init`, `check` (the environment check), and `decide`, which records a person's
   decision,
-  the feature sign-off (D-031) and a `revert` included, as an audit-log entry (D-125).
+  the feature sign-off (D-031) and a `revert` included, as an audit-log entry (D-125), or
+  rewrites a decision's reason in place.
   Scheduling, if any, calls the CLI.
 - **Experiment sweeps:** run one config with a single field varied (e.g. the observation window) and
   compare the variants on the same validation set. A sweep that picks a variant picks on train and
@@ -265,19 +270,20 @@ built.
 - `src/core_modelling/`
   - `__init__.py`: version
   - `__main__.py`: CLI entry: `run` and `decide` (M2.1), `runs`, `show-run` and `decide --sign-off`
-    (M2.3), `check` (M2.4 step 1), `register`, `registered` and `init` (M2.4 step 2), `infer` (M2.4 step 3); `promote`, `deploy` later
+    (M2.3), `check` (M2.4 step 1), `register`, `registered` and `init` (M2.4 step 2), `infer` (M2.4 step 3), `decide --update-reason` (M2.4); `promote`, `deploy` later
     (§7; [run modes](components/run_modes.md) owns the list)
   - `_compat.py`: numpy/PySpark compat shim, imported first by `__init__.py` (T1)
   - `environment.py`: the environment file's schema, `get_spark_session`, source reading, paths, `spark_path`
   - `transport.py`: files read, written, listed, copied, renamed and removed through the Hadoop file library the session holds, on the disk and on HDFS (built, M2.4 step 1)
   - `libraries.py`: `library_version`, a library's version read from the imported module (built, M2.4 step 1)
-  - `environment_check.py`: `check_environment`, what a notebook or the CLI's `check` shows of a workspace, one row per check (built, M2.4 step 1)
-  - `use_case_init.py`: `init_use_case`, the CLI's `init`: a new use case's folder, with the guided stage notebooks and the config template copied out of the clone and the config named in both; the dev-only notebooks stay behind (built, M2.4 step 2)
+  - `environment_check.py`: `check_environment`, what a notebook or the CLI's `check` shows of a workspace, one row per check; with `install`, a library not at its pin is installed at it (built, M2.4 step 1)
+  - `use_case_init.py`: `init_use_case`, the CLI's `init`: a new use case's folder, with the guided stage notebooks and the config template copied out of the clone; it names the config in both, the use case in `07_inference`'s `USE_CASES` and, when given, the entity in the notebooks and the template; the dev-only notebooks stay behind (built, M2.4 step 2)
   - `config/`: `schema.py` (the Pydantic models, one per section), `levels.py` (`LEVEL_DEFAULTS`),
     `migrations.py`, `identities.py` (the hashes), `replay.py` (the entry model, the
     operations, replay, `open_flags` and `held_features`, `check_resolved` (a loaded config
     refused where the resolved one is needed), `dump_resolved` (its one YAML form)), `audit_log.py`
-    (storage, `record_decision`, `record_stage_entry` (the stages' `flag` and `run` entries),
+    (storage, `record_decision`, `update_reason` (a person's reason rewritten in place),
+    `record_stage_entry` (the stages' `flag` and `run` entries),
     `record_sign_off`, `record_register`, `export_log` (the whole log as one document),
     `show_decisions`, `resolve_config`)
   - `periods.py`: `PERIODS`, the unit of analysis (month, week, day: index, start, end, label);
@@ -382,7 +388,7 @@ built.
     - `records/`: `card.py` (`check_card_inputs`, `build_card`: the model card's facts),
       `drift_reference.py` (Monitoring's yardstick and its sidecar) and `meta.py`
   - `lifecycle/` (built, M2.4 step 2; [lifecycle](components/lifecycle.md#interface)): `versions.py` (the version store: the next version, publish, open, list, fetch), `register.py` (`register`: the gate and staging) and `record.py` (`build_record`, `registration.json`); promote, deploy and the production records later (M3)
-  - `inference/` (built, M2.4 step 3; [inference](components/inference.md)): `plan.py` (the call's plan: the use cases, their versions, what is refused before scoring), `run.py` (`run_inference`: each planned use case scored, checked and published), `checks.py` (type conversion, the period's position, the scores' description, the comparison with training) and `batch.py` (the batch id, the scores table, publishing, `read_scores`, `find_batch`)
+  - `inference/` (built, M2.4 step 3; [inference](components/inference.md)): `choice.py` (choosing the versions: the use cases the call names, their versions, what is refused before scoring), `run.py` (`run_inference`: each chosen use case scored, checked and published), `checks.py` (type conversion, the period's position, the scores' description, the comparison with training) and `batch.py` (the call's time in the batch ids, the scores table, publishing, `read_scores`, `find_batch`)
   - `monitoring/`: health, drift, outcome joins, impact vs baselines
   - `reporting/`: `html.py` (the renderer, plotly.js embedded once; the stage writes the page
     with its artifacts), `charts.py` (the chart primitives with the chart rules), `blocks.py`
@@ -442,11 +448,12 @@ The frames and the model input are what a DS explores in a notebook copy, which 
 | `run_training` (each call trains a new numbered run); CLI `run <config>… --stages training`: at `autonomous` it first runs a missing EDA or Feature Checks (D-132); `--stages training evaluation` trains a new run and evaluates it | `core_modelling.training`, `python -m core_modelling run` | 0.4.0 (built 2026-11-16, M2.3 major step 2; [training](components/training.md)) |
 | `run_evaluation(cfg, entity, env, spark, run=None) -> StageResult` (`run` names the trained run, else the latest of the data definition; writes `evaluation/` whole), `compare_runs(cfg, entity, env, spark, run_a, run_b) -> dict[str, pd.DataFrame]` (small tables; writes nothing) | `core_modelling.evaluation` | 0.4.0 (built 2026-11-17, M2.3 major step 3; [evaluation](components/evaluation.md)) |
 | `check_card_inputs(run_folder, resolved) -> RunFolder` (refuses a run folder the model card cannot be built from, through the run folder's contract; returns what it read as a `RunFolder`, the type defined in `core_modelling.run_artifacts`) | `core_modelling.evaluation.records.card` | 0.4.0 ([evaluation](components/evaluation.md#interface)); returns `RunFolder` 0.5.0; the module moved from `core_modelling.evaluation.card` in 0.6.0, in place, no alias (D-007 (c)) |
-| `check_environment(env, spark) -> pd.DataFrame` (one row per check with its result and what the result decides); CLI `check` | `core_modelling.environment_check`, `python -m core_modelling check` | 0.7.0 (built 2026-12-15, M2.4 step 1; [environment](components/environment.md#the-environment-check)) |
+| `check_environment(env, spark, install=False) -> pd.DataFrame` (one row per check with its result and what the result decides; `install` tries to install a library not at its pin); CLI `check [--install]` | `core_modelling.environment_check`, `python -m core_modelling check` | 0.7.0 (built 2026-12-15, M2.4 step 1; [environment](components/environment.md#the-environment-check)) |
 | `register(cfg, entity, env, spark, run, note=None) -> dict` (the record it published), `list_registered(env, spark, use_cases=None) -> pd.DataFrame` (one row per version; None: every use case on the shared root), `fetch_registered(env, spark, use_case, version, to) -> str` (a verified copy in a new local folder) | `core_modelling.lifecycle` | 0.7.0 (built 2026-12-15, M2.4 step 2, for the EDS's review; [lifecycle](components/lifecycle.md#interface)) |
 | CLI `register <config> --entity E --run r007 [--note TEXT] [--env F]`, `registered [use_case ...] [--env F]` | `python -m core_modelling register`, `python -m core_modelling registered` | 0.7.0 (built 2026-12-15, M2.4 step 2) |
-| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame`, `read_scores(env, spark, use_cases, period=None) -> DataFrame`; CLI `infer [use_case…] --period --entity [--version U=V] [--source N=T] [--from-batch ID] [--env FILE]` | `core_modelling.inference`, `python -m core_modelling infer` | 0.7.0 (built 2026-12-16, M2.4 step 3; [inference](components/inference.md)) |
-| CLI `init <folder> --config <name>` (a new use case's folder: the guided stage notebooks and `<config>.yml` from the template, copied out of the clone, the config named in both; an existing file is left alone) | `python -m core_modelling init` | 0.7.0 (built 2026-12-15, M2.4 step 2) |
+| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame` (`use_cases` None or empty is refused unless `from_batch` gives them), `read_scores(env, spark, use_cases, period=None) -> DataFrame`; CLI `infer use_case… --period --entity [--version U=V] [--source N=T] [--env FILE]`, or `--from-batch TIME_OR_ID` in place of the use cases | `core_modelling.inference`, `python -m core_modelling infer` | 0.7.0 (built 2026-12-16, M2.4 step 3; [inference](components/inference.md)) |
+| CLI `init <folder> --config <name> [--entity <name>]` (a new use case's folder: the guided stage notebooks and `<config>.yml` from the template, copied out of the clone, the config named in both, the use case in `07_inference`'s `USE_CASES` and, when given, the entity in the notebooks' `ENTITY` lines and the template's `entities`; an existing file is left alone) | `python -m core_modelling init` | 0.7.0 (built 2026-12-15, M2.4 step 2) |
+| `update_reason(config_path, entity, seq, reason, env_path=None) -> Entry` (rewrites the reason of a person's decision entry, `exclude`, `include`, `keep`, `set` or `revert`, in place; appends nothing); CLI `decide <config> --entity E --update-reason N --reason "<text>"` | `core_modelling.config.audit_log`, `python -m core_modelling decide` | 0.7.0 (M2.4; [config](components/config.md#decision-audit-log-d-125)) |
 | `record_decision` gains `keep` and `findings` (`keep_despite_flag=` and `--keep-despite-flag` renamed in place, no alias: D-007 (c), D-136); CLI `decide --keep --findings` | `core_modelling.config.audit_log` | 0.3.0 (built 2026-11-03, M2.2 major step 1) |
 
 ## Artifact inventory
@@ -460,7 +467,7 @@ docs).
 |---|---|---|---|---|---|
 | Use-case config | [config](components/config.md) | `schema_version` | the DS | every stage | migrated `dict → dict` at load; an older version loads with a warning, a newer one fails loud |
 | Environment file | [environment](components/environment.md) | `schema_version` | the platform / the DS | every stage | as the config |
-| Audit log entry, with `definition.json` beside the log folder and the export `decisions.json` | [config](components/config.md) | `log_schema_version`, `hash_version`; `definition_schema_version` (1); `log_export_schema_version` (1) | `record_decision` (people), `record_stage_entry` (the stages' `flag` and `run` entries), `record_sign_off` (a person's sign-off; one whose `by.kind` is not `person` is refused), `record_register` (after a version is published); the first writer writes `definition.json` once; `export_log` writes `decisions.json` into a version | `resolve_config`, `show_decisions`, `signing_entry`, `register_entry`, `register` | append-only; `definition.json` never rewritten; an older framework reading a newer entry field fails on the config model's "extra inputs" message; another version fails naming the file; an entry under another data definition fails; M2.2 added `finding`, `findings` and `periods` in place under version 1 (D-136); from 1.0 a new entry field bumps `log_schema_version`; `periods` holds `periods.py` labels; `finding` values are the names in Feature Checks' finding table, so a name or kind changed is a log-format change (from 1.0: bump `log_schema_version` and migrate) |
+| Audit log entry, with `definition.json` beside the log folder and the export `decisions.json` | [config](components/config.md) | `log_schema_version`, `hash_version`; `definition_schema_version` (1); `log_export_schema_version` (1) | `record_decision` (people), `update_reason` (a person's decision entry with its reason rewritten in place), `record_stage_entry` (the stages' `flag` and `run` entries), `record_sign_off` (a person's sign-off; one whose `by.kind` is not `person` is refused), `record_register` (after a version is published); the first writer writes `definition.json` once; `export_log` writes `decisions.json` into a version | `resolve_config`, `show_decisions`, `signing_entry`, `register_entry`, `register` | append-only, with one exception: `update_reason` rewrites a person's decision reason in place, since a reason feeds no hash ([config](components/config.md#decision-audit-log-d-125)); `definition.json` never rewritten; an older framework reading a newer entry field fails on the config model's "extra inputs" message; another version fails naming the file; an entry under another data definition fails; M2.2 added `finding`, `findings` and `periods` in place under version 1 (D-136); from 1.0 a new entry field bumps `log_schema_version`; `periods` holds `periods.py` labels; `finding` values are the names in Feature Checks' finding table, so a name or kind changed is a log-format change (from 1.0: bump `log_schema_version` and migrate) |
 | Resolved config | [config](components/config.md) | `schema_version` (the config's) + `housekeeping.hash_version` | `resolve_config`, the stages (`resolved_config.yml`), one YAML form (`dump_resolved`) | every stage after Target Factory, the reports | read back through `read_resolved_config`, migrated like a config file |
 | Model input (`_model_input.json` + the parquet table) | [dataset](components/dataset.md) | `schema_version` (`MODEL_INPUT_SCHEMA_VERSION`, 4: the join entries' `columns`), `hash_version` | `save_model_input` (Target Factory), for one or several use cases (an empty list refused) | every later stage, the audit log's feature decisions | refused on another schema version, naming the framework version that wrote it (an older pin raises its pin rather than rebuild over a newer table), or another hash version, other sources, keys or period, a use case the table lacks, another target spec, uncovered periods or a validation period whose target window reaches beyond the saved target source's last period: rebuild with `save_model_input` (the migration until 1.0); not refused on a changed eligibility, window, split or candidate list, which are derived on read (D-131) |
 | EDA artifacts (`eda.json` with `stage`, `tables`, `settings`, `settings_digest`, `sources`, `sources_digest` and `run_token`; `tables/*.parquet`, `log.json`, `resolved_config.yml`, `report.html`) | [eda](components/eda.md) | `schema_version` (6: the report's audit-log appendix names no run, since the report travels into a version; 5 the `edges` table, the numeric bin edges at full precision; 4 EDA's narrowed settings digest; 3 the sources' digest; 2 the `run_token`; an older json is refused, the stage reruns, then Feature Checks) | `run_eda` | Feature Checks (refuses on a digest mismatch or a moved source), Training (the population counts, D-088), the acceptance test | local paths, rewritten whole per run; until 1.0 a framework upgrade means rerunning EDA (the cells gained `sum_y2` and the numeric `bin` text changed in review 2; `tables/ranking` gained `raw_sign`, `eda.json` `slices`, and the tables `sources`, `slices`, `capture_curve` and `profile` were added 2026-11-06; `tables/ranking` gained `concordance_best_order_window` and the table `concordance_per_period` was added 2026-11-09, which Feature Checks refuses an EDA without), from 1.0 a change to a table's columns or its `bin` text bumps `schema_version` (built 2026-11-04, M2.2 major step 2; D-136) |

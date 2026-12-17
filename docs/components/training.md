@@ -28,7 +28,7 @@ artifacts only; the model results report is Evaluation's (D-036).
 - **In:** the resolved config, EDA's and Feature Checks' artifacts of the same data definition,
   the train frame with its client folds. **Out:** the run folder and a `run` entry in the audit log.
 - **Key numbers:** four families (`lgbm`, `xgboost`, `xgb_limitdepth`, `catboost`); 60 trials at
-  `autonomous` and 200 at `assisted`, one search per family on an equal share (at least two
+  either automation level, one search per family on an equal share (at least two
   trials each); 5 client folds; four selection rules in this order (a floor at 0.5 + 2 SE on
   the value's or the nulls' concordance, one feature per redundancy cluster among what the floor
   left, importance pruning: a feature must beat the best of five noise columns in 7 of 10
@@ -1067,7 +1067,7 @@ A warning is a record of `stage_warnings.py` (`build_warning`): `code`, `values`
 and names behind it), `text` (what happened, with this run's numbers), `why` (why it matters)
 and `what_to_do`. It is printed where it fires (`print_warnings`), stored in `training.json`'s
 `warnings` and shown in the warnings view. Through Evaluation it reaches the report's summary
-under "From Training" and the model card, which copies the code and the values. A warning never
+under "From Training" and the model card, which copies the code, the `text` and the values. A warning never
 changes what a run does; the code is stable and the sentences may be reworded. The table lists
 them in the order a run reaches them; Evaluation's own are
 [evaluation](evaluation.md#evaluations-warnings)'s.
@@ -1089,7 +1089,7 @@ them in the order a run reaches them; Evaluation's own are
 | `level_factor_no_interval` | the factor has no interval: some bootstrap replicates drew clients whose predictions total 0 (`factor`, `zero_replicates`) | read the factor in the calibration table; consider a target with more non-zero clients |
 | `level_factor_wide` | the factor's 95% interval is wider than ±5% of it (`factor`, `factor_low`, `factor_high`) | read the factor and its interval in the calibration table; consider a capped target built in the Target Factory |
 | `feature_without_split` | a final feature got no split in the final model: a protected one, or any when pruning is off (the `unused` rule drops the others); it stays in the bundle's list and changes no score (`features`) | `exclude` each before the sign-off, unless a person wants it in the list |
-| `pruning_differs_per_client` | the final features that beat per-client noise in fewer than 7 of 10 draws hold at least 5% of the model's out-of-fold contribution share; the measurement changed nothing (`features`, `share`, `hits`, `client_hits`) | look at the named features that barely change within a client; `exclude` those without a reason to be in the model |
+| `pruning_differs_per_client` | importance pruning ran a second time against noise drawn once per client instead of per row, a bar stricter for a feature that is the same on every row of a client; the final features that beat it in fewer than 7 of 10 draws hold together at least 5% of the model's out-of-fold contribution share. Only the per-row run decides, so the features stay in the model (`features`, `share`, `hits`, `client_hits`) | look at the named features that barely change within a client; `exclude` those without a reason to be in the model |
 | `constraint_against_eda` | a model feature's constraint goes against EDA's direction or its `non_monotone` mark (`against`: per feature, the reason); also under the sign-off view | remove a wrong constraint from `training.monotone`, or keep it and say why at the sign-off |
 
 ### The sign-off view
@@ -1460,9 +1460,9 @@ The measurements on the pinned versions are in the stage's research note, in
   of the current floor settles it.
 
 Still to measure:
-- Whether the budgets of 60 and 200 are enough. On the canonical card frame, 60 trials over the
-  four families (15 each) took 482 s of search with 50 final features (404 s with 38), and
-  three families found their best configuration at their last trial; 200 has not been run.
+- Whether the budget of 60 is enough. On the canonical card frame, 60 trials over the four
+  families (15 each) took 482 s of search with 50 final features (404 s with 38), and three
+  families found their best configuration at their last trial.
 - Across machines, the same trials and model under a trial budget (the pre-release run).
 - Whether an integer range's upper bound is ever drawn (FLAML's bound is exclusive, so the
   space passes `high + 1`).

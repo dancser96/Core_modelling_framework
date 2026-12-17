@@ -17,8 +17,9 @@ full, current picture, and the map from canonical stages to component docs. Keep
 | 7 | Component docs (map below) | Requirements, interface and open questions per stage | When working on that stage |
 | 8 | [context/lessons.md](context/lessons.md), [context/environment.md](context/environment.md) | Traps (T-nn), crunch lessons, bank versions and behaviour | Before related code, IO or dependencies |
 | 9 | [guides/](guides/) | Machine setup, the Claude Code workflow, skills and agents, the [EDA and Feature Checks questions and answers](guides/eda_fc_faq.md), the [Training and Evaluation questions and answers](guides/modelling_faq.md) with the Modelling stage's research note | Setting up; changing how we work; a question on how EDA, Feature Checks, Training or Evaluation behaves |
-| 10 | [guides/bank_setup.md](guides/bank_setup.md) | Setup inside the bank: from the zip to a first run, and what only a run inside can show | The first day inside the bank; each new zip |
-| 11 | [guides/bank_build_faq.md](guides/bank_build_faq.md) | The bank build's questions and answers: the environment adapter, `register` and the versions, inference and the scores | A question on how the bank build behaves |
+| 10 | [guides/getting_started.md](guides/getting_started.md) | Getting started inside the bank: the check, a use case (a folder of its own or in place), the notebooks and the commands | A data scientist's first day inside the bank |
+| 11 | [guides/bank_move.md](guides/bank_move.md) | Moving a zip into the bank: what to change first, what to look at as the first use case goes through the stages, what to feed back | Each zip moved into the bank |
+| 12 | [guides/bank_build_faq.md](guides/bank_build_faq.md) | The bank build's questions and answers: the environment adapter, `register` and the versions, inference and the scores | A question on how the bank build behaves |
 | — | [`../worknotes/sync.md`](../worknotes/sync.md) | What the Lead DS should review now, open questions for both of us | Before each daily sync |
 
 **Shortest path for a newcomer:** 2 → 3 → 5 → the stage map below → 4. Then [UPDATES.md](UPDATES.md)

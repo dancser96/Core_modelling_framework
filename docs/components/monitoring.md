@@ -29,7 +29,10 @@ flags, and where they are written. The content is a few health and drift measure
    resolves; and an HTML report per use case. The cross-model view belongs to the model inventory
    (OD-14), not to monitoring.
 2. Thresholds raise flags; there is no alerting in Phase 2. A retrain policy declared in config (e.g.
-   maximum age, drift threshold) sets a "retrain recommended" flag.
+   maximum age, drift threshold) sets a "retrain recommended" flag. The threshold on a batch's
+   unseen-level share per feature, a warning, is Monitoring's to set: Inference records the
+   share and refuses nothing on it, a categorical none of whose values is a trained level
+   included ([inference](inference.md#the-checks)).
 3. The outcome join is keyed by `scoring_batch_id` and model hash, and is built and tested on synthetic
    data, so it works the day labels exist.
 

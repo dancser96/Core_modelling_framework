@@ -396,7 +396,7 @@ def test_choices_block_reads_config_and_caller_values(cc_config: UseCaseConfig) 
 
 def test_appendix_and_format_of(cc_config: UseCaseConfig) -> None:
     """The appendix shows the timings at one decimal under the caller's caption and the audit
-    log without its `run` column (A206); `format_of` gives a column its format by name or
+    log without its `run` column;`format_of` gives a column its format by name or
     prefix, None for an unknown name."""
     decisions = pd.DataFrame({"seq": [1], "op": ["run"], "run": ["r001"]})
     views = appendix(cc_config, decisions, {"frames": 1.26}, "Seconds per phase")

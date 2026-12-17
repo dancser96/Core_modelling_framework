@@ -588,7 +588,8 @@ step 3's, §3; all three are reviewed here)
 
 **m4.3 The setup guide and the list of what to test inside** · main thread (the list), then
 `doc-writer` · Opus · high (the guide)
-- Owns: `docs/guides/bank_setup.md` (new, registered in `docs/README.md`).
+- Owns: the setup guide, now `docs/guides/getting_started.md` and `docs/guides/bank_move.md`
+  (registered in `docs/README.md`).
 - Holds: from the zip to a first run on a branch of the internal repo; the import
   (`pip install --no-deps -e .` first, `PYTHONPATH` as the fallback); the environment file's
   bank block and the `PYSPARK_SUBMIT_ARGS` to remove; notebook `00`; `init`; the statement
@@ -718,6 +719,10 @@ reachable is the overlap of each review with the next build.
   bank-parity check.
 
 ## 11. The plan's defaults (veto by number) and the risks
+What the EDS's review of steps 3 and 4 changed against this plan (the batch id, the named use
+cases, the converted categorical, the gate, the trial budget, the check's install) is one
+table: [review_3_4.md](review_3_4.md) §0.
+
 **Defaults this plan sets.**
 - **A183.** Four major steps, as the roadmap has it, regrouped: the spec joins step 1, and
   everything that changes what Target Factory to Evaluation write sits in step 2 before

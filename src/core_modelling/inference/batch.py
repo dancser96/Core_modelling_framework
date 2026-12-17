@@ -5,18 +5,19 @@ A batch is the folder `<shared>/<use_case>/07_model_output/period=<date>/scoring
 the scores table's parquet files and the batch's record, `_batch.json`. The two partition
 columns live in the folder names only, so Spark, Hive and Impala read a use case's folder as one
 table. `publish_batch` publishes as the version store does (`lifecycle/versions.py`), through
-the transport's `move_into_place` and `discard`: one Spark write into `_staging-<id>` beside the
-periods, the rows read back and counted, the record written, then the one rename that refuses an
+the transport's `move_into_place` and `discard`: one Spark write into `_staging-<id>` beside
+the periods, the rows read back and counted, the record written, then the one rename that refuses an
 existing name, which on HDFS is a single step. A call removes only the staging folder it made;
 one left by a killed call is named, never deleted. Any other name in the table's folders that
 the engines would read is refused by `read_scores`.
-A rerun of a period is a new batch beside the old one, and the readers take the newest. Paths
+A batch id is the call's UTC time to the second and the version that scored
+(`20261217T010203Z-v001`), so the ids of a call share its time and sort by time first. A rerun
+of a period is a new batch beside the old one, and the readers take the newest. Paths
 are text and go through the transport and `spark_path`, so the same code runs on `hdfs://`.
 """
 
 import json
 import re
-import secrets
 from datetime import UTC, date, datetime
 from functools import reduce
 
@@ -27,7 +28,7 @@ from pyspark.sql.types import StringType
 from core_modelling import __version__, transport
 from core_modelling.artifacts import json_text
 from core_modelling.environment import EnvironmentConfig, scores_dir, spark_path
-from core_modelling.lifecycle.versions import STAGING_PREFIX, RegisteredVersion
+from core_modelling.lifecycle.versions import STAGING_PREFIX, VERSION_NUMBER, RegisteredVersion
 from core_modelling.model.bundle import OUTPUT_COLUMNS
 
 SCORES_SCHEMA_VERSION = 1
@@ -38,15 +39,24 @@ COLUMNS_AFTER_ID = ("product", "activity", "score", "source", "date_refreshed", 
                  "model_version", "model_hash", "margin", "framework_version",
                  "schema_version")  # fmt: skip
 PARTITION_COLUMNS = ("period", "scoring_batch_id")  # from the folder names only
-BATCH_ID = r"\d{8}T\d{6}Z-[0-9a-f]{4}"  # the UTC time to the second, then a token
+TIME_FORMAT = "%Y%m%dT%H%M%SZ"  # a call's UTC time to the second, fixed width
+CALL_TIME = r"\d{8}T\d{6}Z"
+_VERSION = VERSION_NUMBER.removeprefix("^").removesuffix("$")
+BATCH_ID = rf"{CALL_TIME}-{_VERSION}"  # the call's time, then the version that scored
 _PERIOD_FOLDER = re.compile(r"period=(\d{4}-\d{2}-\d{2})")
 _BATCH_FOLDER = re.compile(rf"scoring_batch_id=({BATCH_ID})")
 
 
-def new_batch_id() -> str:
-    """A new batch id, the UTC time to the second and a short random token
-    (`20261214T093015Z-3f9a`): fixed width, so the ids sort by their time."""
-    return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}"
+def call_time(batch: str) -> str:
+    """The call's time (`20261217T010203Z`) of `batch`, a call's time or any batch id of that
+    call (`20261217T010203Z-v001`, the version part cut off); anything else is refused."""
+    match = re.fullmatch(rf"({CALL_TIME})(-{_VERSION})?", batch) if isinstance(batch, str) else None
+    if match is None:
+        raise ValueError(
+            f"{batch!r} is neither a call's time nor a batch id: the UTC time to the second, "
+            "such as 20261217T010203Z, or it and the version, such as 20261217T010203Z-v001"
+        )
+    return match.group(1)
 
 
 def score_columns(env: EnvironmentConfig) -> list[str]:
@@ -133,7 +143,7 @@ def publish_batch(
     rows_scored = record["rows_scored"]
     staging = scores_dir(env, use_case, f"{STAGING_PREFIX}{batch_id}")
     target = _batch_folder(env, use_case, period, batch_id)
-    _check_staging(spark, scores_dir(env, use_case), f"{STAGING_PREFIX}{batch_id}")
+    _print_staging(spark, scores_dir(env, use_case))
     try:
         table.write.mode("errorifexists").parquet(spark_path(staging))
         counted = spark.read.parquet(spark_path(staging)).count()
@@ -149,7 +159,7 @@ def publish_batch(
             spark,
             staging,
             target,
-            taken=f"{target} exists: this batch is published already; this call published nothing",
+            taken=f"{target} exists; this call published nothing",
             published=f"{target} is there: this call may have published it",
         )
     except BaseException as error:
@@ -195,19 +205,14 @@ def _check_publishable(
         )
 
 
-def _check_staging(spark: SparkSession, scores: str, own: str) -> None:
+def _print_staging(spark: SparkSession, scores: str) -> None:
     """Print the staging folders under the use case's scores folder `scores`, left by a call
-    that did not finish or made by one running now: the framework never deletes them. One
-    named `own`, this call's, is refused: a batch id is used once, so it is not this call's."""
+    that did not finish or made by one running now: the framework never deletes them."""
     left = [name for name in transport.list_names(spark, scores) if name.startswith(STAGING_PREFIX)]
     if left:
         print(
             f"{scores}: {left} left by a call that did not finish, or made by one running now; "
             "the framework never deletes them"
-        )
-    if own in left:
-        raise FileExistsError(
-            f"{scores}/{own} exists, so its batch id is taken; nothing was published"
         )
 
 
@@ -246,25 +251,12 @@ def _newest_batches(
         folder = f"{scores}/period={day}"
         ids = _matching(transport.list_names(spark, folder), _BATCH_FOLDER, folder)
         if ids:
-            newest[day] = _newest(ids, folder)
+            # the time comes first and is fixed width
+            newest[day] = max(ids)
     if not newest:
         wanted = "for any period" if period is None else f"for the period {period}"
         raise FileNotFoundError(
             f"use case {use_case!r} has no published batch {wanted} in {scores}"
-        )
-    return newest
-
-
-def _newest(batch_ids: list[str], where: str) -> str:
-    """The newest of the batches `batch_ids` of the period folder `where`, by the time in their
-    ids; two that ran in the same second are refused, since neither is the newer."""
-    newest = max(batch_ids)
-    tied = [batch for batch in batch_ids if batch.split("-")[0] == newest.split("-")[0]]
-    if len(tied) > 1:
-        raise ValueError(
-            f"{where}: the batches {tied} ran in the same second, so none is the newest: rename "
-            "one of the two batch folders to a name that starts with _ and holds no = (such as "
-            "_superseded-<id>), which the readers and Spark, Hive and Impala skip"
         )
     return newest
 
@@ -310,31 +302,36 @@ def _read_counted(spark: SparkSession, folder: str, read_back: int | None) -> Da
     return rows
 
 
-def find_batch(env: EnvironmentConfig, spark: SparkSession, batch_id: str) -> dict[str, dict]:
-    """The stored records of the batch `batch_id` by use case, keyed by the use case folders'
-    names as listed: every use case folder under the shared root with that batch in one of its
-    periods. Names under a scores folder that fit no period folder are skipped, since one batch
-    is looked up (`read_scores` refuses them). No batch found is refused, and so are a use case
-    holding it in two periods, which no call publishes, and a record `_read_batch_record`
-    refuses."""
-    _check_batch_id(batch_id)
+def find_batch(env: EnvironmentConfig, spark: SparkSession, batch: str) -> dict[str, dict]:
+    """The stored records of one call by use case, keyed by the use case folders' names as
+    listed: every use case folder under the shared root with a batch of the call's time in one
+    of its periods. `batch` is the call's time or any batch id of that call (`call_time`).
+    Names under a scores or a period folder that fit no folder the framework publishes are
+    skipped, since one call is looked up (`read_scores` refuses them). No batch found is
+    refused, and so is a record `_read_batch_record` refuses."""
+    time = call_time(batch)
     root = env.roots.shared or env.roots.data  # a null shared root is the data root
     records = {}
     for use_case in transport.list_names(spark, root):
-        scores = scores_dir(env, use_case)
-        days = [match.group(1) for name in transport.list_names(spark, scores)
-                if (match := _PERIOD_FOLDER.fullmatch(name))]  # fmt: skip
-        folders = {day: _batch_folder(env, use_case, day, batch_id) for day in days}
-        held = {day: folder for day, folder in folders.items() if transport.exists(spark, folder)}
-        if len(held) > 1:
-            raise ValueError(
-                f"batch {batch_id} is in several periods of {use_case!r}: {list(held.values())}"
-            )
-        for day, folder in held.items():
+        for day, batch_id in _call_batches(spark, scores_dir(env, use_case), time):
+            folder = _batch_folder(env, use_case, day, batch_id)
             records[use_case] = _read_batch_record(spark, folder, batch_id, use_case, day)
     if not records:
-        raise FileNotFoundError(f"no use case under {root} holds the batch {batch_id}")
+        raise FileNotFoundError(f"no use case under {root} holds a batch of the call {time}")
     return records
+
+
+def _call_batches(spark: SparkSession, scores: str, time: str) -> list[tuple[str, str]]:
+    """The `(period, batch id)` pairs under a use case's scores folder `scores` whose batch id
+    opens with the call's time `time`, the period as `yyyy-MM-dd`; any other name is skipped."""
+    held = []
+    for name in transport.list_names(spark, scores):
+        if day := _PERIOD_FOLDER.fullmatch(name):
+            for batch in transport.list_names(spark, f"{scores}/{name}"):
+                found = _BATCH_FOLDER.fullmatch(batch)
+                if found and found.group(1).startswith(f"{time}-"):
+                    held.append((day.group(1), found.group(1)))
+    return held
 
 
 def _read_batch_record(
@@ -414,9 +411,9 @@ def _matching(names: list[str], pattern: re.Pattern, folder: str) -> list[str]:
 
 
 def _check_batch_id(batch_id: str) -> None:
-    """Refuse a name that is not a batch id (`20261214T093015Z-3f9a`)."""
+    """Refuse a name that is not a batch id (`20261217T010203Z-v001`)."""
     if not isinstance(batch_id, str) or not re.fullmatch(BATCH_ID, batch_id):
         raise ValueError(
-            f"{batch_id!r} is not a batch id: the UTC time and a token, such as "
-            "20261214T093015Z-3f9a"
+            f"{batch_id!r} is not a batch id: the call's UTC time to the second and the version, "
+            "such as 20261217T010203Z-v001"
         )

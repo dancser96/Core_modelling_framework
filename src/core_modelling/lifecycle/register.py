@@ -12,7 +12,7 @@ root (`docs/components/lifecycle.md` → Flow; The version's contract).
    not name, is the one whose entry was lost after publishing: the entry is written and nothing
    is published.
 3. The decisions made after training: a final feature the log would now exclude or hold is
-   refused when that decision is later than the sign-off (the signer has not seen it); one the
+   refused when its entry is later than the sign-off's (the signer has not seen it); one the
    sign-off follows is printed and kept in the record. The version keeps the model as trained.
 4. The version is staged in a temporary folder on the workspace's disk, the record last
    (`record.build_record`), and published whole (`publish_version`); the `register` entry
@@ -76,7 +76,12 @@ from core_modelling.lifecycle.versions import (
     publish_version,
     registered_records,
 )
-from core_modelling.reporting.card import CARD_SCHEMA_VERSION, render_card, render_card_page
+from core_modelling.reporting.card import (
+    CARD_SCHEMA_VERSION,
+    check_page_keys,
+    render_card,
+    render_card_page,
+)
 from core_modelling.run_artifacts import ANALYSIS_REPORTS, RunFolder, open_run_folder
 
 CARD_FILE = "model_card.json"
@@ -113,7 +118,7 @@ def register(
     log_dir = audit_log_dir(env, cfg, entity)
     entries = load_entries(cfg, entity, env)
     later = _later_decisions(entries, gated.read.bundle.features)
-    _check_signed_after(run, entries, later, gated.signing)
+    _check_signed_after(run, later, gated.signing)
     version = next_version(env, spark, cfg.use_case, read_registered_versions(log_dir))
     _check_entry_shape(run, version, model_hash)
     event = {
@@ -219,6 +224,7 @@ def _evaluation_files(read: RunFolder) -> tuple[dict, pd.DataFrame]:
             raise ValueError(
                 f"{path} has {key} {found.get(key)}, this version writes {expected}: {fix}"
             )
+    check_page_keys(card)
     return card, read_parquet(folder / FEATURES_TABLE)
 
 
@@ -317,44 +323,30 @@ def _write_missing_entry(
 def _later_decisions(entries: list[Entry], final: list[str]) -> list[dict]:
     """The final features the log, as it stands, would exclude or hold out of training: `{feature,
     state, entry}` each, in the final list's order; `entry` is the `exclude` entry in force, or
-    for a held feature the latest effective `flag` entry of one of its open findings that names
-    it."""
+    for a held feature the later of the latest effective `flag` entry of one of its open
+    findings that names it and the latest effective `include` of it, which held it again."""
     _, excluded = decisions_in_force(entries)
     held = open_flags(entries)
-    flags = [entry for entry in effective_entries(entries) if entry.op == "flag"]
+    effective = effective_entries(entries)
     later = []
     for feature in final:
         if feature in excluded:
             later.append({"feature": feature, "state": "excluded", "entry": excluded[feature]})
         elif feature in held:
-            entry = max(flag.seq for flag in flags
-                        if flag.finding in held[feature] and feature in flag.features)  # fmt: skip
+            entry = max(e.seq for e in effective if feature in (e.features or [])
+                        and (e.op == "include"
+                             or (e.op == "flag" and e.finding in held[feature])))  # fmt: skip
             later.append({"feature": feature, "state": "held", "entry": entry})
     return later
 
 
-def _check_signed_after(run: str, entries: list[Entry], later: list[dict], signing: Entry) -> None:
+def _check_signed_after(run: str, later: list[dict], signing: Entry) -> None:
     """Refuse a run when the log excludes or holds one of its final features (`later`, from
-    `_later_decisions`) and did not when `signing`, its sign-off, was given: the person who
-    signed has not seen it. An exclusion is seen only when the `exclude` in force is the one in
-    force at the sign-off: any `exclude` written after it (even on a feature already excluded,
-    or after an include) is a decision the signer never saw.
-    A hold is compared by its findings, not entry numbers: a stage rerun writes a finding's flag
-    again whenever another feature joins or leaves it, and a finding closed and flagged again is
-    the finding the person signed. A sign-off given after it, or the decision settled, lifts the
-    refusal."""
-    before = [entry for entry in entries if entry.seq < signing.seq]
-    _, excluded_then = decisions_in_force(before)
-    held_then, held_now = open_flags(before), open_flags(entries)
-    unseen = []
-    for item in later:
-        name = item["feature"]
-        if item["state"] == "excluded":
-            seen = excluded_then.get(name) == item["entry"]
-        else:
-            seen = set(held_now[name]) <= set(held_then.get(name, []))
-        if not seen:
-            unseen.append(item)
+    `_later_decisions`) by an entry written after `signing`, its sign-off in force: the person
+    who signed has not seen it. Only the entry numbers are compared, so a stage rerun that
+    writes a held feature's flag again after the sign-off is unseen too; signing off again, or
+    settling the decision, lifts the refusal."""
+    unseen = [item for item in later if item["entry"] > signing.seq]
     if unseen:
         named = ", ".join(f"{item['feature']} ({item['state']}, entry {item['entry']})"
                           for item in unseen)  # fmt: skip

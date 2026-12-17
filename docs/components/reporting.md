@@ -111,7 +111,7 @@ explain, not the report's (D-032).
 - `card.py`: `render_card(card) -> str` and `render_card_page(card) -> str`, the one-page
   card, both of which refuse a card of another version; the constants it owns,
   `CARD_SCHEMA_VERSION`, `CARD_SECTIONS` and the page's `PAGE_HEADINGS`, `PAGE_FEATURES`,
-  `PAGE_WARNINGS` and `PAGE_VALUES`; the card's content is
+  `PAGE_WARNINGS` and `PAGE_SLICES`; `check_page_keys(card)`, the keys the page reads; the card's content is
   `evaluation/records/card.py::build_card`;
 - `theme.py`: `THEME`, the neutral palette, fonts, the colour sequence and the heatmap scales as a
   dict.
@@ -127,8 +127,10 @@ value grey; the package imports no `shap`; the report renders from stored tables
 view, a skipped one left out and the summary never; the card is valid JSON of its schema
 version, refuses pieces of another run or config, and its page embeds no plotly.js. The
 one-page card renders all seven blocks from an evaluated run's card, unregistered, and from a
-card with filled and with empty sign-off and lifecycle parts; a warning counts the runs passed
-over and names none. Measured
+card with filled and with empty sign-off and lifecycle parts; its train column is the model's
+out-of-fold value, with no declared metric on a sampled train split; its slices table holds the
+configured slices per part; a card written before the page's keys is refused; a warning counts
+the runs passed over and names none. Measured
 locally: the model results report is 5.9 MB (binary) and 5.6 MB (regression), plotly.js most
 of it.
 
@@ -317,19 +319,20 @@ and `model_card_page.html`, [below](#the-one-page-card)), so they are rewritten 
 under the config Evaluation ran with.
 - `model_card.json`: generated facts, never typed by hand: every value is read from the run
   folder (`run.json`, the bundle, `training/`, the per-run ledger, the `analysis/` copy),
-  Evaluation's tables and meta, or the resolved config, and the card writes no sentence and
-  parses none. It opens with `schema_version` (`CARD_SCHEMA_VERSION`, owned by
+  Evaluation's tables and meta, or the resolved config, and the card parses no sentence: its one
+  own sentence is the moved validation period's. It opens with `schema_version` (`CARD_SCHEMA_VERSION`, owned by
   `reporting/card.py` with `CARD_SECTIONS`, `CLAUDE.md` §2), then the sections in `CARD_SECTIONS`
   order; `render_card` refuses a card of another version. A missing value (None, NaN) is JSON `null`; an
   infinite one fails. The version is 4: the card names no run (it is copied into a registered
   version, and run numbers are counted per workspace); `details` holds `product` and
-  `activity`; each consideration is `{stage, code, values}`; `data.rows_per_period` holds the
+  `activity`; `performance.slices`; each consideration is `{stage, code, text, values}`;
+  `data.rows_per_period` holds the
   per-period rows only, with `rows_pooled` and `rows_validation_test_clients` beside it;
   `training.calibration_methods` holds the calibration table's `oof_loss`. What the card copies is
   declared in `evaluation/records/card.py`, never derived from another module's list: the metric rows'
   columns (`CARD_METRIC_COLUMNS`), the keys of each `folds` and `search` record and the
   calibration table's columns (`CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`,
-  `CARD_CALIBRATION_COLUMNS`), and the score's column (`SCORE_COLUMN`, the literal `"score"`).
+  `CARD_CALIBRATION_COLUMNS`), the slices table's columns (`CARD_SLICE_COLUMNS`), and the score's column (`SCORE_COLUMN`, the literal `"score"`).
   A new Training column therefore cannot enter the card unannounced.
 - `model_card.html`: the same facts as tables only, through `render_report(..., plotly=False)`,
   a small page without a script: per section a table of its single facts (a nested key
@@ -345,8 +348,8 @@ under the config Evaluation ran with.
   Evaluation's meta of another run than `run.json`'s; Evaluation's `model_hash` not the
   bundle's; a resolved config
   whose `config_hash` is not the one Evaluation ran with; another `run_schema_version`; a
-  missing file, key or table; a warning of Evaluation or Training that is no record with a code
-  and values, written by an older framework version ("run that stage again").
+  missing file, key or table; a warning of Evaluation or Training that is no record with a
+  code, a text and values, written by an older framework version ("run that stage again").
 - **Its shape follows the config schema:** `intended_use`, `data.split` and
   `performance.intervals` hold config sections as the resolved config dumps them, and
   `training.path` and a time budget are read from `training.json`'s settings under the dotted
@@ -380,13 +383,18 @@ under the config Evaluation ran with.
     what the run reproduces to.
   - `performance`: the headline metrics' names, the intervals' level and replicates, the long
     metric rows (`CARD_METRIC_COLUMNS`: metric, part, period, stratum, level, value, low, high,
-    rows, events, insufficient) and the
-    baselines comparison (scorer, part, metric, value, low, high, `available`); no gates.
-  - `considerations`: `{stage, code, values}` each, no text: Evaluation's warnings
-    (`meta["warnings"]`), then Training's (`meta["training_warnings"]`), each record without
-    its three sentences ([evaluation](evaluation.md#evaluations-warnings), [training](training.md)),
-    then `validation_period_moved`, which only the audit log records and the card derives
-    itself (earlier Evaluation runs scored another validation period). A time budget and a
+    rows, events, insufficient), the
+    baselines comparison (scorer, part, metric, value, low, high, `available`) and `slices`:
+    one record per configured slice and part (test and validation), pooled over the part's
+    periods (`CARD_SLICE_COLUMNS`: part, slice, rows, target, capture, capture_low,
+    capture_high, rate, rate_low, rate_high, lift, lift_low, lift_high, `unavailable`, the
+    reason a slice is not available, `''` when it is); no gates.
+  - `considerations`: `{stage, code, text, values}` each: Evaluation's warnings
+    (`meta["warnings"]`), then Training's (`meta["training_warnings"]`), each with its first
+    sentence as `text` (what was found) and without its why and what to do
+    ([evaluation](evaluation.md#evaluations-warnings), [training](training.md)), then
+    `validation_period_moved`, which only the audit log records and the card derives itself,
+    with a sentence of its own (earlier Evaluation runs scored another validation period). A time budget and a
     monotone constraint against EDA arrive as Training's `time_budget_set` and
     `constraint_against_eda`.
   - `sign_off` and `lifecycle`: empty (`{}`) in the run folder's card. They and the model key
@@ -394,7 +402,8 @@ under the config Evaluation ran with.
     ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)); the run folder's
     card stays as Evaluation wrote it. The registered `sign_off` also lists the decisions made
     between training and the sign-off (`later_decisions`: a final feature the log excluded or
-    held by then; one made after the sign-off refuses the registration), and both pages print
+    held by then; one whose entry is later than the sign-off refuses the registration), and
+    both pages print
     one line per item below the sign-off.
 
 ### The one-page card
@@ -416,14 +425,34 @@ blocks, top to bottom, in the order of `PAGE_HEADINGS`:
    (its first dealing's folds as fitted, after any sampling), test and validation; no events
    for a regression.
 4. **Performance:** the headline metrics (the declared metric, then the task's first order
-   metric) on test and validation with their intervals, a row per scorer: the model and each
-   declared baseline, "not available" where a baseline has no value.
+   metric) on train, test and validation, a row per scorer: the model and each declared
+   baseline, "not available" where a baseline has no value.
+   - **Train** (`<metric> on train (out-of-fold)`, before test) is filled on the model's row
+     only, with no interval. The caption says train is out of fold and optimistic, since the
+     search and the calibration were fitted on those rows. The values are
+     Training's out-of-fold ones: the task's first order metric (AUC for binary, concordance
+     for regression) always; the declared metric only when the train split was not sampled.
+     With `data.sampling.keep_fraction` below 1 it reads "not available", since its out-of-fold
+     value is at the sampled rate and would not compare with test. An in-sample number is never
+     shown as train.
+   - **Test and validation** carry their intervals.
+   - **Slices:** a small table below it, one row per configured slice, four at most
+     (`PAGE_SLICES`), then "N more in the model card": capture, the task's rate (the mean for
+     regression) and lift on test and validation, values only (the intervals are in the card);
+     a slice declared not available reads "not available". The fixed capture depths are not on
+     the page; with no configured slice there is no table.
 5. **Features:** how many are final, held and excluded, and the final features with the
    largest out-of-fold share on train (`share_train_oof`), eight at most (`PAGE_FEATURES`),
    with the model's direction; the caption says how many are shown.
-6. **To know:** the first five considerations (`PAGE_WARNINGS`) by stage and code, their values
-   cut at 120 characters (`PAGE_VALUES`, ending in "…"), then "N more in the model card" when
-   there are more; who signed off, when and why.
+6. **To know:** the first five considerations (`PAGE_WARNINGS`), each its stage and its `text`
+   as a sentence, then "N more in the model card" when there are more; who signed off, when
+   and why.
+
+A card of schema version 4 written without `performance.slices` or the considerations' `text`
+is refused by `check_page_keys(card)`, naming the missing keys and saying to run Evaluation
+again. `render_card_page` calls it, and so does `register`'s gate
+([lifecycle](lifecycle.md#the-gate)), so a run evaluated before those keys is evaluated again
+before it is registered.
 7. **Footer** (no heading): the model, config and data-definition hashes in full and the
    framework versions that trained the model and wrote the card.
 

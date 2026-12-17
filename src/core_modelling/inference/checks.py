@@ -24,7 +24,7 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from core_modelling.model.encoder import CATEGORICAL_KINDS, check_raw_types
+from core_modelling.model.encoder import check_raw_types
 from core_modelling.periods import PERIODS
 from core_modelling.tasks import TASK_SPECS
 
@@ -50,36 +50,36 @@ def convert_types(rows: DataFrame, encoder: dict) -> tuple[DataFrame, list[dict]
     which also accepts "NaN", "Infinity" and Java forms such as "1.5d" and rounds beyond about 15
     digits; none of these counts as lost. A whole number converts to the text the trained levels
     are written in ("3", never "3.0"). A feature trained on no value (`raw_type` null) is not
-    compared. Refused, naming the features: a missing column, any other difference, a value the
-    conversion would lose, and a converted categorical none of whose values matches a trained
-    level (kept or pooled). One Spark aggregate checks every conversion."""
+    compared. Refused, naming the features: a missing column, any other difference, and a value
+    the conversion would lose. A converted categorical's values that match no trained level are
+    unseen levels, measured as any feature's are. One Spark aggregate checks every conversion."""
     check_raw_types(encoder)
-    planned = _planned_conversions(rows, encoder)
-    if not planned:
+    needed = _needed_conversions(rows, encoder)
+    if not needed:
         return rows, []
     converted = {entry["name"]: CONVERT_TO[entry["raw_type"]](F.col(entry["name"]))
-                 for entry, _ in planned}  # fmt: skip
-    counts = rows.agg(*_conversion_counts(planned, converted)).first()
-    _check_conversions(planned, counts)
+                 for entry, _ in needed}  # fmt: skip
+    counts = rows.agg(*_lost_counts(needed, converted)).first()
+    _check_lost(needed, counts)
     conversions = [{"feature": entry["name"], "from": family, "to": entry["raw_type"]}
-                   for entry, family in planned]  # fmt: skip
+                   for entry, family in needed]  # fmt: skip
     return rows.withColumns(converted), conversions
 
 
-def _planned_conversions(rows: DataFrame, encoder: dict) -> list[tuple[dict, str]]:
+def _needed_conversions(rows: DataFrame, encoder: dict) -> list[tuple[dict, str]]:
     """Each encoder entry whose column's type family differs from its `raw_type`, with the
     family it arrives in; fail loud on a missing column or a difference that does not convert."""
     missing = [e["name"] for e in encoder["features"] if e["name"] not in rows.columns]
     if missing:
         raise ValueError(f"the rows to score lack the final features {missing}")
-    planned, wrong = [], []
+    needed, wrong = [], []
     for entry in encoder["features"]:
         data_type = rows.schema[entry["name"]].dataType
         family = _type_family(data_type)
         if entry["raw_type"] is None or family == entry["raw_type"]:
             continue
         if (family, entry["raw_type"]) in CONVERTIBLE:
-            planned.append((entry, family))
+            needed.append((entry, family))
         else:
             wrong.append(f"{entry['name']} ({family or data_type.simpleString()}, trained as "
                          f"{entry['raw_type']})")  # fmt: skip
@@ -88,7 +88,7 @@ def _planned_conversions(rows: DataFrame, encoder: dict) -> list[tuple[dict, str
             f"the features {wrong} arrive in another type than they were trained on; only text "
             "to number and a whole number to text for a categorical convert: fix the type upstream"
         )
-    return planned
+    return needed
 
 
 def _type_family(data_type: DataType) -> str | None:
@@ -105,45 +105,21 @@ def _whole_text(column: Column) -> Column:
 CONVERT_TO = {"number": lambda column: column.cast("double"), "text": _whole_text}
 
 
-def _conversion_counts(
-    planned: list[tuple[dict, str]], converted: dict[str, Column]
-) -> list[Column]:
-    """Per planned conversion `i` the aggregates `_check_conversions` reads: `lost_i`, the
-    non-null values that convert to null, and for a categorical `known_i`, its non-null values,
-    and `matched_i`, those whose level text is a trained level."""
-    counts = []
-    for i, (entry, _) in enumerate(planned):
-        value = converted[entry["name"]]
-        lost = F.col(entry["name"]).isNotNull() & value.isNull()
-        counts.append(F.count(F.when(lost, 1)).alias(f"lost_{i}"))
-        if entry["kind"] in CATEGORICAL_KINDS:
-            # a converted number's level text, as `level_text` writes it
-            text = value
-            if entry["raw_type"] == "number":
-                text = F.coalesce(_whole_text(value), value.cast("string"))
-            trained = [*entry["levels"], *entry.get("pooled", [])]
-            counts.append(F.count(value).alias(f"known_{i}"))
-            counts.append(F.count(F.when(text.isin(trained), 1)).alias(f"matched_{i}"))
-    return counts
+def _lost_counts(needed: list[tuple[dict, str]], converted: dict[str, Column]) -> list[Column]:
+    """Per needed conversion `i` the aggregate `lost_i`: its non-null values that convert to
+    null."""
+    lost = [F.col(entry["name"]).isNotNull() & converted[entry["name"]].isNull()
+            for entry, _ in needed]  # fmt: skip
+    return [F.count(F.when(column, 1)).alias(f"lost_{i}") for i, column in enumerate(lost)]
 
 
-def _check_conversions(planned: list[tuple[dict, str]], counts: Row) -> None:
-    """Fail loud, naming the features, when a conversion would lose a value or a converted
-    categorical holds values of which none is a trained level (an all-null one is not refused)."""
-    lost = [entry["name"] for i, (entry, _) in enumerate(planned) if counts[f"lost_{i}"]]
+def _check_lost(needed: list[tuple[dict, str]], counts: Row) -> None:
+    """Fail loud, naming the features, when a conversion would lose a value."""
+    lost = [entry["name"] for i, (entry, _) in enumerate(needed) if counts[f"lost_{i}"]]
     if lost:
         raise ValueError(
             f"converting the features {lost} to their trained type would lose values (text that "
             "does not parse as a number, or a number that is not whole): fix the type upstream"
-        )
-    unmatched = [entry["name"] for i, (entry, _) in enumerate(planned)
-                 if entry["kind"] in CATEGORICAL_KINDS
-                 and counts[f"known_{i}"] and not counts[f"matched_{i}"]]  # fmt: skip
-    if unmatched:
-        raise ValueError(
-            f"the categoricals {unmatched} were converted to their trained type, but none of "
-            "their values is a level the model was trained on: the column holds other codes; fix "
-            "it upstream"
         )
 
 

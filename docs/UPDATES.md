@@ -45,10 +45,19 @@ together with the topics to raise with the Chief DS.
 
 ## Log (a timeline, newest first)
 
+- **2026-12-17 — The EDS's review of M2.4's steps 3 and 4: the fix round.** The training budget
+  is 60 trials at both levels (D-132). The sign-off gate compares entry numbers only, an
+  exclusion is recorded once and `update_reason` corrects a person's reason in place (D-142 (a),
+  D-125). A scoring call names its use cases, a batch id is the call's time and the version,
+  and a categorical converted for scoring is no refusal (D-143). `check_environment` can
+  install the pins (`install=True`, D-144 (f)). The one-page model card gained a train
+  (out-of-fold) column, the configured slices and its considerations as sentences. `init`
+  takes the entity. `docs/guides/bank_setup.md` became two guides: `getting_started.md` and
+  `bank_move.md`.
 - **2026-12-17 — M2.4's last major step built: for users and the move (0.7.0).** Notebook
   `07_inference`; notebooks 01 to 06 run on a use case other than the example once `init` has
-  set the config; `docs/guides/bank_setup.md` (from the zip to a first run inside, with the
-  list of what can only be tested there) and `docs/guides/bank_build_faq.md`. The whole-stage
+  set the config; `docs/guides/getting_started.md` (a first run inside) and `docs/guides/bank_move.md` (the
+  move, with the list of what can only be tested there) and `docs/guides/bank_build_faq.md`. The whole-stage
   reviews (holistic, compatibility, bank parity, an ML audit of the fix rounds) found no
   blocker; their fix round closed one order that passed the sign-off gate, bound three more
   record keys on open, made `read_scores` check a record against its folder, widened the

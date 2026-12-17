@@ -1,7 +1,8 @@
 """One inference call (inference.md → "How one call flows").
 
-1. The plan (`plan.py`): the use cases, each one's version and how it was chosen; what can be
-   refused before anything is scored is refused there, every refusal named at once.
+1. Choosing the versions (`choice.py`): the named use cases, each one's version and how it was
+   chosen; what can be refused before anything is scored is refused there, every refusal named
+   at once.
 2. Per use case, inside `open_version`, which verifies the version: the period's eligible
    feature rows, the type conversions, the scores, the checks beside the version's scoring
    reference, the scores table, and the batch published whole. Each warning is printed when it
@@ -25,7 +26,7 @@ from core_modelling.environment import EnvironmentConfig, Source
 from core_modelling.inference.batch import (
     BATCH_SCHEMA_VERSION,
     SCORES_SCHEMA_VERSION,
-    new_batch_id,
+    call_time,
     publish_batch,
     score_columns,
     scores_table,
@@ -38,7 +39,7 @@ from core_modelling.inference.checks import (
     encoding_shares,
     period_position,
 )
-from core_modelling.inference.plan import Call, Planned, plan_call, print_plan
+from core_modelling.inference.choice import Call, Chosen, choose_versions, print_choice
 from core_modelling.libraries import library_version
 from core_modelling.lifecycle.versions import (
     BUNDLE_FOLDER,
@@ -68,46 +69,47 @@ def run_inference(
     from_batch: str | None = None,
 ) -> pd.DataFrame:
     """Score registered versions on `period` (a period's last day) for `entity` and publish one
-    batch per use case, all under one batch id.
+    batch per use case, each under the call's time and its version (`20261217T010203Z-v001`).
 
-    `use_cases` None scores every use case with a registered version; `versions` maps a use
-    case to the version that scores it, the latest otherwise; `sources` replaces a logical
-    source for this call (`{name: {format: table, table: ...}}`); `from_batch` takes the use
-    cases and versions of a stored batch instead. Use-case names are read ignoring case, as
-    their folders are. Prints the plan and the outcome table and returns it (`OUTCOME_COLUMNS`;
-    `detail` is a published batch's folder, or why the use case failed). When a use case
-    failed, the others are published and the call raises an `ExceptionGroup` naming every
-    failed one."""
+    `use_cases` names the use cases to score, refused when None or empty unless `from_batch` is
+    given; `versions` maps a use case to the version that scores it, the latest otherwise;
+    `sources` replaces a logical source for this call (`{name: {format: table, table: ...}}`);
+    `from_batch`, a stored call's time or one of its batch ids, takes the use cases and versions
+    of that call instead. Use-case names are read ignoring case, as their folders are. Prints
+    what is to be scored and the outcome table and returns it (`OUTCOME_COLUMNS`; `detail` is a
+    published batch's folder, or why the use case failed). When a use case failed, the others
+    are published and the call raises an `ExceptionGroup` naming every failed one."""
     if type(period) is not date:  # a datetime would name another folder and match no period
         raise TypeError(f"period is a date, a period's last day; got {period!r}")
     score_columns(env)  # a clashing id column is refused before anything is scored
     overrides = _call_sources(sources)
-    call = Call(period, entity, overrides, from_batch, new_batch_id(), datetime.now(UTC))
-    plan = plan_call(env, spark, call, use_cases, versions)
-    print_plan(env, plan, call)
+    stored = None if from_batch is None else call_time(from_batch)
+    call = Call(period, entity, overrides, stored, datetime.now(UTC))
+    chosen = choose_versions(env, spark, call, use_cases, versions)
+    print_choice(env, chosen, call)
     outcomes, errors = [], []
-    for planned in plan:
-        row = {"use_case": planned.use_case, "version": planned.version}
-        row["scoring_batch_id"] = call.batch_id
+    for item in chosen:
+        row = {"use_case": item.use_case, "version": item.version}
+        row["scoring_batch_id"] = item.batch_id
         try:
-            rows, folder = _score_use_case(env, spark, planned, call)
+            rows, folder = _score_use_case(env, spark, item, call)
         except Exception as error:  # the others are still scored; the call raises at its end
             notes = getattr(error, "__notes__", [])  # e.g. that the batch may be published
             detail = "; ".join([f"{type(error).__name__}: {error}", *notes])
-            error.add_note(f"inference of use case {planned.use_case} ({planned.version})")
+            error.add_note(f"inference of use case {item.use_case} ({item.version})")
             errors.append(error)
             outcomes.append({**row, "rows": None, "outcome": FAILED, "detail": detail})
-            print(f"{planned.use_case}: failed: {detail}")
+            print(f"{item.use_case}: failed: {detail}")
         else:
             outcomes.append({**row, "rows": rows, "outcome": PUBLISHED, "detail": folder})
     table = pd.DataFrame(outcomes, columns=OUTCOME_COLUMNS)
-    print(f"batch {call.batch_id}:\n{table.to_string(index=False)}")
+    print(f"call {call.time}:\n{table.to_string(index=False)}")
     if errors:
         failed = ", ".join(table.loc[table["outcome"] == FAILED, "use_case"])
         published = ", ".join(table.loc[table["outcome"] == PUBLISHED, "use_case"]) or "none"
         raise ExceptionGroup(
-            f"inference of period {period} failed for {failed} (published: {published}; batch "
-            f"{call.batch_id})",
+            f"inference of period {period} failed for {failed} (published: {published}; call "
+            f"{call.time})",
             errors,
         )
     return table
@@ -164,14 +166,14 @@ def _source_warnings(entries: dict[str, dict], call: Call) -> list[str]:
     return warnings
 
 
-def _stored_source_warnings(planned: Planned, entries: dict[str, dict]) -> list[str]:
+def _stored_source_warnings(chosen: Chosen, entries: dict[str, dict]) -> list[str]:
     """For a reinference, one warning per feature source whose physical entry differs from the
     one the stored batch read: nothing is reused, the call's `sources` is the only override."""
-    if planned.stored is None:
+    if chosen.stored is None:
         return []
     warnings = []
     for name, entry in entries.items():
-        then = planned.stored["sources"][name]
+        then = chosen.stored["sources"][name]
         if [entry[key] for key in PHYSICAL] != [then[key] for key in PHYSICAL]:
             how = ", a call's override" if then["overridden"] else ""
             warnings.append(
@@ -181,10 +183,10 @@ def _stored_source_warnings(planned: Planned, entries: dict[str, dict]) -> list[
     return warnings
 
 
-def _stored_rows_warning(planned: Planned, call: Call, rows_scored: int) -> list[str]:
+def _stored_rows_warning(chosen: Chosen, call: Call, rows_scored: int) -> list[str]:
     """For a reinference of the stored batch's own period, a warning when another number of
     rows was scored: the sources changed since."""
-    stored = planned.stored
+    stored = chosen.stored
     if stored is None or stored["period"] != call.period.isoformat():
         return []
     if stored["rows_scored"] == rows_scored:
@@ -195,11 +197,11 @@ def _stored_rows_warning(planned: Planned, call: Call, rows_scored: int) -> list
     ]
 
 
-def _stored_software_warnings(planned: Planned, record: dict) -> list[str]:
+def _stored_software_warnings(chosen: Chosen, record: dict) -> list[str]:
     """For a reinference, one warning per model library installed in another version than the
     stored batch scored with, and one when this framework's version is not the stored batch's:
     the scores may differ from the stored ones. `record` is the new batch's record."""
-    stored = planned.stored
+    stored = chosen.stored
     if stored is None:
         return []
     then = stored["model_library"]
@@ -217,10 +219,10 @@ def _stored_software_warnings(planned: Planned, record: dict) -> list[str]:
     return warnings
 
 
-def _position_warnings(planned: Planned, call: Call) -> list[str]:
+def _position_warnings(chosen: Chosen, call: Call) -> list[str]:
     """The warning for a period that is not after the model's validation period; nothing is
     refused on this ground."""
-    record = planned.record
+    record = chosen.record
     position = period_position(call.period, record)
     if position == OUT_OF_SAMPLE:
         return []
@@ -251,27 +253,27 @@ def _conversion_warning(conversion: dict) -> str:
     )
 
 
-def _warn(planned: Planned, record: dict, found: list[str]) -> None:
+def _warn(chosen: Chosen, record: dict, found: list[str]) -> None:
     """Keep each warning in the batch's record and print it now, so that a use case that fails
     later still shows it."""
     for warning in found:
         record["warnings"].append(warning)
-        print(f"{planned.use_case} {planned.version}: warning: {warning}")
+        print(f"{chosen.use_case} {chosen.version}: warning: {warning}")
 
 
 def _score_use_case(
-    env: EnvironmentConfig, spark: SparkSession, planned: Planned, call: Call
+    env: EnvironmentConfig, spark: SparkSession, chosen: Chosen, call: Call
 ) -> tuple[int, str]:
     """One use case scored on the call's period and published: the rows scored and the batch's
     folder. Anything that makes a score wrong raises before the batch is published, a version
-    whose verified record is not the one the plan was made on included."""
-    with open_version(env, spark, planned.use_case, planned.version) as version:
-        if version.record != planned.record:  # the plan's refusals were decided on its record
+    whose verified record is not the one the version was chosen on included."""
+    with open_version(env, spark, chosen.use_case, chosen.version) as version:
+        if version.record != chosen.record:  # the refusals were decided on the chosen record
             raise ValueError(
-                f"{planned.use_case} {planned.version}: the version's record changed since the "
-                "plan was made, so nothing was scored for it; run the call again"
+                f"{chosen.use_case} {chosen.version}: the version's record changed since it "
+                "was chosen, so nothing was scored for it; run the call again"
             )
-        rows, record, eligible = _read_rows(env, spark, planned, call, version)
+        rows, record, eligible = _read_rows(env, spark, chosen, call, version)
         scored, counts = score_rows(
             env, spark, f"{version.folder}/{BUNDLE_FOLDER}", rows, ["unit_id"]
         )
@@ -279,22 +281,22 @@ def _score_use_case(
         try:
             record["features"] = encoding_shares(counts)
             _add_scores(record, scored, version.record["task"], eligible)
-            _warn(planned, record, _stored_rows_warning(planned, call, record["rows_scored"]))
+            _warn(chosen, record, _stored_rows_warning(chosen, call, record["rows_scored"]))
             record["comparisons"] = compare_with_training(record, version.record)
             table = scores_table(scored, version, env, call.started.date())
             folder = publish_batch(
-                env, spark, planned.use_case, call.period, call.batch_id, table, record
+                env, spark, chosen.use_case, call.period, chosen.batch_id, table, record
             )
         finally:
             scored.unpersist()
-    _print_outcome(planned, record, folder)
+    _print_outcome(chosen, record, folder)
     return record["rows_scored"], folder
 
 
 def _read_rows(
     env: EnvironmentConfig,
     spark: SparkSession,
-    planned: Planned,
+    chosen: Chosen,
     call: Call,
     version: RegisteredVersion,
 ) -> tuple[DataFrame, dict, int]:
@@ -305,21 +307,21 @@ def _read_rows(
     rows, log = build_scoring_rows(
         version.resolved, call.entity, env, spark, call.period, overrides or None
     )
-    record = _batch_record(env, spark, planned, call, version, log)
+    record = _batch_record(env, spark, chosen, call, version, log)
     saved = version.bundle.content["library_version"]
     sources = record["sources"]
-    _warn(planned, record, _position_warnings(planned, call))
-    _warn(planned, record, _source_warnings(sources, call))
-    _warn(planned, record, _stored_source_warnings(planned, sources))
-    _warn(planned, record, _library_warnings(record["model_library"], saved))
-    _warn(planned, record, _stored_software_warnings(planned, record))
+    _warn(chosen, record, _position_warnings(chosen, call))
+    _warn(chosen, record, _source_warnings(sources, call))
+    _warn(chosen, record, _stored_source_warnings(chosen, sources))
+    _warn(chosen, record, _library_warnings(record["model_library"], saved))
+    _warn(chosen, record, _stored_software_warnings(chosen, record))
     features = version.bundle.features
     missing = [name for name in features if name not in rows.columns]
     if missing:
         raise ValueError(f"the period's rows lack the model's final features {missing}")
     rows, conversions = convert_types(rows.select("unit_id", *features), version.bundle.encoder)
     record["conversions"] = conversions
-    _warn(planned, record, [_conversion_warning(item) for item in conversions])
+    _warn(chosen, record, [_conversion_warning(item) for item in conversions])
     return rows, record, log["eligible_rows"]
 
 
@@ -339,7 +341,7 @@ def _add_scores(record: dict, scored: DataFrame, task: str, eligible: int) -> No
 def _batch_record(
     env: EnvironmentConfig,
     spark: SparkSession,
-    planned: Planned,
+    chosen: Chosen,
     call: Call,
     version: RegisteredVersion,
     log: dict,
@@ -353,7 +355,7 @@ def _batch_record(
     return {
         "batch_schema_version": BATCH_SCHEMA_VERSION,
         "scores_schema_version": SCORES_SCHEMA_VERSION,
-        "scoring_batch_id": call.batch_id,
+        "scoring_batch_id": chosen.batch_id,
         "started_at": call.started.isoformat(timespec="seconds"),
         "scored_by": transport.current_user(spark),
         "framework_version": __version__,
@@ -365,7 +367,7 @@ def _batch_record(
         "from_batch": call.from_batch,
         **{name: registered[name] for name in LABELS},
         "model_version": version.version,
-        "version_chosen": planned.chosen,
+        "version_chosen": chosen.how,
         **{name: registered[name] for name in IDENTITIES},
         "registered_with": registered["framework_version"],
         "period_position": period_position(call.period, registered),
@@ -377,12 +379,12 @@ def _batch_record(
     }
 
 
-def _print_outcome(planned: Planned, record: dict, folder: str) -> None:
+def _print_outcome(chosen: Chosen, record: dict, folder: str) -> None:
     """Print one published use case: the rows and the mean score, and the largest moves beside
     training (the record holds every comparison; its warnings were printed when found)."""
     score = record["score"]
     print(
-        f"{planned.use_case} {planned.version}: {record['rows_scored']:,} rows scored, mean "
+        f"{chosen.use_case} {chosen.version}: {record['rows_scored']:,} rows scored, mean "
         f"score {score['mean']:.4g} (min {score['min']:.4g}, max {score['max']:.4g}); "
         f"published to {folder}"
     )

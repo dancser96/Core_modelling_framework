@@ -7,7 +7,7 @@ unit lacks a period of the window (the panel edge, a leaver, a gap). A weekly an
 with explicit dates check that the window counts the config's period, a missing one a gap.
 Hand-made sources written to parquet check what `load_targets` refuses: a target column of the
 wrong type or values, and periods missing from the target source; and that a NaN in the target
-column is no label, like a null, on both tasks and both routes (Q875).
+column is no label, like a null, on both tasks and both routes.
 On the unit preset, the built flag targets equal the oracle's `realised_target` on the rows the
 oracle deems eligible, nulls included, and the conversions per period its acquisitions. The
 summary shows the labels up to the window's last period, the `all` row's over the window.
@@ -352,7 +352,7 @@ def test_nan_target_is_no_label_like_a_null(
 ) -> None:
     """A few NaN among known values pass the column check, give exactly the targets a null in
     their place gives (built by a rule or read as an upstream target) and are counted in the log
-    and in what the read prints, pointing upstream (Q875)."""
+    and in what the read prints, pointing upstream."""
     nulls = [None if value != value else value for value in values]  # NaN is not equal to itself
     env = write_sources({"retail_holdings": _panel(spark, {"a": values}, "double"),
                          "extract": _panel(spark, {"a": nulls}, "double")})  # fmt: skip
@@ -591,7 +591,7 @@ def test_run_target_factory_summary(
 def test_binary_occurrences_count_the_rule_own_changes(
     spark: SparkSession, cc_config: UseCaseConfig, rule: str, event: str, counted: list
 ) -> None:
-    """Each rule's own event (A210): a conversion is a 1 after a 0 at the previous consecutive
+    """Each rule's own event:a conversion is a 1 after a 0 at the previous consecutive
     period (a's two rises), a closure a 0 after a 1 (`first`'s drop and a's first; its second
     falls in 2025-04); a unit's first row never counts (`first`), nor a row after a gap
     (`gap`); `flag_rows` counts the 1s. Both are filled up to the window's last + w (2025-03),

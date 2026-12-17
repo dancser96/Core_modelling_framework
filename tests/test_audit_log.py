@@ -37,6 +37,7 @@ from core_modelling.config.audit_log import (
     record_stage_entry,
     resolve_config,
     show_decisions,
+    update_reason,
 )
 from core_modelling.config.identities import (
     HASH_VERSION,
@@ -228,13 +229,13 @@ def test_replay_states_follow_the_worked_example(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
     """The excluded, kept and held lists and `max_iter` after each entry match the replay table
-    (200 is the assisted level's default); the lists are sorted."""
+    (60 is the assisted level's default); the lists are sorted."""
     states = {upto: _sizes(cfg, env, upto) for upto in (0, 5, 6, 7, 10, 12)}
     assert states == {
-        0: (0, 0, 0, 200),
-        5: (0, 0, 9, 200),
-        6: (2, 0, 7, 200),
-        7: (2, 5, 2, 200),
+        0: (0, 0, 0, 60),
+        5: (0, 0, 9, 60),
+        6: (2, 0, 7, 60),
+        7: (2, 5, 2, 60),
         10: (2, 5, 2, 300),
         12: (3, 5, 2, 300),
     }
@@ -258,7 +259,7 @@ def test_revert_restarts_the_replay_from_the_earlier_state(
     path_a = resolve_config(cfg, ENTITY, env, upto=3)
     assert path_a.features.kept == UNSTABLE and path_a.training.max_iter == 300
     assert (entries[3].op, entries[3].to_seq, entries[3].stage) == ("revert", 1, "feature_checks")
-    assert entries[4].from_value == 200
+    assert entries[4].from_value == 60
 
 
 def test_revert_to_zero_gives_the_config_as_written(
@@ -277,7 +278,7 @@ def test_revert_to_zero_gives_the_config_as_written(
     assert resolved.housekeeping["replayed_to"] == 6
     assert show_decisions(cfg, ENTITY, env)["what"].tolist()[3:] == [
         "to #1",
-        "training.max_iter: 200 → 250",
+        "training.max_iter: 60 → 250",
         "to #0",
     ]
 
@@ -339,7 +340,7 @@ def test_set_entry_records_from_to_and_stage(
 ) -> None:
     """Entry 10 carries the resolved value before, the new value and the setting's stage."""
     entry = read_entries(audit_log_dir(env, cfg, ENTITY))[9]
-    assert (entry.path, entry.from_value, entry.to_value) == ("training.max_iter", 200, 300)
+    assert (entry.path, entry.from_value, entry.to_value) == ("training.max_iter", 60, 300)
     assert entry.stage == "training" and entry.by.kind == "person" and entry.by.id
     assert entry.hash_version == HASH_VERSION and entry.time.endswith("+00:00")
     assert json.loads(Path(audit_log_dir(env, cfg, ENTITY), "0010.json").read_text())["to"] == 300
@@ -525,7 +526,7 @@ def test_show_decisions_has_one_row_per_entry(
     assert table.loc[2, "by"] == "stage feature_checks"
     assert table.loc[4, "what"] == "periods 2025-03 … 2026-02"
     assert table.loc[6, "what"] == f"{', '.join(UNSTABLE)} (settles {UNSTABLE_FINDING})"
-    assert table.loc[9, "what"] == "training.max_iter: 200 → 300"
+    assert table.loc[9, "what"] == "training.max_iter: 60 → 300"
     assert table.loc[7, "run"] == "r001" and table.loc[5, "evidence"] == "#3"
     assert (table.loc[8, "run"], table.loc[8, "what"]) == ("r001", "scored on 2025-11")
 
@@ -662,12 +663,18 @@ def test_refusals_of_record_decision(
 def test_a_persons_no_op_exclude_never_hides_a_rules(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Entry 1 is a rule's exclude, entry 2 a person's exclude of the same feature (a no-op):
-    `include` is refused naming the rule, both as the log stands and after a revert to 1."""
+    """Entry 1 is a rule's exclude: a person's exclude of the same feature is refused; entry 2,
+    such an exclude written by hand, does not hide the rule: `include` is refused naming it,
+    both as the log stands and after a revert to 1."""
     decide = dict(env_path=str(env_path))
     _write_json(cfg, env, 1, by=_rule("target_lineage"), stage="target_factory", op="exclude",
                 features=["cc_flag"])  # fmt: skip
-    record_decision(config_path, ENTITY, exclude=["cc_flag"], reason="again", **decide)
+    by_rule = "'cc_flag' is excluded already, by entry 1: .*rule 'target_lineage''s .*in the config"
+    with pytest.raises(ValueError, match=by_rule) as refusal:
+        record_decision(config_path, ENTITY, exclude=["cc_flag"], reason="again", **decide)
+    assert "update_reason" not in str(refusal.value)
+    _write_json(cfg, env, 2, by={"kind": "person", "id": "someone"}, stage="feature_checks",
+                op="exclude", features=["cc_flag"])  # fmt: skip
     refused = "'cc_flag' was excluded by rule 'target_lineage' \\(entry 1\\)"
     with pytest.raises(ValueError, match=refused):
         record_decision(config_path, ENTITY, include=["cc_flag"], reason="r", **decide)
@@ -675,6 +682,60 @@ def test_a_persons_no_op_exclude_never_hides_a_rules(
     with pytest.raises(ValueError, match=refused):
         record_decision(config_path, ENTITY, include=["cc_flag"], reason="r", **decide)
     assert len(read_entries(audit_log_dir(env, cfg, ENTITY))) == 3
+
+
+def test_an_exclude_in_force_is_not_recorded_again(
+    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A person's exclude of a feature whose exclude is in force is refused, naming the entry and
+    how to correct its reason; once included, the feature may be excluded again."""
+    decide = dict(env_path=str(env_path))
+    record_decision(config_path, ENTITY, exclude=LEAKS, reason="leak", **decide)
+    refused = f"{LEAKS[1]!r} is excluded already, by entry 1: .*decide --update-reason 1"
+    with pytest.raises(ValueError, match=refused):
+        record_decision(config_path, ENTITY, exclude=["age", LEAKS[1]], reason="r", **decide)
+    record_decision(config_path, ENTITY, include=LEAKS[1:], reason="not a leak", **decide)
+    again = record_decision(config_path, ENTITY, exclude=LEAKS[1:], reason="a leak", **decide)
+    assert again.seq == 3 == len(read_entries(audit_log_dir(env, cfg, ENTITY)))
+
+
+def test_update_reason_rewrites_the_entry_in_place(
+    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """The reason of a person's decision is replaced in its file, the rest of the entry and the
+    resolved input unchanged, and no entry appended."""
+    decide = dict(env_path=str(env_path))
+    record_decision(config_path, ENTITY, exclude=LEAKS, evidence=["#3"], reason="leek", **decide)
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    before, hashed = read_entries(log_dir)[0], resolved_input_hash(resolve_config(cfg, ENTITY, env))
+    updated = update_reason(config_path, ENTITY, 1, "a leak", **decide)
+    (stored,) = read_entries(log_dir)
+    assert stored == updated == before.model_copy(update={"reason": "a leak"})
+    assert [path.name for path in Path(log_dir).iterdir()] == ["0001.json"]  # no staged file
+    assert resolved_input_hash(resolve_config(cfg, ENTITY, env)) == hashed
+
+
+def test_update_reason_refusals(
+    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """An empty reason, an entry the log does not hold, and an entry that is not a person's
+    decision (a stage's flag, a rule's exclude, a sign-off) are refused, the files unchanged."""
+    decide = dict(env_path=str(env_path))
+    _flag(cfg, env, LEAK, LEAKS)
+    _write_json(cfg, env, 2, by=_rule("target_lineage"), stage="target_factory", op="exclude",
+                features=["cc_flag"])  # fmt: skip
+    record_sign_off(cfg, ENTITY, env, run_id="r001", signed_features=_numeric(["age"]),
+                    reason="signed")  # fmt: skip
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    before = read_entries(log_dir)
+    with pytest.raises(ValueError, match="non-empty reason"):
+        update_reason(config_path, ENTITY, 1, " ", **decide)
+    with pytest.raises(ValueError, match="holds entries 1 … 3, not entry 4"):
+        update_reason(config_path, ENTITY, 4, "r", **decide)
+    for seq, kind, op in ((1, "stage", "flag"), (2, "rule", "exclude"), (3, "person", "sign_off")):
+        with pytest.raises(ValueError, match=f"entry {seq} is a {kind}'s '{op}': only"):
+            update_reason(config_path, ENTITY, seq, "r", **decide)
+    assert read_entries(log_dir) == before
 
 
 def test_include_after_a_revert_undid_the_exclude_is_refused(
@@ -966,7 +1027,7 @@ def test_decide_command_reverts(
     entries = read_entries(audit_log_dir(env, cfg, ENTITY))
     assert result.stdout.strip() == f"entry 2: revert by {entries[1].by.id}"
     assert entries[1].to_seq == 0 and entries[1].stage == "training"
-    assert resolve_config(cfg, ENTITY, env).training.max_iter == 200
+    assert resolve_config(cfg, ENTITY, env).training.max_iter == 60
 
 
 def test_keep_findings_default_to_the_flags_open_on_its_features(

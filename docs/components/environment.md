@@ -5,7 +5,7 @@
 [inference](inference.md) (the scores under the shared root) · [model bundle](model_bundle.md) (the scoring itself) ·
 [evaluation](evaluation.md) (scores in either mode) · [reporting](reporting.md) (theme) · [test harness](test_harness.md) (synthetic sources) ·
 [`data/README.md`](../../data/README.md) (the layers) · [bank build FAQ](../guides/bank_build_faq.md) ·
-[bank setup](../guides/bank_setup.md) · D-011, D-021, D-024, D-079, D-088, D-100, D-130, D-131, D-133,
+[the move into the bank](../guides/bank_move.md) · D-011, D-021, D-024, D-079, D-088, D-100, D-130, D-131, D-133,
 D-136, D-142, D-143, D-144 · OD-06, OD-26
 
 Read it in three levels: Level 1 gives the essentials, Level 2 how the parts connect, Level 3
@@ -26,7 +26,9 @@ a local master). Framework code never checks where it is running; it calls this 
   the Spark session already holds, on the disk and on HDFS alike.
 - The Python steps of scoring run on the driver by default (`spark.python_on: driver`).
 - `python -m core_modelling check` shows, one row per check, whether a workspace can run the
-  framework.
+  framework; `check --install` also installs the pins when a library is off its pin. It runs only
+  when called and blocks nothing; every session start checks the session against the
+  environment file.
 
 To start a session: `env = load_environment(path)`, then `spark = get_spark_session(env)`; the
 notebooks' setup cell does both.
@@ -113,10 +115,12 @@ one line of the environment file, read at the next call. Inside the bank the key
 - `tests/test_scoring.py`: both modes score and count a trained run's rows equal to the last bit,
   with a budget small enough to force several chunks.
 - `tests/test_environment_check.py`: every check passes on the laptop, a root that cannot be
-  written gives failed rows, and `CHECKED_VERSIONS` equals the pins of `requirements.txt`.
+  written gives failed rows, and `CHECKED_VERSIONS` equals the pins of `requirements.txt`; a
+  version off its pin names the way out, and with install on (pip stubbed) a good install asks
+  for a restart and a failed one shows pip's last line.
 - Inside the bank, `check_environment` covers what the laptop cannot: HDFS, its permissions and
-  Spark's workers. What to test inside, and what each result decides:
-  [bank setup](../guides/bank_setup.md#7-what-can-only-be-tested-inside).
+  Spark's workers. What to look at inside, stage by stage, and what each result decides:
+  [the move into the bank](../guides/bank_move.md#2-through-the-first-use-case-what-to-look-at).
 
 ## Level 3: Details
 
@@ -353,8 +357,11 @@ shared by two use cases), inside the bank an `hdfs://` path. It is always a
 parquet source, since its sidecar sits inside the table's folder.
 
 ### The environment check
-`check_environment(env, spark) -> pd.DataFrame` (public, `environment_check.py`) returns one row
-per check with the columns `check`, `passed`, `found` and `decides`. The rows, in order:
+`check_environment(env, spark, install=False) -> pd.DataFrame` (public, `environment_check.py`)
+returns one row per check with the columns `check`, `passed`, `found` and `decides`. It runs
+only when called, by the command or by notebook `00_environment_check`: no stage calls it, and
+a failed row blocks nothing. What every session start checks is the session against the
+environment file (`get_spark_session`, req. 1). The rows, in order:
 
 | `check` | Looks at | Decides |
 |---|---|---|
@@ -364,7 +371,7 @@ per check with the columns `check`, `passed`, `found` and `decides`. The rows, i
 | `<root> write`, `exclusive create`, `exclusive rename`, `copy`, `removal` | the five storage operations through the transport, for `roots.data` and, when set, `roots.shared`, in a fresh folder `<root>/_check-<token>` that the removal takes away | whether the framework can write, and publish, under that root |
 | `<root> disk round trip`, `Spark parquet` | on the root publishing goes to (`roots.shared`, else `roots.data`), before its removal: a small tree copied from a `tempfile.mkdtemp()` folder into the check's folder and back to the disk with equal bytes (the temp folder removed after), and three rows written as parquet by Spark and counted back | whether `register` (a version copied from and to the disk) and `infer` (a batch written by Spark) can work there |
 | `python workers` | a probe through `mapInPandas`: the workers' Python and model-library versions against the driver's; host and interpreter shown, not compared | whether `spark.python_on: executors` is usable |
-| `<library> version` | one row per pin of `requirements.txt` (`CHECKED_VERSIONS`, which a test holds equal to the pins), the version read from the imported module (`libraries.py`) | whether the workspace runs the versions the framework was checked on |
+| `<library> version` | one row per pin of `requirements.txt` (`CHECKED_VERSIONS`, which a test holds equal to the pins), the version read from the imported module (`libraries.py`) | whether the workspace runs the versions the framework was checked on; a failed row names the way out, the check with install on ([installing a pin](#installing-a-pin)) |
 
 A check the workspace refuses (an `OSError` from the transport, an `ImportError`, a `Py4JError`,
 a `PythonException` from a worker, and the `IllegalArgumentException` or
@@ -372,9 +379,31 @@ a `PythonException` from a worker, and the `IllegalArgumentException` or
 carrying the error's message on one line (of a Java message its first line, since a failed
 Spark job appends the task's stack), never an exception: reporting is the function's job. Any other error is a bug and is raised.
 
-The CLI: `python -m core_modelling check [--env PATH]` loads the environment file (the argument,
-else `CORE_MODELLING_ENVIRONMENT`), starts the session through `get_spark_session`, prints the
-whole table and exits 1 when any check failed, else 0. Since the session comes from
+#### Installing a pin
+With `install` off, a library off its pin is a failed row whose `decides` names the way out: run
+the check with install on (`check --install`, or `INSTALL = True` in notebook
+`00_environment_check`). With `install` on and at least one library off its pin, the check runs
+one `pip install --no-input` of every pin in `CHECKED_VERSIONS` with the running interpreter
+(installing one library alone may move another; with no input it cannot wait on a prompt), then
+one fresh interpreter reads every version, and every version row is rebuilt from that read. With
+install off, or every library at its pin, no process is started. The rows:
+- **pip fails:** each row off its pin shows pip's last line and says to ask the platform team
+  for the pins; rows that passed stay.
+- **A library now at its pin** stays failed, since the running session still holds the old
+  module: `decides` reads "installed: restart the kernel and run the check again, since this
+  session and Spark's Python workers still run the old version".
+- **A library still off its pin, or moved off it by the install,** fails, saying to ask the
+  platform team for it.
+- **A library at its pin throughout** stays passed.
+
+So the command still exits 1 after a good install, and the run after the restart is the one that
+passes. Inside the bank pip searches the provisioned libraries, not the internet
+([unverified](../context/environment.md#known-compatibility-facts)).
+
+The CLI: `python -m core_modelling check [--env PATH] [--install]` loads the environment file
+(the argument, else `CORE_MODELLING_ENVIRONMENT`), starts the session through
+`get_spark_session`, prints the whole table and exits 1 when any check failed, else 0;
+`--install` sets `install`. Since the session comes from
 `get_spark_session`, a session that differs from the file, or a `roots.shared` without a scheme
 on a default file system that is not the disk, stops there with its fix named, before any row.
 
