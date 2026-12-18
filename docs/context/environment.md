@@ -190,12 +190,24 @@ was needed. The design that rests on them is D-144.
   19.0.1, scikit-learn 1.9.1, lightgbm 4.7.0, catboost 1.2.10, flaml 2.7.0, shap 0.51.0,
   pydantic 2.14.1, pyyaml 6.0.3, matplotlib 3.11.2, scipy 1.17.1, plotly 7.1.0, jinja2 3.1.6,
   setuptools 84.0.0, pip 26.2.1. The pins above are these versions since 2026-12-15
-  (D-144 (f)); the default suite and the four families' end-to-end runs pass on them.
+  (D-144 (f)); the default suite and the four families' end-to-end runs pass on them, and the
+  eleven canonical-size synthetic checks have not run on them. plotly moved a major version
+  (6.3 to 7.1): the tests check the figures' data, not how a report looks, so the look under
+  plotly 7 is judged by eye, on `02_eda`'s report opened inside ([the move into the bank](../guides/bank_move.md#02_eda-the-first-report)).
 - **`xgboost` imports (3.2.0) but has no package metadata under that name,** so
   `importlib.metadata.version("xgboost")` fails there; which package provides it is
   unverified. A library's version is therefore read from the imported module, and an editable
   install inside is made with `--no-deps`.
 - **`optuna` is not installed;** nothing in 0.x imports it.
+- **Confirmed by the EDS from inside, not typed in a cell:**
+  - the notebook's Spark session is a classic one, not Spark Connect;
+  - a source is one table or path holding every period, with a period column, not one per
+    monthly extract;
+  - the workspace's disk outlives a session, and the crunch kept its runs there;
+  - a data scientist can create folders under the HDFS sandpit, and others can read them by
+    default;
+  - the driver's memory and the workspace's disk can each be set to a few GB;
+  - a zip gets in quickly, but each download notifies Security, so zips are kept few.
 
 ## Change requests
 

@@ -99,7 +99,7 @@ tier. It closes at version 0.7.0.
 | 1 | Transport | Python reads, writes, lists, copies and renames files through the Hadoop file library the Spark session holds, in one place in the environment adapter, for the workspace's disk and an `hdfs://` path alike (T2–T4, D-144); the environment file gains one shared root, `roots.shared` | Inside the bank, registered versions and scores live on HDFS |
 | 2 | Paths Spark touches | A path without a scheme means the workspace's disk and reaches Spark with `file://` in front; the model input's place may be an `hdfs://` path, its sidecar written through the transport; Evaluation's scores table stays in the run folder | Inside the bank a path without a scheme resolves on HDFS, and Spark runs on the workspace machine (seen there on 2026-12-14) |
 | 3 | Driver mode | The scoring and the encoding shares run on the driver in chunks or on Spark's workers, chosen in the environment file (`spark.python_on`, default `driver`); the baseline position needs no Python on the workers in either mode | Spark's workers inside the bank have the model libraries (seen on 2026-12-14) but not yet the framework; the crunch scored on the driver |
-| 4 | Register | `register`: its gate (a named run, evaluated and signed off, registered as it was trained); a version `v001`… per use case under the shared root, published whole by one rename and hash-verified at every open, holding the bundle, the resolved config, the whole audit log as one file, the model card, the drift reference and the three reports; `registration.json` as its record; a listing and a local fetch of versions (D-142) | The crunch's promoted store, as an explicit, gated step (D-033) |
+| 4 | Register | `register`: its gate (a named run, evaluated and signed off, registered as it was trained); a version `v001`… per use case under the shared root, published whole by one rename and hash-verified at every open, holding the bundle, the resolved config, the audit-log entries in force for its run as one file, the model card, the drift reference and the three reports; `registration.json` as its record; a listing and a local fetch of versions (D-142) | The crunch's promoted store, as an explicit, gated step (D-033) |
 | 5 | Inference | Scoring for one or many use cases: each one's latest or named registered version, on one named period; eligibility and features from the version's resolved config (`CLAUDE.md` §4.9); the checks before a score is written; one batch folder per use case and call, kept beside the earlier ones, with its record; reinference from a stored batch; registered versions only (D-143) | The crunch's scoring, manifest and reinfer (T6, T7) |
 | 6 | The one-page model card | A printable one-page form of the model card, simple in this version; no overview across use cases is built | A model is easier to discuss with others from one page |
 | 7 | For users | Guided notebooks 06 (register), 07 (inference) and `00_environment_check`, thin; `init <folder> --config <name> [--entity <name>]`, which copies the notebooks and the config template out of the clone; two guides, a new user's first use case and the move of a zip into the bank with the list of what to test inside; the bank's session settings in the example environment file | A few data scientists start without the EDS beside them |
@@ -129,7 +129,8 @@ regression run registers and scores as a binary one does.
 Checks, the runs with Evaluation's scores table) stays on the workspace's local disk, where its
 reports open and where Spark itself runs. HDFS takes the model input, at the place its source
 entry names, and what leaves the workspace: registered versions, with their reports, and scores,
-both under `roots.shared` (D-144). Unverified: that a workspace outlives its session.
+both under `roots.shared` (D-144). The workspace's disk outlives a session (the EDS's confirmation: the crunch kept
+its runs there).
 
 **Upgrades inside the bank** (D-007 (c)). The ten use cases stay on 0.7.x, which takes only fixes
 that move no hash and no stored format; anything else lands in a later version they need not
@@ -155,8 +156,7 @@ registered version is scored with the version that registered it (D-047), and `d
 **How it is built.** The stage opens with its design round (research, a holistic review, the
 two-tier plan, `CLAUDE.md` §1) and has four major steps, each ending in the EDS's review:
 (1) the spec, the transport, the paths and the driver mode; (2) the last changes to what the
-built stages write, then register; (3) inference; (4) for users and the move. The plan (approved 2026-12-15), with each step's state:
-`worknotes/m2_4_bank_build/plan.md`.
+built stages write, then register; (3) inference; (4) for users and the move.
 
 ### Stage 2: in the bank (M2.5) beside the 1.0 build-out (M3, M4)
 **M2.5, in the bank.** The EDS's own work inside. Code flows one way, so every finding and every
@@ -204,7 +204,8 @@ integrations, regression end to end; the levels are in [Depth per component](#de
   version scored by the test suite, D-047). Two candidates from M2.4's audits: an older version
   verified by its files' hashes and the scheme numbers it stores, its config hash recomputed
   only under the scheme that wrote it; and a small scoring fixture stored in each version (rows
-  with their expected score), which a later framework rescores before it publishes.
+  with their expected score), which a later framework rescores before it publishes. The public
+  functions' optional arguments become keyword-only.
 - Tests for every function; CI / Sonar (D-014).
 - A run-through as the release rehearsal, then release 1.0 and its change request.
 
@@ -281,8 +282,6 @@ room; the first cut. Stage 5 (integrations and release) runs in M4 and M5.
 ## Backlog
 
 **Phase 2** (milestone in brackets; detail lives in the component docs):
-- Config: split `config/schema.py` by section once it passes 1,000 lines (924 on 2026-11-16;
-  the EDS, 2026-11-16) — `config.md`
 - EDA and Feature Checks: warnings as records with their advice (`{code, values, text, why,
   what_to_do}`, shown where they fire), as Training's and Evaluation's are; today they are
   sentences. It changes both stage versions, so before the 1.0 freeze (the EDS, 2026-12-09) —

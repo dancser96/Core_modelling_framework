@@ -126,7 +126,8 @@ register in the session that trained.
   disk. The fetched card opens as the EDA report did and prints on one A4 sheet.
 - **The shared area:** `registered` with no use case named lists every use case. An access error
   on another team's folder: report it.
-- **Temporary space:** `register` stages the version there and a fetch copies there. A cell,
+- **Temporary space:** `register` stages the version there, and a fetch and every open (each
+  `infer` call) copy a whole version there. A cell,
   `import shutil, tempfile; shutil.disk_usage(tempfile.gettempdir()).free`, against
   `hdfs dfs -du -s -h <shared_root>/<use_case>/06_models/v001`: room for a version twice. Too
   little: set `TMPDIR` before the kernel starts (unverified inside).
@@ -136,8 +137,10 @@ register in the session that trained.
   `spark._jvm.org.apache.spark.network.util.JavaUtils.byteStringAsBytes(spark.sparkContext.getConf().get("spark.driver.maxResultSize", "1g"))`
   gives a byte count, which sizes the chunks. An error: write the size as Spark's text (`10g`).
 - **Published:** the period holds a `scoring_batch_id=<call time>-v001` folder with
-  `_batch.json`; a second call adds a second folder beside it.
-- **`read_scores(env, spark, ["<use_case>"])`** returns the newest batch per period, in seconds.
+  `_batch.json`; a second call adds a second folder beside it. Each folder is put in place by
+  one exclusive rename, unverified on HDFS until this call.
+- **`read_scores(env, spark, ["<use_case>"])`** returns the newest batch per period, in seconds;
+  its row count per batch comes from the parquet footers, unverified on HDFS until this call.
   Slow: name the period, and report the seconds per batch.
 - **Full size:** out of memory: raise `spark.driver_memory` and `collect_budget_gb`; scoring too
   big for the driver uses `executors` once the `python workers` row passes. Note the laps.
@@ -199,7 +202,9 @@ LOCATION '<shared_root>/<use_case_lower_cased>/07_model_output';
 ## 4. What to feed back
 - what sections 2 and 3 showed, the failures first;
 - each error verbatim, or as an example where it holds a name from inside;
-- each stage's laps on the full-size run.
+- each stage's laps on the full-size run;
+- the driver memory and the collect estimate of the first full-size collect: a warning that
+  compares the budget with the driver memory is built once that share is measured (T64).
 
 The fixes are made in the repo outside and come with the next zip, which carries its own version
 number: a zip of fixes raises the patch number (0.7.1). `register` and inference compare the

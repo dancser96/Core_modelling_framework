@@ -114,4 +114,10 @@ already the feature table's name):
 - Tooling and dashboards: the platform / MLOps team's to handle (D-079, OD-13). MLflow suits the
   registry and experiment tracking better than tracking decay over time.
 - How monitoring feeds the model inventory (OD-14).
+- With Monitoring, which needs both: `_read_batch_record` (private to the inference package
+  today, so a batch's record is read by opening `_batch.json`) becomes a public function, and
+  notebook `07_inference` gains a chart of the scores.
+- With Monitoring: whether the id column's name per use case's folder is checked across
+  batches; today it comes from the environment file at each publish, unchecked
+  ([the conventions](inference.md#the-contract-of-m24-the-scores-and-the-batchs-record)).
 - Retraining automation and retirement policy (recorded as policy first, automation later).

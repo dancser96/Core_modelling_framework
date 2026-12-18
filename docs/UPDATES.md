@@ -93,8 +93,7 @@ together with the topics to raise with the Chief DS.
   feature's kind, level order and direction, the one-page card, the pinned draws and
   `definition.json`. On that it built the version store and `register` (D-142). Every stage
   format moved, so EDA, Feature Checks, Training and Evaluation run again once per use case,
-  and every earlier sign-off is given again. Step 2 is in the EDS's review
-  (`worknotes/m2_4_bank_build/review_2.md`).
+  and every earlier sign-off is given again. Step 2 was taken as reviewed on 2026-12-16.
 - **2026-12-11 — The Phase 2 plan re-drawn around the bank.** The business wants the crunch's
   insights refreshed within weeks, so the EDS replaced the plan of 11-10 (two build rounds, each
   followed by a run-through; a December pre-release on 12-18 with exit points close to final;

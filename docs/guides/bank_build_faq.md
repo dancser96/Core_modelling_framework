@@ -52,7 +52,8 @@ HDFS: a create that refuses an existing file and a rename that refuses an existi
 command line checks first and acts second, so two people can both pass the check. The library
 also runs the same code on a laptop
 folder and on HDFS, so the tests here check what runs inside; each command would start a Java
-program of its own. Both refusals were run on HDFS inside the bank. The cost: `register`, the
+program of its own. Both refusals were seen on HDFS inside the bank, from the two Hadoop calls
+typed in a workspace cell; the framework's own code has not run on HDFS yet. The cost: `register`, the
 listings and the scores need a Spark session
 ([environment](../components/environment.md#requirements-and-design-constraints), requirement 4;
 D-144 (a)).

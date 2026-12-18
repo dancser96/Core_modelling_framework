@@ -72,4 +72,6 @@ committed without outputs (`notebooks/README.md`).
 **By release 1.0:** every function tested, internal CI/CD and Sonar checks passing (D-014). Tests
 are a milestone criterion, not part of a depth level.
 
-Run with `pytest` (configured to collect only this folder; `legacy/` is excluded).
+Run with `pytest` (configured to collect only this folder; `legacy/` is excluded). On the dev
+Mac the default suite takes about 28 minutes (1,628 tests on 2026-12-17) and the 15 slow tests
+about 22 minutes.

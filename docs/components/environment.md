@@ -170,7 +170,9 @@ one line of the environment file, read at the next call. Inside the bank the key
    tables. It works the same on the workspace's disk and on HDFS, so the laptop's tests check the
    code that runs inside. An exclusive refusal raises `FileExistsError`; any other failure raises
    `OSError` opening with the Java exception's class and message, which inside the bank names
-   the user, the access and the folder. It never closes Hadoop's file-system object, which Spark
+   the user, the access and the folder. A create that meets another writer's still-open file on
+   HDFS may raise `OSError` (`AlreadyBeingCreatedException`) instead of `FileExistsError`: read
+   from Hadoop's source, not seen inside, so unverified; a lost race fails either way. It never closes Hadoop's file-system object, which Spark
    shares, and changes no permission (D-079). On the disk it uses Hadoop's raw local file system,
    so a file it writes has no `.crc` file beside it; a parquet folder Spark wrote keeps Spark's
    own `.crc` and `_SUCCESS` files, and `copy_tree` copies them as they are. The two exclusive
@@ -201,11 +203,14 @@ one line of the environment file, read at the next call. Inside the bank the key
      session's result limit (`spark.driver.maxResultSize`; [dataset](dataset.md#interface)). No
      key sizes a chunk. Each chunk is collected, scored by `score_frame` on `threads` and counted;
      the chunks' scores go back to Spark as one frame, which the caller writes once. The run
-     prints the rows and the chunk count. The chunks must hold every row, or a count check fails
+     prints the rows and the chunk count. The chunks exist because one collect would not fit:
+     5 million rows × 50 features is about 2.0 GB of Arrow, over Spark's default 1 GB result
+     limit. The chunks must hold every row, or a count check fails
      loud. A session with Arrow off or its fallback on is refused: off Arrow, a null target would
      come back from pandas as NaN, which a null filter keeps.
    - **The budget sizes one chunk only.** The driver's JVM holds every row's kept columns and
-     scores until the one write, so `spark.driver_memory` must cover them.
+     scores until the one write, so `spark.driver_memory` must cover them: about 200 MB of
+     scores per 5 million rows.
    - `executors`: `mapInPandas` runs `score_frame` on Spark's Python workers, and the counts take
      a second Spark pass. The driver ships the bundle's bytes in the function's closure, never a
      path, so a worker needs no access to the folder. Each partition refuses a model library
@@ -237,10 +242,16 @@ one line of the environment file, read at the next call. Inside the bank the key
     (built); reports use the neutral theme.
 
 Design constraints:
-- Plain functions; `environment.py` stays one module until it outgrows ~300 lines, and the
-  transport is its own module.
+- Plain functions: `environment.py` is one module and the transport is its own; neither is
+  split for its length alone, only for a logical reason.
 - No `hdfs dfs` command anywhere: the command line checks first and acts second, so two people
-  could both pass the check, and it cannot be tested outside the bank (D-144 (a)).
+  could both pass the check, a folder moved onto an existing one lands inside it, and it cannot
+  be tested outside the bank (D-144 (a)). pyarrow's HDFS client is no alternative: it always
+  overwrites and needs `libhdfs`, which does not load on the laptop (T63).
+- The transport reaches Hadoop through the session's private attributes `spark._jvm` and
+  `spark._jsc`: not an official PySpark interface and absent under Spark Connect, so it needs a
+  classic session, which the bank's notebook has
+  ([seen inside the bank](../context/environment.md#seen-inside-the-bank-2026-12-14)).
 - Local-I/O helpers accept `str | Path` and coerce at the boundary (T4).
 - The adapter never derives `spark.driver.maxResultSize` from the collect budget; the printout's
   callout names the setting (D-133). Driver mode reads the limit, never sets it.

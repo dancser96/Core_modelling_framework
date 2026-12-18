@@ -216,6 +216,7 @@ Then:
   resolved input, and `trained_at` the manifest's `written_at`) while the log names it in no
   `register` entry lost its entry after publishing. `register` writes the entry, prints so,
   publishes nothing and returns the version's record.
+- **No override:** `register` has no force flag, so nothing overrides a refusal.
 
 ### The version's name
 - `v` and three digits or more, per use case: the next free number, one above the highest of
@@ -270,7 +271,9 @@ What a failure leaves:
   registered it. In 0.x Inference refuses a version of another major or minor number before it
   opens it ([inference](inference.md#choosing-the-versions)); `open_version` itself checks no
   framework version. From release 1.0 an older version is verified through its files and the
-  scheme numbers it stores and migrated on read ([limits](#limits)).
+  scheme numbers it stores and migrated on read ([limits](#limits)). A damaged or refused
+  version is never repaired: the run is trained again and the new run registered, since the
+  workspace's log still names the old run as registered.
 - **The record is bound to the verified content** at every open: `open_version` refuses a
   record, naming both values, unless
   - its use case is the resolved config's, ignoring case;
@@ -316,7 +319,8 @@ whose `registration.json` is missing or of another format blocks every later reg
 that use case until it is dealt with: its folder removed by hand, or the use case registered
 with the framework version that reads it. Every open, and every registration (the staged folder
 and the copy read back), holds a whole version in the operating system's temporary folder,
-reports and drift reference included. The version's file and folder names are part of its
+reports and drift reference included: on the synthetic data a version is about 18 MB, and the
+two copied reports take a run folder from 26 to 38 MB. The version's file and folder names are part of its
 format and freeze from 1.0. Whatever checksum side files the run folder's `bundle/` holds are
 copied with it. The record is in no file's hash, so the parts of it that opening a version
 leaves unbound ([reading](#reading-fetching-and-retiring)) are protected by nothing but the
@@ -512,5 +516,9 @@ handling.
   production data differs from sandpit data. There is no refit command in the sandpit. Still
   open with the platform / MLOps team (M4): whether production has the data and compute to
   train, determinism, and what "deployed" then records.
+- A hash of the record itself, repeated in `_batch.json`, so that the keys opening a version
+  leaves unbound are protected by more than the shared root's permissions ([limits](#limits)).
+  Asked and not answered; the proposed default is no, since a hand edit that recomputes the
+  hashes defeats any of them, and the checks are there for copies and accidents.
 - Not to solve now: the code version of a run made from uncommitted code, and which repo's PR is
   the sign-off (depends on OD-02; extension code lives in the use case's repo, D-006).

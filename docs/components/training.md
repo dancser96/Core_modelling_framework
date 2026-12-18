@@ -359,7 +359,9 @@ The encoder's codes, the four families' functions, their formats and the loader'
    families, the trials asked, the trials run); the trials table and `compare_runs`'
    `budget_trials` show the raised numbers. FLAML's own
    selector starved a family (9 of 60 trials) and ignores the seed; a joint round-robin search
-   equals separate searches (measured).
+   equals separate searches (measured). On the development laptop a 50-trial Training on about
+   400k rows takes 10 to 20 minutes (the card use case 1,186 s, 600 s of it drop and refit), and
+   200 trials did not finish in 90 minutes; run times inside the bank are unknown.
 3. **The optimiser is FLAML's local search (CFO):** from a start it steps in a random direction,
    keeps an improving step, tries the opposite one, and shrinks the step when neither helps.
 4. **Always cross-validated on our folds:** `fold_splitter` gives FLAML the dataset's folds as a

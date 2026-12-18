@@ -85,8 +85,7 @@ None open.
   look at: `worknotes/cds_pulse_check.md`
 - **Training and Evaluation are on `main` (11-20).** Both run from the notebooks and the CLI,
   and the run guide has the steps. The EDS's joint review of the two is open, and a contract it
-  changes is fixed in both. — look at: `worknotes/lds_run_guide.md`;
-  `worknotes/m2_3_modelling/review_guide.md` and `review_guide_3.md`
+  changes is fixed in both. — look at: `worknotes/lds_run_guide.md`
 
 ## To try
 - Training and Evaluation — `worknotes/lds_run_guide.md`, steps 8–9

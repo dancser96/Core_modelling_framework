@@ -431,7 +431,8 @@ the folder names (`PARTITION_COLUMNS`).
 | 13 | `period` | date | the scored period, from the folder name |
 | 14 | `scoring_batch_id` | text | the batch, from the folder name |
 
-An id column named like another of the fourteen, ignoring case as Spark, Hive and Impala do, is
+No column is a timestamp, since Hive and Impala read timestamps differently: `date_refreshed`
+is a date, and the batch id and `_batch.json` carry the time. An id column named like another of the fourteen, ignoring case as Spark, Hive and Impala do, is
 refused before anything is scored. One row per unit holds while a task gives one number per
 unit; a later task with several adds `score_component` at the end, and the row's key gains it
 (D-016 (d)).

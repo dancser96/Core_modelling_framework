@@ -36,7 +36,7 @@ sudo apt install -y python3.11 python3.11-venv python3.11-dev
 python3.11 --version          # expect 3.11.x
 ```
 
-## 4. Java 11 (bank parity for PySpark 3.4.3)
+## 4. Java 11 (bank parity for PySpark 3.5.8)
 
 ```bash
 sudo apt install -y openjdk-11-jdk

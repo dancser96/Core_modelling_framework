@@ -48,7 +48,10 @@ complete or "future-proof" code. When in doubt, write less.
 
 **Rules**
 
-1. **Simplest thing that works.** Build what the current task needs; nothing speculative.
+1. **Simplest thing that works.** Build what the current task needs; nothing speculative. No
+   code, check, retry or test for a case that is very unlikely in practice (two events in the same
+   second, a clash of column names): a reviewer's finding about one is declined and mentioned to
+   the EDS.
 2. **Functions first.** Functions are the default. A class is fine when state and behaviour genuinely
    travel together across calls. Examples:
    - Pydantic config models and small dataclasses;
@@ -454,7 +457,8 @@ numbered list for a flow, nested bullets for a tree and a narrow table for a map
   published to an artifact page, a connector or an external document unless the EDS asks for it
   in that message (D-072 (u)).
 - **Consult well.**
-  - Ask numbered questions (continue the numbering across rounds), each with your proposed default.
+  - Ask numbered questions (continue the numbering across rounds), each with your proposed default,
+    ordered so that none points ahead to a later one, and each opening in plain words.
     A question that cites a decision or open decision summarises it in brackets, e.g. "D-007
     (shared tables only grow within a major version)", so nobody has to switch files (D-072).
   - An unanswered question is never deleted. A skipped one takes its default, unless the whole

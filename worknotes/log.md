@@ -2,6 +2,42 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-18 — M2.4's working notes swept into the docs, then deleted
+- **Deleted on the EDS's word** ("Yes, delete both and update the README"):
+  `worknotes/m2_4_bank_build/` and every handover under `worknotes/handovers/`. Git keeps them
+  at `6a0314a`; the paths this log names below are in that commit.
+- The EDS asked what in `worknotes/handovers/` and `worknotes/m2_4_bank_build/` is worth keeping.
+  Three readers checked about 450 facts against the docs, the configs, the notebooks and the
+  code; the main thread read the handovers. About 400 were already in an owner doc.
+- **The EDS's answers (Q911 to Q916), verbatim.** Q911 (fix the wrong doc lines): "Yes to all".
+  Q912 (where the "To try" walk goes): "It can go with the folder for now, at this point we are
+  focusing on the bank merging heavily anyways". Q913 (roadmap rows for the unrecorded work):
+  "Yes, except for the Entities (will do soon). If other than the slightly long code, there's no
+  logical reason for rearranging the modules, there's no need for that." Q914 (the facts into
+  their owner docs): "Yes to all". Q915 (three working rules into `CLAUDE.md`): "Yes to the
+  first two; I would not put the review guide as a base rule". Q916 (is `cif_id` the bank's own
+  name): "Yes, that's the customer identifier name usually" (read as: the usual, generic name;
+  it stays).
+- **Wrong lines fixed.** D-142 (c), (d), D-125 (e) and the roadmap's register row said a version
+  holds the whole audit log (it holds the entries in force for its run, since the tidy); D-003
+  (b) capped a step at 300 to 400 lines; D-100 (a) lacked `file_name` and `allowed_params`; D-132
+  said key features differ by level (they do not; `evaluation.slices.top_pct` does); the
+  decision log's preamble said what the LDS reads; the roadmap called the workspace's disk
+  unverified (the EDS confirmed it); the FAQ said the refusals "were run" on HDFS; the WSL2
+  guide named PySpark 3.4.3; notebook `07_inference` headed reinference as section 5 (now the
+  appendix, after the closing note); three pointers into the folders.
+- **No module is rearranged for its length alone** (the EDS): the backlog's split of
+  `config/schema.py` at 1,000 lines is deleted and `environment.md`'s 300-line trigger is gone.
+- **New rows.** The 1.0 hardening gains keyword-only optional arguments; Monitoring's open
+  questions gain `read_batch_record` as a public function, a score chart in notebook 07 and the
+  id column's name per folder; lifecycle's gain a hash of the record itself. The facts the EDS
+  confirmed from inside, four trap rows (T61 to T64), the sizes and the laptop's timings went to
+  their owner docs.
+- **Two rules into `CLAUDE.md`** (D-072 (y), (z)): questions never point ahead and open in plain
+  words (§9); nothing is built for a very unlikely case (§1 rule 1).
+- Not kept, on the EDS's word: the "To try" walk and the run-through's runbook; the entities
+  simplification gets no row (the EDS does it soon).
+
 ### 2026-12-17 — The EDS's review of steps 3 and 4: the fix round
 - **Third remarks (same day).** The two guides are reworked on the EDS's word:
   `getting_started.md` §2 gives two ways to start a use case, both optional (`init` into a
