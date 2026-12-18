@@ -79,8 +79,8 @@ production.
    anything is published.
 5. **Staging:** in a local temporary folder the bundle, the resolved config, the drift
    reference and the reports are copied, the card's registered parts are filled in its copy and
-   both pages rendered again, the audit log is exported as one file, and `registration.json` is
-   written last.
+   both pages rendered again, the audit-log entries in force for the run are exported as one
+   file, and `registration.json` is written last.
 6. **Publishing:** the staged folder is copied beside the versions, read back and checked, then
    renamed into place by a rename that refuses an existing name.
 7. **The log:** the local audit log gets a `register` entry.
@@ -101,7 +101,7 @@ version published, and registering the run again writes the missing entry
   `file_hashes`. `read_record` reads one version's record; `registered_records` reads it for
   every version, and Inference's plan for the chosen version alone
   ([inference](inference.md#choosing-the-versions)).
-- `config/audit_log.py`: `export_log` (the whole log as one document), `record_register` and
+- `config/audit_log.py`: `export_log` (the given entries as one document), `record_register` and
   `read_registered_versions`; `runs.py`: `signing_entry` and `register_entry`, the gate's view
   of the log, and the `registered` column of `list_runs`.
 - `reporting/card.py`: `render_card` and `render_card_page`, which render the registered card's
@@ -373,7 +373,7 @@ documentation and no table at the grain of a client. No file in it names a run, 
 | `drift_reference/` | `drift_edges.parquet`, `drift_features.parquet`, `drift_scores.parquet`, `_drift_reference.json` | the run's `evaluation/tables/` and `evaluation/_drift_reference.json`, byte for byte |
 | `reports/eda.html`, `reports/feature_checks.html` | the two reports the run was trained against | the run's `analysis/eda_report.html` and `analysis/feature_checks_report.html` |
 | `reports/model_results.html` | the model results report | the run's `evaluation/report.html` |
-| `decisions.json` | the whole audit log as it stood at registration, unedited, as one document: `log_export_schema_version` 1 and `entries` | `export_log` |
+| `decisions.json` | the audit-log entries in force for the registered run, by the rule of a [tidy](config.md#tidying-the-log) with that one run, each as stored and with the working log's number, as one document: `log_export_schema_version` 1 and `entries`; registering leaves the working log as it is | `export_log` |
 
 **`registration.json`,** format `registration_schema_version` 1, with exactly these keys
 (`RECORD_KEYS`). It names no run: the link from a version back to its run exists only in the
@@ -391,7 +391,7 @@ workspace's audit log (its `register` entry).
 | `task` | the task of Training's resolved config |
 | `model_hash`, `recipe_hash`, `feature_signature`, `config_hash`, `data_definition_hash`, `resolved_input_hash`, `sources_digest`, `hash_version` | every identity, under the names the run's records use: the model hash the bundle's, `sources_digest` `run.json`'s, the rest the manifest's |
 | `observation_window`, `validation_period`, `trained_at` | the window of Training's resolved config as `{first, last}` period labels, the validation period `evaluation.json` scored, and the manifest's `written_at` |
-| `log_entries` | the run's own entries in the version's `decisions.json`, by number: `{replayed_to, training, evaluation, sign_off}`; `training` or `evaluation` is null when the log lacks that `run` entry, which `register` prints |
+| `log_entries` | the run's own entries, by the working log's numbers, which the version's `decisions.json` keeps: `{replayed_to, training, evaluation, sign_off}`; `replayed_to` may name an entry the copy does not hold (a flag a later one replaced); `training` or `evaluation` is null when the log lacks that `run` entry, which `register` prints |
 | `later_decisions` | one item per final feature that the log, as it stood at registration, would exclude or hold, each decided between training and the sign-off in force (a later one refuses the run): `{feature, state, entry}`, `state` `excluded` or `held`; empty when none (D-142 (a)) |
 | `metrics` | the card's pooled rows of the headline metrics (no stratum, period pooled) as long rows, `{part, period, metric, value}` (D-016 (d)); the card holds the rest |
 | `scoring_reference` | what a scoring call compares against, frozen from the run folder: `sources` (`training.json`'s: each logical source's physical entry as trained); `matched_share`, `{source: {period label: share}}` for the joined feature sources only, each one's share of the spine's rows in each period of the observation window, from Training's join entries (a scoring call joins no target; the gap, validation and later periods left out); `eligible_rows` per period of the window, from `evaluation.json`, the validation period left out; `target_mean`, `evaluation.json`'s `base` (the unsampled train split's mean target: the rate for a binary task); `features`, each final feature's `null_share` and `unseen_share` on the test split, as Evaluation's feature table has them (unsampled, clients held out of fitting; `unseen_share` null for a numeric): the train frame is counted after sampling, so its null share depends on outcomes under negative downsampling, and a categorical's unseen share in train is zero by construction |

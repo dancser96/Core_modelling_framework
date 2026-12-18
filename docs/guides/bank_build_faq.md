@@ -135,8 +135,9 @@ before a model is kept (`CLAUDE.md` §4.13)
 A run number means nothing outside its workspace, and two workspaces count their own, so two
 people on one use case can both have an `r007`. A version is named `v001`, `v002`, … per use
 case and identified by its hashes; reports and cards print the model's short hash and its
-training time, locally too. Only the audit log, copied whole and unedited, names runs, and the
-link from a version back to its run exists in the workspace's log alone
+training time, locally too. Only the version's copy of the audit log (the entries in force for
+the run) names runs, and the link from a version back to its run exists in the workspace's log
+alone
 ([lifecycle](../components/lifecycle.md#the-versions-name), D-142 (b), (c)).
 
 **Why does `register` check so much, and what was dropped?**
@@ -179,8 +180,8 @@ encoder kept are not covered: they follow from the data and a training setting
 **What does a version hold, and why no table of clients?**
 The model and its documentation: the bundle, the resolved config, the model card in both forms
 (its sign-off and registration filled in this copy only, since `register` never writes the run
-folder), the drift reference, the three reports (EDA, Feature Checks, model results), the whole
-audit log as one file and `registration.json`.
+folder), the drift reference, the three reports (EDA, Feature Checks, model results), the
+audit-log entries in force for the run as one file and `registration.json`.
 A registry holds models and what documents them; tables at the grain of a client (the scores,
 the out-of-fold predictions, the explanation sample) stay in the workspace
 ([lifecycle](../components/lifecycle.md#the-contract-of-m24-a-registered-version), D-142 (d)).
@@ -210,10 +211,12 @@ No. The version is published whole, and only its `register` entry in the local a
 missing. Registering the run again finds the version that holds this run's own model, writes
 the entry and publishes nothing ([lifecycle](../components/lifecycle.md#registered-once)).
 
-**Why is a run number never given twice?**
-The audit log names every run, and a sign-off or a `register` entry must never point at another
-model than the one it was written for. So the next number is one above the highest among the
-run folders and the runs the log names: deleting run folders does not give their numbers again
+**When is a run number given again?**
+Only once nothing points at it. A sign-off or a `register` entry must never point at another
+model than the one it was written for, so the next number is one above the highest among the
+run folders and the runs the log names: deleting run folders alone does not give their numbers
+again. A [tidy](../components/config.md#tidying-the-log) removes the entries of deleted,
+unregistered runs, and after it their numbers are free
 ([model bundle](../components/model_bundle.md#requirements-and-design-constraints),
 requirement 6).
 

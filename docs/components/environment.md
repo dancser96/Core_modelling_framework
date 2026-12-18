@@ -59,7 +59,7 @@ are never merged, and no hash includes the file (D-088).
 | Scores | `roots.shared` | HDFS |
 
 No run-numbered folder or table reaches the shared root, and only a version's `decisions.json`
-(the audit log, copied whole) names a run (D-142 (c)). The local tier can stay local because inside the bank
+(the audit-log entries in force for the run) names a run (D-142 (c)). The local tier can stay local because inside the bank
 every Spark task runs on the workspace machine, so Spark writes a run folder's tables to the
 workspace's disk as on a laptop ([seen inside the bank](../context/environment.md#seen-inside-the-bank-2026-12-14)).
 The layers under each root: [`data/README.md`](../../data/README.md).

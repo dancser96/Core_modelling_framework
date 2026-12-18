@@ -496,15 +496,16 @@ and LDS build from this section.
 target window) is frozen once the model input is saved, or at the first EDA run when the frames
 are built in memory; the rest of the data definition (eligibility, the observation window,
 candidates) changes only by a new config, which reruns EDA onwards but keeps the saved table
-(D-125, D-131). Every later decision, by a person or a rule, is an append-only entry in the
-decision audit log. Replaying the config plus entries 1–n gives a run's one input, the
-**resolved config**, validated by the same Pydantic schema. The log never changes the data
-definition (entity, sources, eligibility, target spec, period, window, candidates): changing it
-means a new config, with fresh EDA and Feature Checks. Entries are never edited; a reversal is a
-new entry, feature by feature (`include`) or back to an earlier state as a whole (`revert`). The
-one exception is a person's reason, which is documentation: `update_reason` rewrites it in place
-([public functions](#public-functions)). The feature ledger is the same trail read per feature
-([feature ledger](feature_ledger.md)).
+(D-125, D-131). Every later decision, by a person or a rule, is an entry in the decision audit
+log. Replaying the config plus its entries, in the order of their numbers, gives a run's one
+input, the **resolved config**, validated by the same Pydantic schema. The log never changes the
+data definition (entity, sources, eligibility, target spec, period, window, candidates):
+changing it means a new config, with fresh EDA and Feature Checks. Entries are never changed or
+renumbered; a reversal is a new entry, feature by feature (`include`) or back to an earlier
+state as a whole (`revert`). Two exceptions: a person's reason, which is documentation, is
+rewritten in place by `update_reason` ([public functions](#public-functions)), and a tidy
+removes the stage-written entries no longer needed ([tidying the log](#tidying-the-log)). The feature
+ledger is the same trail read per feature ([feature ledger](feature_ledger.md)).
 
 **The cost.** The current state can't be read from the config file alone: a person reads it with
 `show_decisions` or `resolve_config` (below).
@@ -540,13 +541,14 @@ any extension-point entry.
   findings are flags and how the hold-out works: [feature checks](feature_checks.md) (D-134).
 - A `revert` entry, `{op: revert, to_seq: 8, reason}`, goes back to an earlier state without
   deleting anything: at replay the state becomes the state after entry 8, and the entries after
-  the revert continue from there. The undone entries stay in the log as the trail, and
-  `resolve_config(upto=n)` still reproduces every earlier state (`to_seq: 0` is the config as
-  written; a revert inside the reverted range is honoured in turn). It is written
+  the revert continue from there. The undone entries stay in the log as the trail until a
+  [tidy](#tidying-the-log) removes them, and `resolve_config(upto=n)` reproduces every earlier
+  state the log holds (`to_seq: 0` is the config as written; a revert inside the reverted range
+  is honoured in turn). It is written
   with `record_decision(…, revert_to=8, reason=…)` or `decide --revert-to 8`, exactly one of
-  the five operations; it is refused unless `to_seq` is an earlier state than the current one
-  (0 … n−1), and it carries no features, path, `from` or `to` (no other operation takes
-  `to_seq`). The state it brings back is checked like a `set` of the validation period: refused
+  the five operations; it is refused unless `to_seq` is 0 or an entry the log holds before the
+  last one, and a log whose `revert` names an entry it does not hold fails loud at replay. It
+  carries no features, path, `from` or `to` (no other operation takes `to_seq`). The state it brings back is checked like a `set` of the validation period: refused
   when it moves the validation period to `null` or to one a Feature Checks `run` entry lists
   (D-088). Its default stage is the first undone entry's, overridable with `stage=`.
   `show_decisions` shows `to #8` in `what`; the resolved file's header adds one line per
@@ -656,8 +658,8 @@ from the new resolved input. A `set` on `training.objective` also refills
 
 ### From entries to code: replay
 1. Load and migrate the config.
-2. Apply entries 1–n in order through `APPLY_BY_OP`, in one pass that keeps the state after each
-   entry. A later `set` of the same setting wins.
+2. Apply the entries in the order of their numbers through `APPLY_BY_OP`, in one pass that
+   keeps the state after each entry. A later `set` of the same setting wins.
 3. Write the three feature lists from the **effective** entries (the ones no revert undid):
    `features.excluded` and `features.kept` from `decisions_in_force` (an `include` after an
    `exclude` restores the feature), `features.held` from the open flags.
@@ -676,12 +678,14 @@ APPLY_BY_OP = {
     "run": _leave_unchanged,
 }
 
-states = [raw_config]  # states[n]: the state after entry n
-for entry in entries[:upto]:
+states = {0: raw_config}  # states[n]: the state after entry n (numbers may have gaps)
+last = 0
+for entry in (e for e in entries if upto is None or e.seq <= upto):
     if entry.op == "revert":
-        states.append(states[entry.to_seq])
+        states[entry.seq] = states[entry.to_seq]  # a number the log does not hold fails loud
     else:
-        states.append(APPLY_BY_OP[entry.op](copy(states[-1]), entry))
+        states[entry.seq] = APPLY_BY_OP[entry.op](copy(states[last]), entry)
+    last = entry.seq
 ```
 
 `revert` is not in `APPLY_BY_OP`: `replay` handles it itself, since it takes a stored state, not
@@ -696,7 +700,8 @@ file points at the entries still in force.
 
 - **Replaying to any point reproduces any run:** `upto` = a run marker's `replayed_to` gives that
   run's input, so an old run can be rerun or compared without guessing what was decided then; the
-  entries a `revert` undid are still there for `upto` below it.
+  entries a `revert` undid are still there for `upto` below it, also after a
+  [tidy](#tidying-the-log), which keeps every decision and every revert.
 - **Stale entries fail loud:** an entry naming a feature that is no longer a candidate stops the
   replay, citing the entry number.
 - **Rule and stage entries can be checked:** rerunning a stage on unchanged data writes no new
@@ -722,6 +727,50 @@ The replay code is expected to be a few dozen lines. That is a design target, no
 - `show_decisions` lists every entry, one row each; a default view that hides run outputs and
   resolved flags and filters by stage and by who decided is planned, not built.
 - Each feature's trail is read through the [feature ledger](feature_ledger.md).
+
+### Tidying the log
+A cluttered log tempts a person to delete the `decisions` folder, which works but loses every
+decision and its reason, so the framework offers a tidy. `tidy_log(cfg, entity, env)` (public,
+`runs.py`), or `python -m core_modelling decide <config> --entity <entity> --tidy` (no
+`--reason` and no other `decide` option with it):
+1. saves the whole log as one file beside the log folder,
+   `decisions_before_tidy_<UTC time>.json`, in the format of a version's `decisions.json`
+   ([storage](#storage));
+2. removes the stage-written entries no longer needed;
+3. returns the kept entries and prints how many it kept, where it saved the whole log and the
+   next run number.
+
+With nothing to drop it writes nothing. A trained run folder whose bundle this version cannot
+read refuses the tidy, since the sign-off covering it could not be matched. What stays
+(`entries_in_force`):
+- every decision (`exclude`, `include`, `keep`, `set`) and every `revert`, with its reason, who
+  and when, and the entry each revert goes back to. A run on disk may have been trained between
+  a decision and its revert, and the kept entries replay to the same config, now and at every
+  kept number;
+- each finding's latest `flag`, and the flags in force when each kept run was trained (up to
+  its `replayed_to`);
+- the newest Feature Checks `run` entry, and each earlier one that compared a period no kept
+  one compared, so the set of periods whose drift was looked at is unchanged (a validation
+  period Feature Checks compared stays refused, D-088);
+- the Training and Evaluation `run` entries of every run still on disk or registered;
+- a `sign_off` no revert undid that names such a run or covers its final feature list (the
+  same signature);
+- the `register` entries.
+
+What goes: the earlier flags, the Feature Checks runs that add no compared period, and the
+`run` and `sign_off` entries of deleted, unregistered runs. What follows:
+- **Each entry keeps its number.** `run.json` (`replayed_to`), the reports, the sign-off gate and
+  `registration.json` (`log_entries`) store entry numbers, so nothing is renumbered. The numbers
+  may have gaps, and a new entry takes the last number plus one.
+- **Run numbers:** the numbers of deleted, unregistered runs are free again
+  ([model bundle](model_bundle.md#requirements-and-design-constraints), requirement 6).
+- **Evaluation's earlier validations**, and the card's `validation_period_moved`, count only the
+  Evaluation entries the log holds; the saved whole log still holds the removed ones
+  ([evaluation](evaluation.md#what-the-report-states)).
+- **A revert after a tidy** restores the decisions exactly; a flag from before the tidy that a
+  later flag of its finding replaced is gone, and the next Feature Checks run writes the
+  finding's flag again.
+- **No run folder is touched.**
 
 ### One entry
 Fields: `seq`, `time`, `by` (`kind`: person / rule / stage, plus `id`), `stage`, `op`, then
@@ -834,10 +883,12 @@ saves its resolved config with its artifacts.
   version, the use case, the entity and the hashed fields themselves as plain data
   (`hashed_fields`, from `data_definition_parts`), so a later version can recompute the hash and
   re-key the folder.
-- **Register:** `export_log(log_dir)` gives the whole log, as it stands, as one JSON document,
+- **Register:** `export_log(entries)` gives the entries it is passed as one JSON document,
   `decisions.json` (`log_export_schema_version` 1 and `entries`, each as stored, reading back
-  equal to the entries), which `register` writes into the version unedited; the version's record
-  names the run's own entries by number. The copy is taken before the version is published and
+  equal to the entries). `register` writes into the version the entries in force for the
+  registered run, with the working log's numbers, and leaves the working log alone
+  ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version) owns what the copy holds);
+  a [tidy](#tidying-the-log) saves the whole log in the same format. The copy is taken before the version is published and
   the `register` entry written after it, so a version's copy never holds its own `register`
   entry ([lifecycle](lifecycle.md#publishing)). `read_registered_versions(log_dir)` reads back
   the versions the log's `register` entries name, for the next version's number.
@@ -850,7 +901,7 @@ sign-off names who signed (D-031). `register` writes its own entry through `reco
 `promote` its own in M3.
 
 ### Public functions
-`record_decision`, `update_reason`, `show_decisions`, `resolve_config` and `sign_off`, plus the CLI command
+`record_decision`, `update_reason`, `show_decisions`, `resolve_config`, `sign_off` and `tidy_log`, plus the CLI command
 `python -m core_modelling decide`, are Public API (D-024;
 [architecture](../architecture.md#public-api)); their signatures are in the Interface section
 below. `sign_off(cfg, entity, env, run, reason)` reads the run's final features from its
@@ -1027,10 +1078,10 @@ column read as binary and as regression has two digests.
 | config hash | the use-case definition: every section after level resolution | the housekeeping block; the environment file (tables, paths, Spark, theme; D-130); the audit log's entries | the config file changes, which after Target Factory means a new config; decisions in the log leave it unchanged |
 | data-definition hash | `task`, entity, sources, keys, eligibility steps, target spec, the `time` part `period`, `observation_window`, `target_window`, candidates | the validation period (in the config; EDA and Feature Checks read it only to leave it out of the compared periods, and a `set` to a compared period is refused); `features.kinds` (how a column is read, not which); the inference period (a run argument); the stage sections; `product` and `activity`, labels for the scores' consumers (D-128) | the population, the target, the unit of analysis, the window or the candidates change. It keys the folder `<use_case>/04_feature/<ddh>/` under the entity's root: the audit log and the EDA and Feature Checks artifacts training needs (D-031, D-136) |
 | target-spec hash | `task`, the target spec, the keys, the target window, the entity's target source: what one label column depends on | everything else | the label's meaning changes (the same upstream column read as binary and as regression is two labels); it keys each use case in the model input's sidecar (D-131) |
-| resolved-input hash | the config plus entries 1–n, resolved (the run's one input) | the housekeeping block; `product` and `activity`, labels that change no computation, so one set after training needs no retrain; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
+| resolved-input hash | the config plus its entries, resolved (the run's one input) | the housekeeping block; `product` and `activity`, labels that change no computation, so one set after training needs no retrain; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
 | stage settings digest | per stage, the settings paths it reads ([the modelling fields](#the-modelling-fields) → "Who reads what") | every other setting | a value under its paths changes: the stage's stored artifacts are stale; Evaluation finds its run by Training's digest and the data-definition hash (D-139) |
 | sources digest | per stage, the environment file's entries for the sources the config names on its entity: the feature sources, the target source and the model input | the logical names, which the data-definition hash covers | a source is mapped elsewhere: the stage's artifacts and the runs trained on it are stale |
-| `run_id` | the run number, `r` and at least three digits (`r001`, `r007`, `r1000`; typed `r7` or `7` on the CLI and in `find_run`, it is normalised): one Training call and its Evaluation, a running number per use case | not a hash: the hashes the run was built from, the entity, who started it and when are fields of its `run.json` ([model bundle](model_bundle.md#runjson)) | every Training run; a number an audit-log entry names is never given again, also after its folder is deleted; a crashed run that wrote no entry may see its number reused (D-139). It never leaves the workspace: a registered version is named `v001`, `v002`, … and names no run outside its copy of the audit log (D-142) |
+| `run_id` | the run number, `r` and at least three digits (`r001`, `r007`, `r1000`; typed `r7` or `7` on the CLI and in `find_run`, it is normalised): one Training call and its Evaluation, a running number per use case | not a hash: the hashes the run was built from, the entity, who started it and when are fields of its `run.json` ([model bundle](model_bundle.md#runjson)) | every Training run; a number is not given again while its run is on disk, registered or named in the audit log, so after a [tidy](#tidying-the-log) a deleted, unregistered run's number is free again, as is a crashed run's that wrote no entry (D-139). It never leaves the workspace: a registered version is named `v001`, `v002`, … and names no run outside its copy of the audit log (D-142) |
 | feature signature | each final feature, in the model's order: its name, kind, declared level order (an ordered categorical's only) and monotone direction ([model bundle](model_bundle.md#the-hashes)) | the hyperparameters, the unordered mode (`training.categoricals.unordered`), an unordered feature's levels, `raw_type` and everything else | a feature enters or leaves, or changes kind, level order or direction; a `sign_off` covers every run of the same data definition with the same signature (D-125 (c)) |
 | `recipe_hash` | the recipe, whose keys are pinned, as [model bundle](model_bundle.md#the-hashes) lists it | the calibration's fitted numbers | the recipe changes; a production retrain keeps it (D-052) |
 | `model_hash` | the model file and `bundle.json` ([model bundle](model_bundle.md#the-hashes)) | the manifest and the resolved config, which carry a time | the trees, the encoder, the calibration numbers or the recipe change: every retrain (D-094, D-139) |
@@ -1289,9 +1340,9 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   set changed) is the stage's call. M2.3: Training's `run` entry carries `run_id` and no
   `periods`; Evaluation's carries `run_id` and `validation_period`, a label checked the same
   way.
-- The register side of the log (`audit_log.py`; [storage](#storage)): `export_log(log_dir: str)
-  -> bytes`, the whole log as one document, `decisions.json`, which reads back equal to the
-  entries; `record_register(cfg, entity, env, run: str, version: str, model_hash: str) ->
+- The register side of the log (`audit_log.py`; [storage](#storage)): `export_log(entries:
+  list[Entry]) -> bytes`, the given entries as one document, `decisions.json`, which reads back
+  equal to them; `record_register(cfg, entity, env, run: str, version: str, model_hash: str) ->
   Entry`, the `register` entry by the current user id, retried like Training's `run` entry and
   changing nothing in the resolved config; `read_registered_versions(log_dir: str) ->
   list[str]`, the versions the `register` entries name, read leniently like `read_run_ids`.
@@ -1309,6 +1360,10 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   through `record_sign_off`; `run` may be typed `r7` or `7`
   and is normalised to `r007`, as in `find_run`; the CLI's `decide --sign-off --run
   r007 --reason …` calls it ([model bundle](model_bundle.md)).
+- `tidy_log(cfg, entity, env) -> list[Entry]` (public, `runs.py`): saves the whole log as
+  `decisions_before_tidy_<UTC time>.json` beside the log folder, removes the entries no longer
+  in force and returns the kept ones; the CLI's `decide <config> --entity E --tidy` calls it
+  ([tidying the log](#tidying-the-log)).
 - `open_flags(entries: list[Entry]) -> dict[str, list[str]]` and `held_features(entries) ->
   list[str]` (`replay.py`, M2.2 step 1): over the effective entries, per feature the findings
   whose latest `flag` entry names it and which no `keep` naming the feature and that finding
@@ -1338,9 +1393,10 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   (Training's and Evaluation's `run` entries and the `register` entry retry,
   [storage](#storage)); the
   writer of entry 1 prints `starting a new audit log at <folder>`, so a wrong root or a log left
-  at an old path shows itself. A corrupt file, an entry under another data definition, a gap in
-  the numbering, an unknown operation or another `log_schema_version` fails loud, naming the
-  file or the entry. A `set` may write `null` (e.g. sampling
+  at an old path shows itself. A corrupt file, an entry under another data definition, a `revert`
+  naming an entry the log does not hold, an unknown operation or another `log_schema_version`
+  fails loud, naming the file or the entry; the numbers may have gaps, so a lost entry file is
+  not caught. A `set` may write `null` (e.g. sampling
   off). `resolve_config` fills the housekeeping block (framework version, time, entity, the three
   hashes, `replayed_to`, `hash_version`, the environment values used, `level_filled`) and, with
   `save_to`, writes the YAML with a header naming

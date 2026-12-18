@@ -38,3 +38,18 @@ def test_infer_naming_no_use_case_is_refused_before_a_session(
     with pytest.raises(SystemExit):
         main(["infer", "--period", "2026-11-30", "--entity", "entity_a"])
     assert "name the use cases to score" in capsys.readouterr().err
+
+
+def test_tidy_takes_no_other_option_and_a_decision_needs_a_reason(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`decide --tidy` beside `--reason` or a decision's operand stops at the parser, before the
+    config is read (it does not exist); a decision without `--reason` stops there too."""
+    tidy = ["decide", "use_case.yml", "--entity", "entity_a", "--tidy"]
+    for extra in (["--reason", "a leak"], ["--keep", "age"]):
+        with pytest.raises(SystemExit):
+            main([*tidy, *extra])
+        assert "decide --tidy records no entry; it takes no" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["decide", "use_case.yml", "--entity", "entity_a", "--exclude", "age"])
+    assert "decide needs --reason" in capsys.readouterr().err

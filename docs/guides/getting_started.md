@@ -67,6 +67,10 @@ python -m core_modelling infer <use_case>… --period <last day> --entity <entit
 - After the sign-off, an `exclude` or a flag on a final feature refuses `register` until the run
   is signed off again. An excluded feature is not excluded twice: correct the reason with
   `decide <config> --entity <entity> --update-reason <entry> --reason "<text>"`.
+- A cluttered audit log is tidied, not deleted: `decide <config> --entity <entity> --tidy` saves
+  the whole log beside it and removes what stages wrote and nothing needs any more; every
+  decision stays
+  ([tidying the log](../components/config.md#tidying-the-log)).
 - `register` takes runs trained under the framework's major and minor number (0.7 for the first
   zip), and inference scores the versions registered under it. `--help` lists each command's
   options.

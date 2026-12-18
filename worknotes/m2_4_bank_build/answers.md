@@ -1704,3 +1704,23 @@ Q906 two guides, `getting_started.md` and `bank_move.md`, in place of `bank_setu
   storage rows are read, not tested), §3 the three things off its path (a second user, a table
   over the scores, the pinned draws), §4 what to feed back.
 
+### The EDS's word on the tidy (2026-12-17), verbatim
+"Q908 to Q910 default, build it"
+- **Q908** (one command that tidies the log in place: `decide --tidy` saves the whole log as one
+  file beside the folder, then cuts the folder down to the entries in force, each keeping its
+  number; run numbers start again above the highest run kept; price: the log no longer demands
+  numbers 1 to n). **Outcome:** default, built.
+- **Q909** (a registered version carries only the entries in force for its run, with the working
+  log's numbers; the working log is not touched by registering). **Outcome:** default, built.
+- **Q910** (the tidy also drops the Evaluation entries of deleted runs, so a later card no longer
+  says the validation period moved for them; the saved whole log still holds them). **Outcome:**
+  default, built.
+- One point differs from what the questions said, for `CLAUDE.md` §4.4: not only the latest
+  Feature Checks run entry is kept, but also each earlier one that compared a period no kept one
+  compared, so a period whose drift was looked at stays refused as a validation period.
+- A second point differs, after the code review: decisions and reverts are never dropped (the
+  questions said "reverts and what they undid" go). A run on disk may have been trained between
+  a decision and its revert, and the version would then carry no entry saying who excluded the
+  feature and why. What goes is only what stages wrote: earlier flags, Feature Checks runs that
+  add no compared period, deleted runs' run and sign-off entries.
+

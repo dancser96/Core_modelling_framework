@@ -259,9 +259,10 @@ old names are in [Retired names](#retired-names).
   `assisted` in Phase 2, with `manual` (planned) to follow. Every level runs the same checks;
   what each decides at each decision point is D-132 (`docs/components/config.md`). Not a
   lifecycle tier.
-- **Decision audit log:** the append-only record of every decision taken after Target Factory, by
-  a person or a rule; the config itself never changes, and only a person's reason is rewritten
-  in place (`update_reason`). Replaying the config plus entries 1–n
+- **Decision audit log:** the record of every decision taken after Target Factory, by a person
+  or a rule; the config itself never changes. Entries are never changed or renumbered: a
+  person's reason is rewritten in place (`update_reason`), and a tidy (`tidy_log`) removes the
+  stage-written entries no longer needed after saving the whole log. Replaying the config plus its entries
   gives the **resolved config**, and the feature ledger is the log's per-feature part (D-125;
   `docs/components/config.md`).
 - **Revert:** the audit-log operation that goes back to the state after an earlier entry; the
@@ -378,7 +379,8 @@ old names are in [Retired names](#retired-names).
   (OD-27).
 - **Run / run number / `run_id`:** one Training call and its Evaluation, in one run folder,
   `<use_case>/06_models/r007/`. The `run_id` is the run number, `r` and at least three digits,
-  running per use case and never given again once an audit-log entry names it (D-088, D-139;
+  running per use case and not given again while its run is on disk, registered or named in
+  the audit log (D-088, D-139;
   `docs/components/model_bundle.md`).
 - **`run.json`:** the run's identity record, written first and never rewritten
   (`docs/components/model_bundle.md`).

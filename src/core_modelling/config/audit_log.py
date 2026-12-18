@@ -1,20 +1,22 @@
 """The decision audit log (D-125): append-only entries beside a frozen config.
 
-The config is the intent, immutable once the target is built. Every later decision, by a person,
-a rule or a stage, is one small JSON file, `<seq>.json`, in the log folder of one use case and
-data definition (`audit_log_dir`, which carries the entity through the hash). Entries are never
-edited, but for a person's reason (`update_reason`), which is documentation: a reversal is a new
-entry. The entry model and the replay (entries → resolved config) are in `replay.py`; this
-module stores and writes entries and holds the public functions `record_decision`,
-`update_reason`, `resolve_config` and `show_decisions` (the CLI command `decide` is in
-`__main__`), `read_resolved_config` for a saved resolved config, `load_entries`, a log's checked
-entries, and `record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature
-Checks', Training's and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that
-already records a rerun). `record_register` writes the `register` entry once a version is
-published, and `export_log` gives the whole log as one document, the version's
-`decisions.json`. Every writer leaves `definition.json` beside the log folder, once: what the
-data definition holds, so a log whose config is lost can still be told apart and re-keyed. The
-log is on the workspace's disk (`roots.data`, D-144).
+The config is the intent, immutable once the target is built. Every later decision, by a person, a
+rule or a stage, is one small JSON file, `<seq>.json`, in the log folder of one use case and data
+definition (`audit_log_dir`, which carries the entity through the hash). Entries are never edited,
+but for a person's reason (`update_reason`), which is documentation: a reversal is a new entry. A
+tidy (`runs.tidy_log`) removes what stages wrote that nothing needs any more, after saving the whole
+log beside the folder; numbers are never changed, so a log may have gaps and a new entry takes the
+last number plus one. The entry model and the replay (entries → resolved config) are in `replay.py`;
+this module stores and writes entries and holds the public functions `record_decision`,
+`update_reason`, `resolve_config` and `show_decisions` (the CLI command `decide` is in `__main__`),
+`read_resolved_config` for a saved resolved config, `load_entries`, a log's checked entries, and
+`record_stage_entry`, the writer of a stage's `flag` and `run` entries (Feature Checks', Training's
+and Evaluation's; `find_evaluation_entry` finds the Evaluation entry that already records a rerun).
+`record_register` writes the `register` entry once a version is published, and `export_log` gives a
+list of entries as one document: a version's `decisions.json`, or the whole log a tidy saves. Every
+writer leaves `definition.json` beside the log folder, once: what the data definition holds, so a
+log whose config is lost can still be told apart and re-keyed. The log is on the workspace's disk
+(`roots.data`, D-144).
 """
 
 import copy
@@ -82,7 +84,8 @@ __all__ = [
 ]
 
 LOG_SCHEMA_VERSION = 1
-LOG_EXPORT_SCHEMA_VERSION = 1  # `decisions.json`, the whole log as one document
+# The entries given, as one document: a version's entries in force, or the whole log a tidy saves
+LOG_EXPORT_SCHEMA_VERSION = 1
 DEFINITION_SCHEMA_VERSION = 1  # `definition.json`, never rewritten, so its format is numbered
 DEFINITION = "definition.json"  # beside the log folder, written once
 # A Training or Evaluation `run` entry, or a `register` entry, that loses its seq takes the next
@@ -130,16 +133,27 @@ def _read_entry(path: Path) -> Entry:
 
 
 def read_entries(log_dir: str) -> list[Entry]:
-    """Every entry of a log folder in `seq` order; a gap or a duplicate fails loud, a missing
-    folder is an empty log."""
+    """Every entry of a log folder in `seq` order, the numbers with gaps after a tidy; a missing
+    folder is an empty log. A revert to an entry the log does not hold fails loud."""
     folder = local_path(log_dir)
     if not folder.is_dir():
         return []
     entries = sorted((_read_entry(path) for path in folder.glob("*.json")), key=lambda e: e.seq)
-    seqs = [entry.seq for entry in entries]
-    if seqs != list(range(1, len(seqs) + 1)):
-        raise ValueError(f"audit log {log_dir}: entries must run 1..n without gaps; found {seqs}")
+    held = {0, *(entry.seq for entry in entries)}
+    for entry in entries:
+        if entry.op == "revert" and entry.to_seq not in held:
+            raise ValueError(
+                f"audit log {log_dir}: entry {entry.seq} reverts to entry {entry.to_seq}, which "
+                "the log does not hold (a tidy keeps it, so its file was removed by hand); if a "
+                "tidy ran, the whole log as it was is in the decisions_before_tidy_<time>.json "
+                "file beside the log folder"
+            )
     return entries
+
+
+def _next_seq(entries: list[Entry]) -> int:
+    """A new entry's number: the last entry's plus one, 1 for an empty log."""
+    return entries[-1].seq + 1 if entries else 1
 
 
 def _read_numbers(
@@ -182,15 +196,12 @@ def read_registered_versions(log_dir: str) -> list[str]:
     )
 
 
-def export_log(log_dir: str) -> bytes:
-    """The whole log as one JSON document, `decisions.json`: `log_export_schema_version` and
-    `entries`, each entry as stored; read back with `Entry.model_validate` it equals
-    `read_entries(log_dir)`."""
-    entries = [
-        entry.model_dump(mode="json", by_alias=True, exclude_unset=True)
-        for entry in read_entries(log_dir)
-    ]
-    document = {"log_export_schema_version": LOG_EXPORT_SCHEMA_VERSION, "entries": entries}
+def export_log(entries: list[Entry]) -> bytes:
+    """The entries as one JSON document: `log_export_schema_version` and `entries`, each entry as
+    stored; read back with `Entry.model_validate` it equals `entries`. A version's
+    `decisions.json` holds the entries in force for its run, a tidy saves the whole log."""
+    stored = [entry.model_dump(mode="json", by_alias=True, exclude_unset=True) for entry in entries]
+    document = {"log_export_schema_version": LOG_EXPORT_SCHEMA_VERSION, "entries": stored}
     return json_text(document, "decisions.json").encode("utf-8")
 
 
@@ -237,19 +248,20 @@ def resolve_config(
     upto: int | None = None,
     save_to: str | Path | None = None,
 ) -> UseCaseConfig:
-    """The config with entries 1–`upto` (default: all) replayed and validated, its housekeeping
-    filled; with `save_to`, also written as one YAML file. `cfg` is the config as loaded: a
-    resolved one is refused, since replaying onto its replayed values would give another input
-    than the file's whenever the log has changed since."""
+    """The config with the entries up to number `upto` (default: all) replayed and validated,
+    its housekeeping filled; with `save_to`, also written as one YAML file. `cfg` is the config
+    as loaded: a resolved one is refused, since replaying onto its replayed values would give
+    another input than the file's whenever the log has changed since."""
     if "resolved_input_hash" in (cfg.housekeeping or {}):
         raise ValueError(
             "resolve_config takes the config as loaded (load_config), not a resolved one: the "
             "replay starts from the file's values"
         )
     entries = load_entries(cfg, entity, env)
-    if upto is not None and not 0 <= upto <= len(entries):
-        raise ValueError(f"upto={upto} is outside the log, which has {len(entries)} entries")
-    entries = entries[:upto]
+    last = entries[-1].seq if entries else 0
+    if upto is not None and not 0 <= upto <= last:
+        raise ValueError(f"upto={upto} is outside the log, whose last entry is {last}")
+    entries = [entry for entry in entries if upto is None or entry.seq <= upto]
     raw = replay(cfg, entries)
     resolved = validate_raw(raw, "the replayed config")
     _check_not_compared(resolved, entries, "the replayed config is stale")
@@ -321,7 +333,7 @@ def _check_excludable(entries: list[Entry], features: list[str]) -> None:
     _, excluded = decisions_in_force(entries)
     for feature in features:
         if feature in excluded:
-            entry = entries[excluded[feature] - 1]
+            entry = next(e for e in entries if e.seq == excluded[feature])
             seq, by = entry.seq, entry.by
             fix = (
                 f"its reason is corrected with update_reason(..., seq={seq}, reason=...) or "
@@ -463,22 +475,26 @@ def _revert_fields(cfg: UseCaseConfig, current: dict, entries: list[Entry], to_s
     """A revert's entry fields: an earlier state, 0 being the config as written, checked like a
     `set` (D-088): it may not move the validation period to null or to one a run compared. Its
     default stage is the first undone entry's, where the trail restarts. The current state
-    (`len(entries)`) is refused here as a no-op revert: the stored entry's own rule (`to_seq`
-    below `seq`) is wider, since the new entry's `seq` is `len(entries) + 1`."""
-    if not isinstance(to_seq, int) or not 0 <= to_seq < len(entries):
+    (the last entry's) is refused here as a no-op revert: the stored entry's own rule (`to_seq`
+    below `seq`) is wider, since the new entry's `seq` is the last plus one. The entries go by
+    number, which may have gaps after a tidy."""
+    numbers = [0, *(entry.seq for entry in entries)]
+    if not isinstance(to_seq, int) or to_seq not in numbers[:-1]:
         raise ValueError(
-            f"revert_to={to_seq!r} is not an earlier state: the log has {len(entries)} entries, so "
-            f"it can go back to 0 (the config as written) … {len(entries) - 1}"
+            f"revert_to={to_seq!r} is not an earlier state: the log's last entry is {numbers[-1]}, "
+            "so it can go back to 0 (the config as written) or to an entry the log holds below it"
         )
     refused = f"revert_to={to_seq} refused"
-    target = validate_raw(replay(cfg, entries[:to_seq]), f"the state after entry {to_seq}")
+    before = [entry for entry in entries if entry.seq <= to_seq]
+    target = validate_raw(replay(cfg, before), f"the state after entry {to_seq}")
     if target.time.validation_period is None and current["time"]["validation_period"] is not None:
         raise ValueError(
             f"{refused}: it moves time.validation_period to null; a frozen training config does "
             "not become EDA-only through the log (write null in the config file instead)"
         )
     _check_not_compared(target, entries, refused)
-    return {"to_seq": to_seq, "stage": entries[to_seq].stage}
+    first_undone = next(entry for entry in entries if entry.seq > to_seq)
+    return {"to_seq": to_seq, "stage": first_undone.stage}
 
 
 def _definition(cfg: UseCaseConfig, entity: str) -> dict:
@@ -585,7 +601,7 @@ def record_decision(
         fields["findings"] = _keep_findings(entries, operand, findings)
     default_stage = fields.pop("stage")
     entry = Entry(
-        seq=len(entries) + 1,
+        seq=_next_seq(entries),
         time=utc_now(),
         by=By(kind="person", id=getpass.getuser()),
         stage=stage or default_stage,
@@ -611,9 +627,11 @@ def update_reason(
         raise ValueError("a decision needs a non-empty reason")
     cfg, env = load_config(config_path), load_environment(env_path)
     entries = load_entries(cfg, entity, env)
-    if not 1 <= seq <= len(entries):
-        raise ValueError(f"the audit log holds entries 1 … {len(entries)}, not entry {seq}")
-    entry = entries[seq - 1]
+    entry = next((entry for entry in entries if entry.seq == seq), None)
+    if entry is None:
+        raise ValueError(
+            f"the audit log holds no entry {seq} (show_decisions lists the entries it holds)"
+        )
     if entry.by.kind != "person" or entry.op not in DECISION_OPS:
         raise ValueError(
             f"entry {seq} is a {entry.by.kind}'s {entry.op!r}: only the reason of a person's "
@@ -720,7 +738,7 @@ def record_stage_entry(
     if op == "run" and stage != "feature_checks":
         return _append_with_retries(cfg, entity, env, fields, log_dir)
     entries = load_entries(cfg, entity, env, warn_if_missing=False)
-    return _write_entry(Entry(seq=len(entries) + 1, time=utc_now(), **fields), log_dir)
+    return _write_entry(Entry(seq=_next_seq(entries), time=utc_now(), **fields), log_dir)
 
 
 def find_evaluation_entry(
@@ -751,7 +769,7 @@ def _append_with_retries(
     validation period that may land meanwhile (D-088), so neither is retried."""
     for _ in range(RUN_ENTRY_ATTEMPTS):
         entries = load_entries(cfg, entity, env, warn_if_missing=False)
-        entry = Entry(seq=len(entries) + 1, time=utc_now(), **fields)
+        entry = Entry(seq=_next_seq(entries), time=utc_now(), **fields)
         if _try_write(entry, log_dir):
             return entry
     raise RuntimeError(
@@ -801,7 +819,7 @@ def record_sign_off(
         raise ValueError("a sign-off needs a non-empty reason")
     entries = load_entries(cfg, entity, env, warn_if_missing=False)
     entry = Entry(
-        seq=len(entries) + 1,
+        seq=_next_seq(entries),
         time=utc_now(),
         by=By(kind="person", id=getpass.getuser()),
         stage="sign_off",

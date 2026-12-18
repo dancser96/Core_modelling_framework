@@ -22,10 +22,15 @@ or `HEAD` when empty. Change no file and commit nothing.
    Report every hit as `file:line`, grouped by file. Any hit stops the zip until the EDS says
    which ones are fine (a `git@` remote in a setup guide is; a home path in a notebook output is
    not).
-3. **Zip.** Read the version from `src/core_modelling/__init__.py`, then:
+3. **Version.** Every zip carries its own version number (`docs/guides/bank_move.md` §4): the
+   first is 0.7.0, a later zip of fixes raises the patch number first (0.7.1, 0.7.2), in a
+   commit of its own. If `dist/` already holds a zip of the version in
+   `src/core_modelling/__init__.py`, or the EDS says that version was moved in, stop and ask
+   the EDS to raise it; a fix-only zip never changes the major or minor number.
+4. **Zip.** Read the version from `src/core_modelling/__init__.py`, then:
    `mkdir -p dist` and
    `git archive --format=zip -o dist/core_modelling_<version>.zip <ref> -- . ':(exclude)legacy'`.
    `dist/` is gitignored.
-4. **Report** in at most 10 lines: the zip's path and size, its file count
+5. **Report** in at most 10 lines: the zip's path and size, its file count
    (`unzip -l dist/core_modelling_<version>.zip`), the version, the commit
    (`git rev-parse --short <ref>`), and that it holds no `legacy/` entry.

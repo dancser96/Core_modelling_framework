@@ -139,8 +139,9 @@ through it, as does `register`'s gate; Monitoring will when it is built. The con
 - `config/identities.py`: `signed_features`, `feature_signature` and `recipe_hash`, beside the
   config's hashes, so the audit log and the runs read them without loading a model library.
 - `runs.py`: `create_run`, `read_run`, `read_run_record` (`RECORD_FIX`), `find_run`,
-  `list_runs`, `show_run`, `sign_off`, `signing_entry` (the sign-off in force for a run) and
-  `register_entry` (a run's latest `register` entry).
+  `list_runs`, `show_run`, `sign_off`, `signing_entry` (the sign-off in force for a run),
+  `register_entry` (a run's latest `register` entry) and `tidy_log` (the log's tidy,
+  [config](config.md#tidying-the-log)).
 - `model/__init__.py` exports only the public `Bundle`, `load_bundle` and `score_frame`; the
   rest is imported from its module.
 - `run_artifacts.py`: `open_run_folder` (`RunFolder`), `read_training_tables`, and the
@@ -193,13 +194,16 @@ through it, as does `register`'s gate; Monitoring will when it is built. The con
    without its thread-count line; the models score the same without them.
 6. **`run.json` is written once.** The folder is created exclusively, so two people training at
    once get two numbers. The next number is one above the highest among the existing folders
-   and the runs any audit log of the use case names, so a number that an entry names is never
-   given again, also after its folder is deleted. A crashed run that wrote no entry and whose
-   folder was deleted by hand leaves no trace, so its number may be given again. Inside the
-   bank one data root is one entity, so the numbers run per use case and entity. The audit
-   logs are read leniently for this (`audit_log.read_run_ids`: only each entry's `run_id`), so
-   an entry a newer framework version wrote stops no Training; a file that is not JSON, or a
-   `run_id` that is no run number, still fails, since a number must never be given twice.
+   and the runs any audit log of the use case names, so a number is not given twice while its
+   run is on disk, registered or named in the log. A [tidy](config.md#tidying-the-log) removes
+   the entries of deleted, unregistered runs, so their numbers are free again: delete r001 to
+   r006, tidy, and the next run of an empty use case is r001. A crashed run that wrote no entry
+   and whose folder was deleted by hand leaves no trace, so its number may be given again too.
+   Inside the bank one data root is one entity, so the numbers run per use case and entity. The
+   audit logs are read leniently for this (`audit_log.read_run_ids`: only each entry's
+   `run_id`), so an entry a newer framework version wrote stops no Training; a file that is not
+   JSON, or a `run_id` that is no run number, still fails, since a number in use must never be
+   given twice.
 7. **Versioned** (`CLAUDE.md` §2): `bundle_schema_version`, `manifest_schema_version` and the
    encoder's `schema_version`, each 2, and `run_schema_version` 2. A reader refuses another
    version and names the fix (train again), never migrating (D-007 (c)). The run folder's other
@@ -479,6 +483,7 @@ show_run(cfg, entity, env, run) -> str                           # public
 sign_off(cfg, entity, env, run, reason) -> Entry                 # public
 signing_entry(cfg, entity, env, run) -> Entry | None             # the sign-off covering the run
 register_entry(cfg, entity, env, run) -> Entry | None            # the run's latest register entry
+tidy_log(cfg, entity, env) -> list[Entry]                        # public; the kept entries
 record_sign_off(cfg, entity, env, *, run_id, signed_features, reason) -> Entry  # config/audit_log.py
 
 open_run_folder(run_folder) -> RunFolder                         # run_artifacts.py: the contract

@@ -1,17 +1,19 @@
 """The CLI (D-024): `python -m core_modelling run <config>… [--stages …] [--entity …]` runs the
 stages, and `run <config> --stages evaluation --run r007` evaluates a named run; `decide
 <config> --entity E --reason R …` appends one decision to the audit log (D-125), e.g. `--keep
-F… --findings S…`, or the feature sign-off with `--sign-off --run r007`, and `--update-reason N`
-rewrites the reason of decision N in place; `runs <config> --entity E` lists the use case's runs
-and `show-run <config> --entity E --run r007` shows one (D-139); `register <config> --entity E
---run r007 [--note TEXT]` publishes a signed-off run as the next registered version and
-`registered [use_case…]` lists the versions on the shared root; `infer use_case… --period
+F… --findings S…`, or the feature sign-off with `--sign-off --run r007`, `--update-reason N`
+rewrites the reason of decision N in place, and `decide <config> --entity E --tidy` cuts the
+log down to its entries in force after saving it whole; `runs <config> --entity E` lists the use
+case's runs and `show-run <config> --entity E --run r007` shows one (D-139); `register <config>
+--entity E --run r007 [--note TEXT]` publishes a signed-off run as the next registered version
+and `registered [use_case…]` lists the versions on the shared root; `infer use_case… --period
 2026-11-30 --entity E` scores registered versions on one period and publishes a batch per use
 case (D-143), and `infer --from-batch 20261217T010203Z …` scores a stored call's use cases
 again; `check [--install]` runs the environment check and exits non-zero when a check failed
 (D-144); `init <folder> --config NAME [--entity E]` starts a use case's folder. Parsing only;
-the logic is `run`, `record_decision`, `update_reason`, `sign_off`, `list_runs`, `show_run`,
-`register`, `list_registered`, `run_inference`, `check_environment` and `init_use_case`.
+the logic is `run`, `record_decision`, `update_reason`, `sign_off`, `tidy_log`, `list_runs`,
+`show_run`, `register`, `list_registered`, `run_inference`, `check_environment` and
+`init_use_case`.
 """
 
 import argparse
@@ -28,11 +30,12 @@ from core_modelling.environment_check import check_environment
 from core_modelling.inference import run_inference
 from core_modelling.lifecycle import list_registered, register
 from core_modelling.run import DEFAULT_STAGES, STAGES, run
-from core_modelling.runs import list_runs, show_run, sign_off
+from core_modelling.runs import list_runs, show_run, sign_off, tidy_log
 from core_modelling.use_case_init import init_use_case
 
 ENV_HELP = "the environment file (else $CORE_MODELLING_ENVIRONMENT)"
-# The decision operands `--sign-off` and `--update-reason` take none of: each is its own act.
+# The decision operands `--sign-off`, `--update-reason` and `--tidy` take none of: each is its
+# own act.
 DECISION_OPERANDS = ("exclude", "include", "keep", "findings", "set", "revert_to", "stage")
 
 
@@ -45,12 +48,14 @@ def _parse_setting(text: str) -> dict[str, object]:
 
 
 def _add_decide(commands: argparse._SubParsersAction) -> None:
-    """The `decide` subcommand: one decision, the sign-off of a run, or a decision's reason
-    rewritten."""
-    decide = commands.add_parser("decide", help="append one decision to the audit log")
+    """The `decide` subcommand: one decision, the sign-off of a run, a decision's reason
+    rewritten, or the log tidied."""
+    decide = commands.add_parser(
+        "decide", help="append one decision to the audit log, or tidy the log (--tidy)"
+    )
     decide.add_argument("config", help="the use-case config file")
     decide.add_argument("--entity", required=True)
-    decide.add_argument("--reason", required=True)
+    decide.add_argument("--reason", help="why; needed by every decide but --tidy")
     decide.add_argument("--exclude", nargs="+", metavar="FEATURE")
     decide.add_argument("--include", nargs="+", metavar="FEATURE")
     decide.add_argument("--keep", nargs="+", metavar="FEATURE")
@@ -66,6 +71,10 @@ def _add_decide(commands: argparse._SubParsersAction) -> None:
     decide.add_argument(
         "--update-reason", type=int, metavar="N", help="rewrite the reason of entry N in place"
     )
+    decide.add_argument(
+        "--tidy", action="store_true",
+        help="keep only the entries in force, each with its number, after saving the whole log",
+    )  # fmt: skip
     decide.add_argument("--evidence", nargs="*", default=(), metavar="TEXT")
     decide.add_argument("--stage")
     decide.add_argument("--env", help=ENV_HELP)
@@ -165,8 +174,19 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _check_decide(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Refuse `--sign-off` without `--run`, `--run` without `--sign-off`, and `--sign-off` or
-    `--update-reason` with a decision's operands, evidence or the other."""
+    """Refuse `--tidy` with any other decide option (it records no entry), a decide without
+    `--reason` otherwise, `--sign-off` without `--run`, `--run` without `--sign-off`, and
+    `--sign-off` or `--update-reason` with a decision's operands, evidence or the other."""
+    if args.tidy:
+        given = [*DECISION_OPERANDS, "reason", "run", "update_reason"]
+        extra = [f"--{name.replace('_', '-')}" for name in given if getattr(args, name) is not None]
+        extra += ["--sign-off"] if args.sign_off else []
+        extra += ["--evidence"] if args.evidence else []
+        if extra:
+            parser.error(f"decide --tidy records no entry; it takes no {extra}")
+        return
+    if args.reason is None:
+        parser.error("decide needs --reason: why the decision is made")
     if not args.sign_off and args.run is not None:
         parser.error("decide: --run goes with --sign-off only")
     if args.sign_off and args.run is None:
@@ -186,8 +206,11 @@ def _check_decide(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
 
 
 def _decide(args: argparse.Namespace) -> None:
-    """Record the sign-off or the decision, or rewrite a decision's reason; the entry's number
-    printed."""
+    """Record the sign-off or the decision, or rewrite a decision's reason, the entry's number
+    printed; or tidy the log, which `tidy_log` prints."""
+    if args.tidy:
+        tidy_log(load_config(args.config), args.entity, load_environment(args.env))
+        return
     if args.update_reason is not None:
         entry = update_reason(
             args.config, args.entity, args.update_reason, args.reason, env_path=args.env

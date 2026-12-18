@@ -4,8 +4,10 @@ A run is one Training call and its Evaluation, in `<use_case>/06_models/r007/`. 
 reserves the next number by creating that folder exclusively and writes `run.json` once: what the
 run was built from (`model_bundle.md` → `run.json`), taken from the resolved config and the
 environment. `next_run_id` counts the folders and every run the use case's audit logs name, so
-a number an entry names is never given again, also after its folder is deleted; a crashed run
-that wrote no entry and whose folder was deleted leaves no trace. Evaluation
+a number an entry names is never given again, also after its folder is deleted, until a tidy
+(`tidy_log`) drops the entries of the runs deleted; a crashed run that wrote no entry and whose
+folder was deleted leaves no trace. `tidy_log` cuts a log down to its entries in force
+(`entries_in_force`) after saving the whole log beside it. Evaluation
 finds its run with `find_run`; a person reads `list_runs` and `show_run`, which print what the
 files hold (`run.json`, each stage json's flat `summary`, the audit log, its sign-off and
 `register` entries among them) and compute nothing of their own, and records the feature
@@ -18,6 +20,7 @@ entry, which `register` reads. A run folder is the local tier, on
 import getpass
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -32,7 +35,13 @@ from core_modelling.artifacts import (
     utc_now,
     write_json,
 )
-from core_modelling.config.audit_log import read_entries, read_run_ids, record_sign_off
+from core_modelling.config.audit_log import (
+    export_log,
+    load_entries,
+    read_entries,
+    read_run_ids,
+    record_sign_off,
+)
 from core_modelling.config.identities import (
     HASH_VERSION,
     data_definition_hash,
@@ -40,9 +49,15 @@ from core_modelling.config.identities import (
     short,
     signed_features,
 )
-from core_modelling.config.replay import RUN_NUMBER, Entry, check_resolved, signed_off
+from core_modelling.config.replay import (
+    RUN_NUMBER,
+    Entry,
+    check_resolved,
+    entries_in_force,
+    signed_off,
+)
 from core_modelling.config.schema import UseCaseConfig
-from core_modelling.environment import EnvironmentConfig, data_path, models_dir
+from core_modelling.environment import EnvironmentConfig, audit_log_dir, data_path, models_dir
 from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
 from core_modelling.model.encoder import check_encoder
 
@@ -58,6 +73,7 @@ FIXED_COLUMNS = ["run", "started_at", "started_by", "data_definition"]
 STATE_COLUMNS = ["trained", "evaluated", "signed_off"]
 REGISTERED = "registered"  # list_runs' column after the states: the version the run became, or ""
 UNREADABLE = "unreadable"  # list_runs' last column: why the run cannot be read, "" when it can
+TIDY_TIME = "%Y%m%dT%H%M%SZ"  # the saved log's UTC time, written as a scoring call's
 RECORD_FIX = ("read the run with the framework version that trained it (the use case's pin, "
               "raised when that is newer), or train a new run")  # fmt: skip
 
@@ -540,3 +556,56 @@ def sign_off(
         raise ValueError(f"sign-off refused: run {run} is incomplete ({folder} has no training/)")
     _, signed = _signed_features(folder)
     return record_sign_off(cfg, entity, env, run_id=run, signed_features=signed, reason=reason)
+
+
+def _kept_runs(
+    env: EnvironmentConfig, cfg: UseCaseConfig, entries: list[Entry]
+) -> tuple[set[str], set[str]]:
+    """The runs whose entries a tidy keeps, every run folder on disk and every run a `register`
+    entry names, and the feature signatures of the trained folders' final lists; a folder not
+    trained counts by its number only. A trained folder whose bundle this version cannot read
+    (`_readable_bundle`) is refused, naming why: a sign-off covering it by signature alone would
+    otherwise be dropped."""
+    folders = _run_folders(env, cfg)
+    runs = {folder.name for folder in folders}
+    runs |= {entry.run_id for entry in entries if entry.op == "register"}
+    signatures, unreadable = set(), []
+    for folder in filter(_is_trained, folders):
+        signed, reason = _readable_bundle(folder)
+        if signed is None:
+            unreadable.append(f"{folder.name}: {reason}")
+        else:
+            signatures.add(signed[0])
+    if unreadable:
+        raise ValueError(
+            f"tidy refused, nothing written: this version cannot read the bundle of trained runs, "
+            f"so a sign-off covering one could be dropped: {'; '.join(unreadable)}. Tidy with the "
+            "framework version that trained them, or delete those run folders"
+        )
+    return runs, signatures
+
+
+def tidy_log(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[Entry]:
+    """Cut the audit log of `cfg` on `entity` down to its entries in force (`entries_in_force`
+    over `_kept_runs`): every decision and revert stays, and of what stages wrote only what is
+    still needed, each entry with its number. The whole log is saved first as
+    `decisions_before_tidy_<UTC time>.json` beside the log folder; returns the kept entries. A
+    log with nothing to drop is left as it is. No run folder is touched: a run keeps its own
+    resolved config."""
+    entries = load_entries(cfg, entity, env)
+    log_dir = audit_log_dir(env, cfg, entity)
+    kept = entries_in_force(entries, *_kept_runs(env, cfg, entries))
+    if len(kept) == len(entries):
+        print(f"tidy: all {len(entries)} entries of {log_dir} are in force; nothing to remove")
+        return entries
+    folder = local_path(log_dir)
+    saved = folder.parent / f"decisions_before_tidy_{datetime.now(UTC):{TIDY_TIME}}.json"
+    saved.write_bytes(export_log(entries))
+    numbers = {entry.seq for entry in kept}
+    for entry in entries:
+        if entry.seq not in numbers:
+            (folder / f"{entry.seq:04d}.json").unlink()
+    print(f"tidy: kept {len(kept)} of {len(entries)} entries of {log_dir}, each with its "
+          f"number; the whole log is saved at {saved}")  # fmt: skip
+    print(f"tidy: the next run is {next_run_id(models_dir(env, cfg), _use_case_run_ids(env, cfg))}")
+    return kept

@@ -54,6 +54,10 @@ together with the topics to raise with the Chief DS.
   (out-of-fold) column, the configured slices and its considerations as sentences. `init`
   takes the entity. `docs/guides/bank_setup.md` became two guides: `getting_started.md` and
   `bank_move.md`.
+  The audit log can be tidied: `tidy_log` (`decide --tidy`) saves the whole log as one file
+  and removes the stage-written entries no longer needed, each kept entry keeping its number, and a
+  registered version carries the entries in force for its run (D-125). The move's guide is
+  now what to change first and what to look at, stage by stage, on the first use case.
 - **2026-12-17 — M2.4's last major step built: for users and the move (0.7.0).** Notebook
   `07_inference`; notebooks 01 to 06 run on a use case other than the example once `init` has
   set the config; `docs/guides/getting_started.md` (a first run inside) and `docs/guides/bank_move.md` (the

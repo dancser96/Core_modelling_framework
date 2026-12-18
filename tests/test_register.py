@@ -19,7 +19,12 @@ from pyspark.sql import SparkSession
 from core_modelling import __version__
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.audit_log import record_decision, record_stage_entry
+from core_modelling.config.audit_log import (
+    Entry,
+    read_entries,
+    record_decision,
+    record_stage_entry,
+)
 from core_modelling.config.identities import resolved_input_hash
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir, registered_dir
 from core_modelling.evaluation.records.drift_reference import DRIFT_REFERENCE_FILE
@@ -348,6 +353,34 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     assert {name: record[name] for name in labels} == labels
     assert {name: card["details"][name] for name in labels} == labels
     assert all(value in page for value in labels.values())
+
+
+def test_the_versions_decisions_hold_the_entries_in_force_for_its_run(
+    spark: SparkSession,
+    trained_env: EnvironmentConfig,
+    card_quick: UseCaseConfig,
+    evaluated_card: StageResult,
+    tmp_path: Path,
+) -> None:
+    """The version's `decisions.json` holds the entries in force for the registered run with the
+    working log's numbers: a deleted run's entry is left out, the revert and the record's
+    sign-off are in, and the working log keeps every entry."""
+    run = evaluated_card.meta["run_id"]
+    env = _signed_copy(trained_env, card_quick, run, tmp_path / "workspace")
+    files = _decision_files(card_quick, env, tmp_path)
+    other = record_stage_entry(card_quick, ENTITY, env, stage="training", op="run",
+                               run_id="r099", reason="a run deleted since")  # fmt: skip
+    record_decision(files["config_path"], ENTITY, revert_to=other.seq - 1, reason="undo",
+                    env_path=files["env_path"])  # fmt: skip
+    record = register(card_quick, ENTITY, env, spark, run)
+    document = json.loads((_version_folder(env, record) / "decisions.json").read_text())
+    copied = [Entry.model_validate(entry) for entry in document["entries"]]
+    assert {entry.run_id for entry in copied if entry.run_id is not None} == {run}
+    assert "revert" in {entry.op for entry in copied}
+    assert other.seq not in {entry.seq for entry in copied}
+    assert record["log_entries"]["sign_off"] in {entry.seq for entry in copied}
+    working = {entry.seq for entry in read_entries(audit_log_dir(env, card_quick, ENTITY))}
+    assert {entry.seq for entry in copied} < working
 
 
 def test_the_gate_compares_entry_numbers_with_the_sign_off() -> None:

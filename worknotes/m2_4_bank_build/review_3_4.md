@@ -37,7 +37,12 @@ fix round changed, by part (the "To try" walk of §7 holds, with the names below
 | D | A batch id is `<call time UTC to the second>-<version>`, e.g. `20261217T010203Z-v001`; no random token, and nothing is built for two calls of one second: the same-second refusal of A253 is dropped (Q899). `from_batch` stays and takes a call's time or a batch id (Q904). A batch folder of the earlier form is refused by `read_scores`: remove a local `07_model_output` from before. |
 | E | `bank_setup.md` is two guides, `getting_started.md` and `bank_move.md` (Q906). Notebook 07 displays the outcome and keeps scoring a batch again as an appendix. No local version label; the move is an as-is copy (Q897, Q898). Nothing for entities (Q895). |
 
-Open: whether a registered version's copy of the audit log is cut to the entries in force.
+After the EDS's third remarks (Q907 to Q910): the audit log can be tidied. `tidy_log(cfg, entity, env)`
+(`decide --tidy`) saves the whole log as one file beside the folder and removes the stage-written
+entries no longer needed (decisions and reverts always stay), each kept entry keeping its number; a registered version's `decisions.json`
+holds the entries in force for its run. To read: `entries_in_force` in `config/replay.py` and
+`tidy_log` in `runs.py`. The two guides were reworked too: `getting_started.md` §2 (two ways to
+start a use case) and `bank_move.md` (what to change first; what to look at stage by stage).
 
 ## 1. What was built
 **A. Before a run**

@@ -58,6 +58,7 @@ from core_modelling.config.replay import (
     Entry,
     decisions_in_force,
     effective_entries,
+    entries_in_force,
     open_flags,
 )
 from core_modelling.config.schema import UseCaseConfig
@@ -133,7 +134,8 @@ def register(
     record = build_record(gated, key, cfg, event, entries, later)
     with tempfile.TemporaryDirectory(prefix="core_modelling-") as temporary:
         staged = f"{temporary}/{version}"
-        record = _stage_version(staged, gated.read.folder, card, export_log(log_dir), record)
+        decisions = export_log(entries_in_force(entries, {run}, {gated.signing.signature}))
+        record = _stage_version(staged, gated.read.folder, card, decisions, record)
         where = publish_version(env, spark, cfg.use_case, staged, version)
         # Inside the block: its exit raises when it cannot delete the folder, after publishing.
         _record_entry(cfg, entity, env, run, version, model_hash, where)
@@ -401,7 +403,8 @@ def _stage_version(
     """Write the version at the new local folder `staged` (lifecycle.md → The version's folder)
     and return its record: the run's bundle and drift reference byte for byte, Training's
     resolved config, the reports, the registered `card` with both pages rendered again from it,
-    `decisions` (the audit log's export) and, last, `record` with every other file's SHA-256."""
+    `decisions` (the audit log's entries in force for the run, `entries_in_force`, with their
+    numbers) and, last, `record` with every other file's SHA-256."""
     root, run = Path(staged), local_path(run_folder)
     shutil.copytree(run / "bundle", root / BUNDLE_FOLDER)
     shutil.copyfile(run / "training" / RESOLVED_CONFIG_FILE, root / RESOLVED_CONFIG_FILE)

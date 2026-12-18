@@ -52,14 +52,16 @@ from core_modelling.config.replay import (
     APPLY_BY_OP,
     Op,
     effective_entries,
+    entries_in_force,
     open_flags,
     replay,
     signed_off,
     validate_raw,
 )
 from core_modelling.config.schema import TASK_CHOICES, FeatureChecks
-from core_modelling.environment import EnvironmentConfig, Roots, audit_log_dir
+from core_modelling.environment import EnvironmentConfig, Roots, audit_log_dir, models_dir
 from core_modelling.periods import PERIODS
+from core_modelling.runs import tidy_log
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "tests/conf/cc_acquisition.yml"
@@ -291,7 +293,7 @@ def test_revert_shows_in_the_resolved_file_and_the_table(
     saved = tmp_path / "resolved.yml"
     resolve_config(cfg, ENTITY, env, save_to=saved)
     lines = saved.read_text().splitlines()
-    assert lines[0].startswith("# resolved: cc_acquisition + entries 1–5")
+    assert lines[0].startswith("# resolved: cc_acquisition + entries up to #5")
     assert lines[1] == "# entry 4 reverted to the state after #1"
     assert "# training.max_iter: #5" in lines and not [line for line in lines if ": #2" in line]
     table = show_decisions(cfg, ENTITY, env)
@@ -309,9 +311,8 @@ def test_revert_refusals(
     operand, and a stored entry must point below its own `seq`."""
     decide = dict(env_path=str(env_path))
     for to_seq in (5, 7, -1):
-        with pytest.raises(
-            ValueError, match=f"revert_to={to_seq} is not an earlier state: the log has 5"
-        ):
+        refused = f"revert_to={to_seq} is not an earlier state: the log's last entry is 5"
+        with pytest.raises(ValueError, match=refused):
             record_decision(config_path, ENTITY, revert_to=to_seq, reason="r", **decide)
     with pytest.raises(ValueError, match="exactly one of"):
         record_decision(config_path, ENTITY, revert_to=0, exclude=["age"], reason="r", **decide)
@@ -478,9 +479,9 @@ def test_definition_json_is_written_once_and_never_rewritten(
 def test_an_exported_log_reads_back_as_its_entries(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """`export_log` is the whole log as one document, `decisions.json`, unedited."""
+    """`export_log` is a list of entries as one document, unedited."""
     log_dir = audit_log_dir(env, cfg, ENTITY)
-    document = json.loads(export_log(log_dir))
+    document = json.loads(export_log(read_entries(log_dir)))
     assert document["log_export_schema_version"] == 1
     assert [Entry.model_validate(entry) for entry in document["entries"]] == read_entries(log_dir)
 
@@ -556,7 +557,7 @@ def test_saved_resolved_config_names_its_entries_and_loads_back(
     saved = tmp_path / "resolved.yml"
     resolved = resolve_config(cfg, ENTITY, env, save_to=saved)
     text = saved.read_text()
-    assert text.startswith("# resolved: cc_acquisition + entries 1–12")
+    assert text.startswith("# resolved: cc_acquisition + entries up to #12")
     assert "# training.max_iter: #10" in text and "# features.excluded.nationality: #12" in text
     assert f"# features.held.{QUALITY[1]}: #2" in text and f"features.held.{LEAKS[0]}" not in text
     assert resolved_input_hash(read_resolved_config(saved)) == resolved_input_hash(resolved)
@@ -730,7 +731,7 @@ def test_update_reason_refusals(
     before = read_entries(log_dir)
     with pytest.raises(ValueError, match="non-empty reason"):
         update_reason(config_path, ENTITY, 1, " ", **decide)
-    with pytest.raises(ValueError, match="holds entries 1 … 3, not entry 4"):
+    with pytest.raises(ValueError, match="the audit log holds no entry 4"):
         update_reason(config_path, ENTITY, 4, "r", **decide)
     for seq, kind, op in ((1, "stage", "flag"), (2, "rule", "exclude"), (3, "person", "sign_off")):
         with pytest.raises(ValueError, match=f"entry {seq} is a {kind}'s '{op}': only"):
@@ -850,7 +851,7 @@ def test_a_run_entry_that_loses_the_race_takes_the_next_seq(
     cfg: UseCaseConfig, env: EnvironmentConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Another session writes entry 1 between Training's read and its write: Training's `run`
-    entry becomes entry 2, the log still runs 1..n. A number that stays taken fails after
+    entry becomes entry 2, the next number. A number that stays taken fails after
     `RUN_ENTRY_ATTEMPTS`, and Feature Checks' `run` entry, whose periods block a move of the
     validation period, is never retried."""
     log_dir = audit_log_dir(env, cfg, ENTITY)
@@ -910,15 +911,25 @@ def test_every_op_has_its_apply_function() -> None:
     assert set(APPLY_BY_OP) == set(get_args(Op)) - {"revert"}
 
 
-def test_gaps_newer_schema_and_unknown_ops_fail_loud(
+def test_a_log_with_gaps_reads_and_a_revert_to_a_missing_entry_fails_loud(
     cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """The log is a closed list of operations numbered 1..n, read by one schema version."""
+    """After a tidy the numbers may have gaps; a revert to a number the log does not hold fails,
+    naming both entries and the whole log a tidy saved."""
     log_dir = audit_log_dir(env, cfg, ENTITY)
     _write_json(cfg, env, 1, by=_rule("r"), stage="s", op="exclude", features=["cc_flag"])
     _write_json(cfg, env, 3, by=_rule("r"), stage="s", op="exclude", features=["age"])
-    with pytest.raises(ValueError, match=r"without gaps; found \[1, 3\]"):
+    assert [entry.seq for entry in read_entries(log_dir)] == [1, 3]
+    _write_json(cfg, env, 4, by=_rule("r"), stage="s", op="revert", to_seq=2)
+    missing = "entry 4 reverts to entry 2, which the log does not hold .* decisions_before_tidy_"
+    with pytest.raises(ValueError, match=missing):
         read_entries(log_dir)
+
+
+def test_newer_schema_and_unknown_ops_fail_loud(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:
+    """The log is a closed list of operations, read by one schema version."""
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    _write_json(cfg, env, 1, by=_rule("r"), stage="s", op="exclude", features=["cc_flag"])
     path = _write_json(cfg, env, 2, by=_rule("r"), stage="s", op="rename", features=["age"])
     with pytest.raises(ValueError, match=f"{path.name} is not valid"):
         read_entries(log_dir)
@@ -1586,3 +1597,130 @@ def test_a_set_on_a_task_filled_setting_records_the_value_in_force(
                             ("training.tweedie_variance_power", 1.3))
     ]  # fmt: skip
     assert [entry.from_value for entry in entries] == ["mean", 1.5]
+
+
+def test_entries_in_force_keep_what_the_log_still_needs(cfg: UseCaseConfig) -> None:
+    """A tidy keeps every decision and revert (an exclude undone with a kept run trained in
+    between), a revert's target, each finding's latest flag over the log and up to a kept run's
+    `replayed_to`, the Feature Checks runs that hold a compared period, the kept runs' entries, a
+    sign-off of a list a kept run shares and a promote; it drops an earlier flag, a Feature
+    Checks run a later one covers, and a deleted run's run and sign-off entries."""
+    signed, other = _numeric(["age", "income"]), _numeric(["age"])
+    later = dict(validation_period="2025-11")
+    log = [
+        _entry(cfg, 1, op="flag", finding=LEAK, features=LEAKS),
+        _run(cfg, 2, "training", run_id="r001", replayed_to=1),  # r001 was trained holding both
+        _entry(cfg, 3, op="flag", finding=LEAK, features=LEAKS[:1]),
+        _run(cfg, 4, "feature_checks", periods=["2025-03", "2025-04"]),
+        _run(cfg, 5, "feature_checks", periods=["2025-04"]),  # covered by entry 9
+        _run(cfg, 6, "training", run_id="r009", replayed_to=5),  # deleted; entry 10's target
+        _entry(cfg, 7, op="exclude", features=LEAKS[1:]),
+        _run(cfg, 8, "training", run_id="r002", replayed_to=7),  # trained with entry 7 in force
+        _run(cfg, 9, "feature_checks", periods=["2025-04", "2025-05"]),
+        _entry(cfg, 10, op="revert", to_seq=6),
+        _run(cfg, 11, "evaluation", run_id="r009", **later),
+        _run(cfg, 12, "evaluation", run_id="r002", **later),
+        _sign_off(cfg, 13, "r009", signed),  # r002 has the same final list
+        _sign_off(cfg, 14, "r009", other),
+        _entry(cfg, 15, op="keep", features=UNSTABLE[:1], findings=[]),
+        _entry(cfg, 16, op="register", stage="register", run_id="r002", version="v001",
+               model_hash="a" * 64),
+        _entry(cfg, 17, op="promote"),
+    ]  # fmt: skip
+    kept = entries_in_force(log, {"r001", "r002"}, {feature_signature(signed)})
+    assert [entry.seq for entry in kept] == [1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 15, 16, 17]
+    assert replay(cfg, kept) == replay(cfg, log) and open_flags(kept) == open_flags(log)
+    for upto in (1, 7):  # the state each kept run was trained from
+        before = [entry for entry in kept if entry.seq <= upto]
+        assert replay(cfg, before) == replay(cfg, log[:upto])
+        assert open_flags(before) == open_flags(log[:upto])
+
+
+@pytest.fixture
+def tidied(
+    config_path: Path,
+    env_path: Path,
+    cfg: UseCaseConfig,
+    env: EnvironmentConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> list[Entry]:
+    """Entries 1–10 written, then tidied: a deleted run's entries (4, 10) and a flag neither the
+    log nor run `r002`, which keeps its folder, still holds (8) go; the set undone by the revert
+    (5, 6) stays. The entries before the tidy; `capsys` is taken here so the test reads what the
+    tidy printed."""
+    decide = dict(env_path=str(env_path))
+    _flag(cfg, env, LEAK, LEAKS)
+    record_stage_entry(cfg, ENTITY, env, stage="feature_checks", op="run", periods=COMPARED,
+                       reason="Feature Checks run")  # fmt: skip
+    record_decision(config_path, ENTITY, exclude=LEAKS[1:], reason="leak", **decide)
+    record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r001",
+                       replayed_to=3, reason="run")  # fmt: skip
+    record_decision(config_path, ENTITY, set={"training.max_iter": 300}, reason="A", **decide)
+    record_decision(config_path, ENTITY, revert_to=3, reason="back", **decide)
+    record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r002",
+                       replayed_to=6, reason="run")  # fmt: skip
+    _flag(cfg, env, LEAK, LEAKS[:1])
+    _flag(cfg, env, LEAK, LEAKS[:1])
+    record_stage_entry(cfg, ENTITY, env, stage="evaluation", op="run", run_id="r001",
+                       validation_period="2025-11", reason="evaluated")  # fmt: skip
+    Path(models_dir(env, cfg, "r002")).mkdir(parents=True)
+    before = read_entries(audit_log_dir(env, cfg, ENTITY))
+    tidy_log(cfg, ENTITY, env)
+    return before
+
+
+def test_tidy_keeps_the_entries_in_force_and_saves_the_whole_log(
+    tidied: list[Entry],
+    config_path: Path,
+    env_path: Path,
+    cfg: UseCaseConfig,
+    env: EnvironmentConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The kept entries keep their numbers and replay to the same config and open flags, also at
+    the kept run's `replayed_to`; the whole log is saved once beside the log folder; a second
+    tidy changes nothing; the next decision takes the last kept number plus one, here the
+    number of the dropped last entry."""
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    after = read_entries(log_dir)
+    assert [entry.seq for entry in after] == [1, 2, 3, 5, 6, 7, 9]
+    assert replay(cfg, after) == replay(cfg, tidied) and open_flags(after) == open_flags(tidied)
+    assert open_flags(after[:5]) == open_flags(tidied[:6])  # up to r002's replayed_to, 6
+    (saved,) = Path(log_dir).parent.glob("decisions_before_tidy_*.json")
+    document = json.loads(saved.read_text())
+    assert [Entry.model_validate(entry) for entry in document["entries"]] == tidied
+    assert "kept 7 of 10 entries" in capsys.readouterr().out
+    assert tidy_log(cfg, ENTITY, env) == after == read_entries(log_dir)
+    assert len(list(Path(log_dir).parent.glob("decisions_before_tidy_*.json"))) == 1
+    assert "nothing to remove" in capsys.readouterr().out
+    entry = record_decision(config_path, ENTITY, set={"training.max_iter": 250}, reason="B",
+                            env_path=str(env_path))  # fmt: skip
+    assert entry.seq == 10
+
+
+def test_after_a_tidy_a_revert_goes_to_a_kept_entry_only(
+    tidied: list[Entry], config_path: Path, env_path: Path
+) -> None:
+    """A revert to an entry the tidy kept is recorded; one to a flag it removed is refused."""
+    decide = dict(env_path=str(env_path))
+    with pytest.raises(ValueError, match="revert_to=8 is not an earlier state"):
+        record_decision(config_path, ENTITY, revert_to=8, reason="r", **decide)
+    entry = record_decision(config_path, ENTITY, revert_to=3, reason="r", **decide)
+    assert (entry.seq, entry.to_seq, entry.stage) == (10, 3, "training")
+
+
+def test_tidy_refuses_a_trained_run_whose_bundle_it_cannot_read(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A trained run folder whose bundle this version cannot read stops the tidy before anything
+    is written, naming the folder, why and the way out."""
+    _flag(cfg, env, LEAK, LEAKS)
+    _flag(cfg, env, LEAK, LEAKS[:1])
+    training = Path(models_dir(env, cfg, "r005")) / "training"
+    training.mkdir(parents=True)
+    (training / "training.json").write_text("{}")
+    log_dir = audit_log_dir(env, cfg, ENTITY)
+    with pytest.raises(ValueError, match="r005: .*has no bundle.json.* delete those run folders"):
+        tidy_log(cfg, ENTITY, env)
+    assert len(read_entries(log_dir)) == 2
+    assert not list(Path(log_dir).parent.glob("decisions_before_tidy_*.json"))

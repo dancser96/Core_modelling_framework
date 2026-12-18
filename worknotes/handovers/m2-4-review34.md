@@ -44,34 +44,25 @@ and about 10 doc lines, added on a reviewer's "blocking" finding against the EDS
 Memory saved: `feedback_no_same_second_provisions.md`. `ruff check` clean on both files.
 
 ## Next
-The closing report of the fix round was given to the EDS on 2026-12-17. The EDS then sent three
-remarks (verbatim with outcomes at the end of `m2_4_bank_build/answers.md`):
-- **Done, docs only, no test needed:** `docs/guides/getting_started.md` §2 (two ways to start a
-  use case, both optional: `init` into a folder of its own, or in place in the branch) and
-  `docs/guides/bank_move.md` (§1 what to change before anything, §2 what to look at stage by
-  stage on the first use case, §3 what is off its path, §4 what to feed back). Links to the
-  renamed sections fixed in `bank_build_faq.md`, `components/environment.md`, `docs/README.md`.
-- **Open, nothing built:** the EDS finds a never-tidied audit log too strict: a user would delete
-  the decisions folder and lose the decisions. Agreed in chat, proposed as three questions:
-  - **Q908** `decide --tidy` (`tidy_log`): saves the whole log as one file beside it, then
-    rewrites the folder to the entries in force, each keeping its number. In force: decisions no
-    revert undid; each finding's latest flag and the latest Feature Checks run entry; the
-    Training, Evaluation and sign-off entries of every run still on disk or registered; every
-    register entry. Price: `read_entries` no longer demands numbers 1..n (a lost entry file is
-    no longer caught), `effective_entries` goes by number instead of position, a new entry takes
-    the last number plus one. Run numbers then start again above the highest run kept. Default:
-    build it.
-  - **Q909** the registered version's `decisions.json` holds only the entries in force for the
-    registered run, with the working log's numbers (same function, the working log untouched).
-    Default: yes.
-  - **Q910** the tidy drops the Evaluation entries of deleted runs, so a later card no longer
-    says the validation period moved (`validation_period_moved`,
-    `evaluation/records/card.py`); the saved full log still holds them. Default: drop them.
-  Why not a fresh log numbered from 1: entry numbers are stored in `run.json`
-  (`replayed_to`), the reports, the sign-off gate and `registration.json` (`log_entries`), so a
-  renumbered log leaves every run on disk pointing at the wrong entries.
-- Still to mention if not acted on: the EDS's scratch cell in notebook 05 (signs off r007,
-  reason "Test") should go before the commit; `LEVEL_DEFAULTS` still carries
-  `training.max_iter`.
-- Standing: the commit, `/bank-zip` and deleting `worknotes/m2_4_bank_build/` only on the EDS's
-  word; never edit `legacy/`; no bank names anywhere; nothing for two events of one second.
+The audit log's tidy (the EDS: "Q908 to Q910 default, build it") is built, documented and
+tested; the report was given to the EDS on 2026-12-17. Nothing of it is committed: the EDS
+committed `f4cf922` "M2.4 post-review" before it, and left `.claude/commands/bank-zip.md` out.
+- **What holds:** `tidy_log(cfg, entity, env)` in `runs.py` (`decide --tidy`) saves the whole
+  log as `decisions_before_tidy_<UTC time>.json` beside the folder and removes the stage-written
+  entries no longer needed; `entries_in_force(entries, runs, signatures)` in `config/replay.py`
+  is the rule; `register` writes `export_log(entries_in_force(entries, {run},
+  {signing.signature}))`. Entry numbers are kept, so logs may have gaps (`read_entries`,
+  `replay`, `effective_entries`, `_revert_fields`, `update_reason`, `_check_excludable`,
+  `resolve_config(upto=)` go by number).
+- **Two points differ from the questions, both told to the EDS:** every decision and revert
+  stays (the code review's blocking finding); Feature Checks run entries stay when they carry a
+  compared period no kept one has (§4.4).
+- **Tests after the last edit:** `tests/test_register.py` 24 passed; register, runs, audit log,
+  command-line, decisions and ledger tests 173 passed (with the one test fixed); full suite
+  before the fix round 1,628 passed; `ruff check .` and `ruff format --check src tests` clean.
+- **Accepted, told to the EDS:** a lost entry file is no longer caught; a new entry reuses a
+  number when the tidy dropped the log's last entries; a deleted run's validation period is no
+  longer counted on a later card.
+- **Waiting for the EDS:** the commit of the tidy, `/bank-zip`, deleting
+  `worknotes/m2_4_bank_build/`. `LEVEL_DEFAULTS` still carries `training.max_iter` (mentioned).
+- Standing: never edit `legacy/`; no bank names anywhere; nothing for two events of one second.

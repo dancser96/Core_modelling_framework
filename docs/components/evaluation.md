@@ -631,7 +631,10 @@ required disclosure (`_limits` in `views/summary.py`):
 4. The validation periods earlier Evaluation runs scored, when there are any
    (`earlier_validations`, from the audit log's Evaluation `run` entries). The validation
    period is outside the data-definition hash and Training's digest, so one run can be
-   evaluated on several; nothing prevents it, and the report makes it visible.
+   evaluated on several; nothing prevents it, and the report makes it visible. These periods
+   and the card's `validation_period_moved` come from the Evaluation entries the log holds, so
+   after a [tidy](config.md#tidying-the-log) they leave out deleted runs' periods, which the
+   saved whole log still holds.
 5. When the pooling note applies (Pooled and per period): the metrics and parts whose pooled
    and per-period values differ, since the base rate moved inside the window; read the values
    per period.

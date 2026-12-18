@@ -91,9 +91,11 @@ def build_record(
 
 
 def _log_entries(entries: list[Entry], run: dict, evaluation: dict, signing: Entry) -> dict:
-    """The run's own entries in `decisions.json` by number: the entry Training replayed to, its
-    Training and Evaluation `run` entries and the sign-off covering it. A `run` entry the log
-    lacks (its write failed after the stage, `RUN_ENTRY_EFFECT`) is None, and printed."""
+    """The run's own entries by their number in the working log, which `decisions.json` keeps:
+    the entry Training replayed to (which the version's copy, the entries in force alone, may
+    not hold), its Training and Evaluation `run` entries and the sign-off covering it. A `run`
+    entry the log lacks (its write failed after the stage, `RUN_ENTRY_EFFECT`) is None, and
+    printed."""
     run_id = run["run_id"]
     trained = [entry.seq for entry in entries
                if (entry.stage, entry.op, entry.run_id) == ("training", "run", run_id)]  # fmt: skip

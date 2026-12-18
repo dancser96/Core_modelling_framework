@@ -1,19 +1,21 @@
 """From entries to the resolved config (D-125): the entry model and what each operation does.
 
-An `Entry` is one decision. `APPLY_BY_OP` maps every allowed operation to one small function on
-the config's raw dict; `replay` runs entries 1–n through it in one pass, keeping the state after
-each entry, and the result validated by the config schema is the resolved config, a run's one
+An `Entry` is one decision. `APPLY_BY_OP` maps every allowed operation to one small function on the
+config's raw dict; `replay` runs the entries through it in order in one pass, keeping the state
+after each entry, and the result validated by the config schema is the resolved config, a run's one
 input. A `set` changes a setting, one of the paths in `LOGGABLE_SETTINGS`. A `revert` takes the
 stored state after entry `to_seq` (the entries after it stay as the trail). The feature entries
-change the three feature lists, which the replay writes last from the effective entries (the ones
-no revert undid): `features.excluded` and `features.kept` from `decisions_in_force`, the one walk
-of what exclude, include and keep mean, and `features.held` from the open flags (`open_flags`),
-which Training leaves out (D-134). The other operations are the trail, `register` among them
-(the run, the version it became and the model hash). A `sign_off` stores each final feature as
-the feature signature covers it (`signed_features`), so its signature is recomputed from the
-entry alone; `signed_off` reads the sign-off in force for a signature. `check_resolved` refuses a
-config that was only loaded where the resolved one is needed, and `dump_resolved` is the
-resolved config's one YAML form.
+change the three feature lists, which the replay writes last from the effective entries (the ones no
+revert undid): `features.excluded` and `features.kept` from `decisions_in_force`, the one walk of
+what exclude, include and keep mean, and `features.held` from the open flags (`open_flags`), which
+Training leaves out (D-134). The other operations are the trail, `register` among them (the run, the
+version it became and the model hash). A `sign_off` stores each final feature as the feature
+signature covers it (`signed_features`), so its signature is recomputed from the entry alone;
+`signed_off` reads the sign-off in force for a signature. `entries_in_force` gives the entries a
+tidy keeps (`runs.tidy_log`) and a registered version's `decisions.json` holds: every decision and
+revert, and of what stages wrote only what is still needed. `check_resolved` refuses a config that
+was only loaded where the resolved one is needed, and `dump_resolved` is the resolved config's one
+YAML form.
 Storage, writing and the public functions live in `audit_log.py`.
 """
 
@@ -403,21 +405,23 @@ def validate_raw(raw: dict, context: str) -> UseCaseConfig:
 
 def replay(cfg: UseCaseConfig, entries: list[Entry]) -> dict:
     """The config's raw dict after the entries, in one pass; a stale entry fails citing its `seq`.
-    `states[n]` is the state after the first n entries (entry n, since the entries run 1..n): a
-    `revert` takes `states[to_seq]` and the later entries continue from it. The feature lists are
-    written last: the excluded and kept features in force, and the open flags' in `held`. A
-    config that sets one of those lists is refused: its values would be overwritten without a
-    word (the replay starts from the config as loaded; `resolve_config` refuses a resolved one)."""
+    `states[n]` is the state after entry n (`states[0]` the config as loaded; the numbers may
+    have gaps after a tidy): a `revert` takes `states[to_seq]` and the later entries continue
+    from it. The feature lists are written last: the excluded and kept features in force, and
+    the open flags' in `held`. A config that sets one of those lists is refused: its values
+    would be overwritten without a word (the replay starts from the config as loaded;
+    `resolve_config` refuses a resolved one)."""
     filled = sorted(name for name in REPLAY_FIELDS if getattr(cfg.features, name))
     if filled:
         raise ValueError(
             f"the config sets features.{', features.'.join(filled)}, which the audit log's "
             "replay writes: record exclude and keep entries instead (D-125, D-134)"
         )
-    states = [cfg.model_dump(mode="json")]
+    raw = cfg.model_dump(mode="json")
+    states = {0: raw}
     for entry in entries:
         if entry.op == "revert":
-            states.append(states[entry.to_seq])
+            raw = states[entry.seq] = states[entry.to_seq]
             continue
         stale = f"entry {entry.seq} is stale"
         if entry.op in FEATURE_OPS:
@@ -427,12 +431,11 @@ def replay(cfg: UseCaseConfig, entries: list[Entry]) -> dict:
             # seed, nor set a threshold of a step the config no longer runs.
             if entry.path not in LOGGABLE_SETTINGS:
                 raise ValueError(f"{stale}: {entry.path} is not a loggable setting")
-            check_settable(states[-1], entry.path, stale)
-        raw = APPLY_BY_OP[entry.op](copy.deepcopy(states[-1]), entry)  # stored states stay as is
+            check_settable(raw, entry.path, stale)
+        raw = APPLY_BY_OP[entry.op](copy.deepcopy(raw), entry)  # stored states stay as is
         if entry.op == "set":
             validate_raw(raw, f"{stale}: set {entry.path} = {entry.to_value!r}")
-        states.append(raw)
-    raw = states[-1]
+        states[entry.seq] = raw
     kept, excluded = decisions_in_force(entries)
     raw["features"]["excluded"] = sorted(excluded)
     raw["features"]["kept"] = sorted(kept)
@@ -482,12 +485,14 @@ def signed_off(entries: list[Entry], signature: str) -> Entry | None:
 
 def effective_entries(entries: list[Entry]) -> list[Entry]:
     """The entries that shape the current state once every revert is applied, in one pass:
-    `after[n]` are the effective entries after the first n, and a revert takes `after[to_seq]`
-    the way `replay` takes the state; reverts themselves are never effective."""
-    after: list[list[Entry]] = [[]]
+    `after[n]` are the effective entries after entry n, and a revert takes `after[to_seq]` the
+    way `replay` takes the state; reverts themselves are never effective."""
+    current: list[Entry] = []
+    after = {0: current}
     for entry in entries:
-        after.append(after[entry.to_seq] if entry.op == "revert" else [*after[-1], entry])
-    return after[-1]
+        current = after[entry.to_seq] if entry.op == "revert" else [*current, entry]
+        after[entry.seq] = current
+    return current
 
 
 def decisions_in_force(entries: list[Entry]) -> tuple[dict[str, list[int]], dict[str, int]]:
@@ -504,6 +509,55 @@ def decisions_in_force(entries: list[Entry]) -> tuple[dict[str, list[int]], dict
             elif entry.op == "include":
                 excluded.pop(feature, None)
     return kept, excluded
+
+
+def entries_in_force(entries: list[Entry], runs: set[str], signatures: set[str]) -> list[Entry]:
+    """The entries a tidy keeps, in order, their numbers untouched. Kept: every decision
+    (`exclude`, `include`, `keep`, `set`) and every `revert`, effective or not, since a kept run
+    may have been trained between a decision and its revert; each revert's target entry, so the
+    state it takes still exists; each finding's latest effective flag over the whole log and up
+    to the `replayed_to` of each kept Training run (`_latest_flags`); the Feature Checks runs
+    that keep the compared periods (`_compared_runs`); the `run` and `register` entries of the
+    runs kept (`runs`); the effective sign-offs of a run kept or of a final list one of them has
+    (`signatures`); and every `promote`. Dropped: earlier flags, Feature Checks runs that add no
+    compared period, and the `run` and `sign_off` entries of deleted, unregistered runs. The
+    kept entries replay to the same config at the end and, for the decisions, at every kept
+    number."""
+    kept = {e.seq for e in entries if e.op in ("exclude", "include", "keep", "set", "revert")}
+    kept |= {e.to_seq for e in entries if e.op == "revert"} - {0}  # 0 names no entry
+    kept |= _latest_flags(entries)
+    trained = [e.replayed_to for e in entries if (e.stage, e.op) == ("training", "run")
+               and e.run_id in runs and e.replayed_to is not None]  # fmt: skip
+    for upto in trained:
+        kept |= _latest_flags([entry for entry in entries if entry.seq <= upto])
+    kept |= {e.seq for e in effective_entries(entries)
+             if e.op == "sign_off" and (e.run_id in runs or e.signature in signatures)}  # fmt: skip
+    # A Feature Checks `run` entry names no run, so only Training's, Evaluation's and `register`.
+    kept |= {e.seq for e in entries if e.op in ("run", "register") and e.run_id in runs}
+    kept |= {e.seq for e in entries if e.op == "promote"}  # names no run: never dropped
+    kept |= _compared_runs(entries)
+    return [entry for entry in entries if entry.seq in kept]
+
+
+def _latest_flags(entries: list[Entry]) -> set[int]:
+    """The numbers of each finding's latest effective `flag` among `entries`."""
+    return set({e.finding: e.seq for e in effective_entries(entries) if e.op == "flag"}.values())
+
+
+def _compared_runs(entries: list[Entry]) -> set[int]:
+    """The numbers of the Feature Checks `run` entries a tidy keeps, reverted or not as
+    `_check_not_compared` reads them: the newest, and walking back from it, each earlier one
+    that compared a period none of the kept ones did. The periods the log records as compared
+    stay the same: a period whose drift was looked at never becomes the validation period
+    (`CLAUDE.md` §4.4)."""
+    compared: set[str] = set()
+    kept = set()
+    for entry in reversed(entries):
+        if entry.op == "run" and entry.stage == "feature_checks":
+            if not set(entry.periods) <= compared:
+                kept.add(entry.seq)
+                compared |= set(entry.periods)
+    return kept
 
 
 def _origins(entries: list[Entry]) -> dict[str, int]:
@@ -559,7 +613,7 @@ def write_resolved(resolved: UseCaseConfig, entries: list[Entry], save_to: str |
     per changed value, the entry that set it. `resolved.housekeeping` is filled already."""
     housekeeping = resolved.housekeeping
     header = [
-        f"# resolved: {resolved.use_case} + entries 1–{housekeeping['replayed_to']} "
+        f"# resolved: {resolved.use_case} + entries up to #{housekeeping['replayed_to']} "
         f"(input hash {short(housekeeping['resolved_input_hash'])})"
     ]
     header += [

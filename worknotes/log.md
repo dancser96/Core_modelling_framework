@@ -7,9 +7,23 @@ neighbouring days share one entry, each keeping its date. Template and rules: `w
   `getting_started.md` §2 gives two ways to start a use case, both optional (`init` into a
   folder of its own, or in place in the branch); `bank_move.md` is "what to change before
   anything" and "what to look at, stage by stage, on the first use case", with no check that has
-  no output of its own. **Open:** the EDS finds a never-tidied audit log too strict (users would
-  delete the folder and lose their decisions); a tidy view, a tidy registered copy and a reset
-  are proposed as Q908 to Q910, not built.
+  no output of its own.
+- **The audit log can be tidied** (the EDS, Q907 to Q910: a log that cannot be tidied gets
+  deleted, and the decisions with it). `tidy_log(cfg, entity, env)` / `decide --tidy` saves the
+  whole log as `decisions_before_tidy_<UTC time>.json` beside the folder, then removes the
+  stage-written entries no longer needed. Each kept entry keeps its number, because `run.json`,
+  the reports, the sign-off gate and `registration.json` store entry numbers; so the log may
+  have gaps and no longer demands 1..n. Kept: every decision and every revert (the code review
+  showed that dropping a reverted pair loses what a kept run was trained under), each finding's
+  latest flag and the flags in force when each kept run was trained, the Feature Checks run
+  entries that carry the compared periods (§4.4), the entries of runs on disk or registered,
+  their sign-offs, the register entries. Run numbers of deleted runs are
+  free again. A registered version's `decisions.json` holds the entries in force for its run.
+  The price, stated to the EDS: a lost entry file is no longer caught, and a later card no
+  longer counts a deleted run's validation period as an earlier look.
+  **Tests:** the full suite once, 1,628 passed, none failed (28 min; it started before the
+  review's fix); after the fix, the register, runs, audit log, command-line, decisions and
+  ledger tests, 173 passed (one new register test's own assertion was corrected first).
 - Two remark rounds on `m2_4_bank_build/review_3_4.md`, verbatim with outcomes at the end of
   `m2_4_bank_build/answers.md`. Settled, and built in this round:
   - **Training budget:** `training.max_iter` is 60 at both levels (D-132: the levels now differ
