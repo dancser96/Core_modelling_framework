@@ -57,7 +57,13 @@ from core_modelling.config.replay import (
     signed_off,
 )
 from core_modelling.config.schema import UseCaseConfig
-from core_modelling.environment import EnvironmentConfig, audit_log_dir, data_path, models_dir
+from core_modelling.environment import (
+    EnvironmentConfig,
+    audit_log_dir,
+    check_entity,
+    data_path,
+    models_dir,
+)
 from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
 from core_modelling.model.encoder import check_encoder
 
@@ -76,6 +82,11 @@ UNREADABLE = "unreadable"  # list_runs' last column: why the run cannot be read,
 TIDY_TIME = "%Y%m%dT%H%M%SZ"  # the saved log's UTC time, written as a scoring call's
 RECORD_FIX = ("read the run with the framework version that trained it (the use case's pin, "
               "raised when that is newer), or train a new run")  # fmt: skip
+
+
+def minor_version(version: str) -> str:
+    """A framework version's major and minor part: `0.6` of `0.6.2`."""
+    return ".".join(version.split(".")[:2])
 
 
 def _canonical_run(text: str) -> str:
@@ -108,15 +119,6 @@ def _use_case_run_ids(env: EnvironmentConfig, cfg: UseCaseConfig) -> list[str]:
     return [run_id for log in logs for run_id in read_run_ids(str(log))]
 
 
-def _check_entity(resolved: UseCaseConfig, entity: str, what: str) -> None:
-    """Refuse a resolved config of another entity than `entity`."""
-    if resolved.housekeeping["entity"] != entity:
-        raise ValueError(
-            f"{what}: the config was resolved for entity {resolved.housekeeping['entity']!r}, "
-            f"not {entity!r}: resolve it for {entity!r}"
-        )
-
-
 def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[str, str]) -> dict:
     """`run.json`'s content but the run number: the resolved config's identity, Training's
     settings digest and values, the sources digest (as `stage_identity` computes them), the
@@ -132,6 +134,7 @@ def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[
         "use_case": resolved.use_case,
         "started_at": utc_now(),
         "started_by": getpass.getuser(),
+        "entity": resolved.entity,
         **{key: identity[key] for key in HOUSEKEEPING_KEYS},
         "training_settings_digest": identity["settings_digest"],
         "training_settings": identity["settings"],
@@ -141,15 +144,12 @@ def _run_record(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[
     }
 
 
-def create_run(
-    env: EnvironmentConfig, resolved: UseCaseConfig, entity: str, analysis: dict[str, str]
-) -> str:
+def create_run(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[str, str]) -> str:
     """Reserve the next run number and write its `run.json` once; returns the number. The folder
     is created exclusively: when another run took the number meanwhile, the next one is taken,
     so nothing is ever written into an existing run folder; after `CREATE_ATTEMPTS` clashes it
     fails."""
     check_resolved(resolved, "create_run")
-    _check_entity(resolved, entity, "create_run")
     record = _run_record(env, resolved, analysis)
     models = local_path(models_dir(env, resolved))
     models.mkdir(parents=True, exist_ok=True)
@@ -243,12 +243,15 @@ def read_run_record(folder: Path) -> dict:
 def _mismatch(folder: Path, current: dict) -> list[str]:
     """Why a run folder is not the one Evaluation takes, against `current` (the resolved
     config's `stage_identity` for Training): a `run.json` this version cannot read
-    (`_readable_record`), another data definition, other Training settings, sources now mapped
-    elsewhere, or not trained; [] when it is."""
+    (`_readable_record`), another framework major or minor version (patch versions are one),
+    another data definition, other Training settings, sources now mapped elsewhere, or not
+    trained; [] when it is."""
     record, unreadable = _readable_record(folder)
     if record is None:
         return [unreadable]
     why = []
+    if minor_version(record["framework_version"]) != minor_version(__version__):
+        why.append(f"trained by framework {record['framework_version']}")
     if record["data_definition_hash"] != current["data_definition_hash"]:
         why.append(f"data definition {short(record['data_definition_hash'])}")
     if record["training_settings_digest"] != current["settings_digest"]:
@@ -261,15 +264,15 @@ def _mismatch(folder: Path, current: dict) -> list[str]:
 
 
 def find_run(
-    env: EnvironmentConfig, resolved: UseCaseConfig, entity: str, run: str | None = None
+    env: EnvironmentConfig, resolved: UseCaseConfig, run: str | None = None
 ) -> tuple[str, list[str]]:
     """`(the run Evaluation reads, the newer runs it passed over)` (D-139 (d)): by default the
-    latest trained run of the resolved config's data definition, Training settings digest and
-    sources, each newer run passed over as `"r007: reason, reason"` and printed; a named `run`
-    must be of the same data definition, client split and sources, and trained, and passes
-    over none. Never another run in its place: a refusal says why."""
+    latest trained run of this framework's major and minor version and of the resolved config's
+    data definition, Training settings digest and sources, each newer run passed over as
+    `"r007: reason, reason"` and printed; a named `run` must be of the same framework major and
+    minor version, data definition, client split and sources, and trained, and passes over
+    none. Never another run in its place: a refusal says why."""
     check_resolved(resolved, "find_run")
-    _check_entity(resolved, entity, "find_run")
     current = stage_identity(resolved, "training", env)
     if run is not None:
         return _check_named_run(env, resolved, _canonical_run(run), current), []
@@ -292,9 +295,11 @@ def find_run(
 def _check_named_run(
     env: EnvironmentConfig, resolved: UseCaseConfig, run: str, current: dict
 ) -> str:
-    """The named run when it is of the data definition, client split and sources of `current`
-    (the resolved config's `stage_identity` for Training) and trained; refused otherwise."""
+    """The named run when it was trained by this framework's major and minor version
+    (`check_trained_by`), is of the data definition, client split and sources of `current` (the
+    resolved config's `stage_identity` for Training) and trained; refused otherwise."""
     record = read_run(env, resolved, run)
+    check_trained_by(record, "evaluated")
     ddh = current["data_definition_hash"]
     if record["data_definition_hash"] != ddh:
         raise ValueError(
@@ -317,6 +322,20 @@ def _check_named_run(
     if not _is_trained(folder):
         raise ValueError(f"run {run} is incomplete: {folder} has no training/; train a new run")
     return run
+
+
+def check_trained_by(record: dict, use: str) -> None:
+    """Refuse a run (its `run.json`, `record`) trained by another framework major or minor
+    version (patch versions are one), as `register` does: this version would read the run's
+    files by its own rules, and Evaluation would record a config hash Training's does not match.
+    `use` is what the caller does with the run (`evaluated`, `compared`)."""
+    trained = record["framework_version"]
+    if minor_version(trained) != minor_version(__version__):
+        raise ValueError(
+            f"run {record['run_id']} was trained by framework {trained}, this is {__version__}: "
+            f"a run is {use} by the version that trained it (the same major and minor number); "
+            "train it again with this one"
+        )
 
 
 def _readable_bundle(folder: Path) -> tuple[tuple[str, list[dict]] | None, str]:
@@ -392,38 +411,33 @@ def _latest_register(entries: list[Entry], run: str) -> Entry | None:
     return registered[-1] if registered else None
 
 
-def _entity_run(
-    env: EnvironmentConfig, cfg: UseCaseConfig, entity: str, run: str
-) -> tuple[dict, Path]:
-    """A run's `run.json` and folder (`read_run`); a run trained on another entity fails naming
-    both."""
+def _entity_run(env: EnvironmentConfig, cfg: UseCaseConfig, run: str) -> tuple[dict, Path]:
+    """A run's `run.json` and folder (`read_run`); a run trained on another entity than the
+    config's fails naming both."""
     record = read_run(env, cfg, run)
-    if record["entity"] != entity:
+    if record["entity"] != cfg.entity:
         raise ValueError(
-            f"run {record['run_id']} was trained on entity {record['entity']!r}, not {entity!r}"
+            f"run {record['run_id']} was trained on entity {record['entity']!r}, the config is "
+            f"for {cfg.entity!r}"
         )
     return record, local_path(models_dir(env, cfg, record["run_id"]))
 
 
-def signing_entry(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str
-) -> Entry | None:
+def signing_entry(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> Entry | None:
     """The effective `sign_off` entry whose feature signature is the run's bundle's (each final
     feature's name in order, kind, declared level order and monotone direction), from the audit
     log of the run's data definition; None for a run no sign-off covers. An incomplete run, one
     of another entity or one whose bundle cannot be read (`_readable_bundle`) fails with why."""
-    record, folder = _entity_run(env, cfg, entity, _canonical_run(run))
+    record, folder = _entity_run(env, cfg, _canonical_run(run))
     if not _is_trained(folder):
         raise ValueError(f"run {record['run_id']} is incomplete: {folder} has no training/")
     return signed_off(_log_entries(env, cfg, record), _signed_features(folder)[0])
 
 
-def register_entry(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str
-) -> Entry | None:
+def register_entry(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> Entry | None:
     """The latest `register` entry of the run in the audit log of its data definition; None for
     a run never registered. A run of another entity fails naming both."""
-    record, _ = _entity_run(env, cfg, entity, _canonical_run(run))
+    record, _ = _entity_run(env, cfg, _canonical_run(run))
     return _latest_register(_log_entries(env, cfg, record), record["run_id"])
 
 
@@ -466,17 +480,19 @@ def _list_row(
             UNREADABLE: unreadable}  # fmt: skip
 
 
-def list_runs(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> pd.DataFrame:
-    """The use case's runs on `entity`, one row per run folder, newest first: `FIXED_COLUMNS`,
-    every key of Training's and Evaluation's `summary`, `STATE_COLUMNS`, `REGISTERED`, then
-    `UNREADABLE`. A folder without `training/` is an incomplete run, its states false; a folder
-    whose `run.json` this version cannot read (none, a crash before it was written; truncated;
-    another `run_schema_version`) is listed for every entity, with why, and so is a trained run
-    whose bundle cannot be read."""
+def list_runs(cfg: UseCaseConfig, env: EnvironmentConfig) -> pd.DataFrame:
+    """The use case's runs on the config's entity, one row per run folder, newest first:
+    `FIXED_COLUMNS`, every key of Training's and Evaluation's `summary`, `STATE_COLUMNS`,
+    `REGISTERED`, then `UNREADABLE`. A folder without `training/` is an incomplete run, its
+    states false; a folder whose `run.json` this version cannot read (none, a crash before it
+    was written; truncated; another `run_schema_version`) is listed whatever its entity, with
+    why, and so is a trained run whose bundle cannot be read. A config of another entity than
+    the environment's is refused (`check_entity`): it would list no runs."""
+    check_entity(cfg, env)
     rows = []
     for folder in _run_folders(env, cfg):
         record, unreadable = _readable_record(folder)
-        if record is None or record["entity"] == entity:
+        if record is None or record["entity"] == cfg.entity:
             rows.append(_list_row(env, cfg, folder, record, unreadable))
     edges = FIXED_COLUMNS + STATE_COLUMNS + [REGISTERED, UNREADABLE]
     table = pd.DataFrame(rows, columns=None if rows else edges)
@@ -499,12 +515,12 @@ def _stage_lines(folder: Path, stage: str, done: bool, missing: str) -> list[str
     return _lines(_summary(folder, stage)) or [f"  {stage}/{stage}.json holds no summary"]
 
 
-def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) -> str:
+def show_run(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> str:
     """A run's record as a short page of plain text: what went in, what Training did, what
     Evaluation found, the four states with the signing and the `register` entry, where the files
     are. It prints what the files hold and computes nothing."""
     run = _canonical_run(run)
-    record, folder = _entity_run(env, cfg, entity, run)
+    record, folder = _entity_run(env, cfg, run)
     trained = _is_trained(folder)
     evaluated = (folder / "evaluation" / "evaluation.json").is_file()
     entries = _log_entries(env, cfg, record)
@@ -522,8 +538,8 @@ def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) 
         else "no"
     )
     return "\n".join([
-        f"Run {run} of {record['use_case']} on {entity}", "", "What went in", *_lines(record),
-        "", "What Training did",
+        f"Run {run} of {record['use_case']} on {record['entity']}", "", "What went in",
+        *_lines(record), "", "What Training did",
         *_stage_lines(folder, "training", trained, "not trained (incomplete)"),
         "", "What Evaluation found",
         *_stage_lines(folder, "evaluation", evaluated, "not evaluated"),
@@ -533,9 +549,7 @@ def show_run(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) 
     ])  # fmt: skip
 
 
-def sign_off(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str, reason: str
-) -> Entry:
+def sign_off(cfg: UseCaseConfig, env: EnvironmentConfig, run: str, reason: str) -> Entry:
     """Record a person's feature sign-off for a trained run (D-031): the final features of
     `bundle/bundle.json`, each with its kind, declared level order and monotone direction, and
     their signature, which the manifest must record, with the reason. It covers every run of the
@@ -544,18 +558,18 @@ def sign_off(
     incomplete or of another data definition is refused."""
     run = _canonical_run(run)
     record = read_run(env, cfg, run)
-    expected = data_definition_hash(cfg, entity)
+    expected = data_definition_hash(cfg)
     if record["data_definition_hash"] != expected:
         raise ValueError(
             f"sign-off refused: run {run} was trained for data definition "
-            f"{short(record['data_definition_hash'])}, the config on {entity!r} defines "
+            f"{short(record['data_definition_hash'])}, the config defines "
             f"{short(expected)}"
         )
     folder = local_path(models_dir(env, cfg, run))
     if not _is_trained(folder):
         raise ValueError(f"sign-off refused: run {run} is incomplete ({folder} has no training/)")
     _, signed = _signed_features(folder)
-    return record_sign_off(cfg, entity, env, run_id=run, signed_features=signed, reason=reason)
+    return record_sign_off(cfg, env, run_id=run, signed_features=signed, reason=reason)
 
 
 def _kept_runs(
@@ -585,15 +599,15 @@ def _kept_runs(
     return runs, signatures
 
 
-def tidy_log(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[Entry]:
-    """Cut the audit log of `cfg` on `entity` down to its entries in force (`entries_in_force`
+def tidy_log(cfg: UseCaseConfig, env: EnvironmentConfig) -> list[Entry]:
+    """Cut the audit log of `cfg` down to its entries in force (`entries_in_force`
     over `_kept_runs`): every decision and revert stays, and of what stages wrote only what is
     still needed, each entry with its number. The whole log is saved first as
     `decisions_before_tidy_<UTC time>.json` beside the log folder; returns the kept entries. A
     log with nothing to drop is left as it is. No run folder is touched: a run keeps its own
     resolved config."""
-    entries = load_entries(cfg, entity, env)
-    log_dir = audit_log_dir(env, cfg, entity)
+    entries = load_entries(cfg, env)
+    log_dir = audit_log_dir(env, cfg)
     kept = entries_in_force(entries, *_kept_runs(env, cfg, entries))
     if len(kept) == len(entries):
         print(f"tidy: all {len(entries)} entries of {log_dir} are in force; nothing to remove")

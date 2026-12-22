@@ -37,7 +37,7 @@ artifacts only; the model results report is Evaluation's (D-036).
   and Poisson, with the prior-shift offset whenever sampling happened; drop and refit for the 20
   redundancy clusters and the 20 families of associated features with the largest contribution
   share; seventeen warning codes ([warnings](#trainings-warnings)).
-- **Run it:** `run_training(cfg, entity, env, spark)`, `python -m core_modelling run <config>
+- **Run it:** `run_training(cfg, env, spark)`, `python -m core_modelling run <config>
   --stages training` (or no `--stages`: the default, `DEFAULT_STAGES`, includes Training),
   or notebook `04_training.ipynb`. Each call trains a new numbered run. Sign off with `decide
   --sign-off --run r007 --reason …`.
@@ -78,8 +78,10 @@ artifacts only; the model results report is Evaluation's (D-036).
 `run_training` runs steps 1 to 11 in order. Every refusal that needs no model comes before step
 3, so a refused run takes no number; a failure after it leaves a folder without `training/`,
 listed as incomplete. Every warning is printed where it fires and kept for `training.json`.
-1. **Open the run and refuse what needs no model.** Resolve the config (the audit log replayed)
-   and check the names in every listed family's search space. Pass the gate: EDA and Feature
+1. **Open the run and refuse what needs no model.** Resolve the config (the audit log replayed),
+   check the column names it holds against the known candidates
+   ([config](config.md#phase-2-requirements), requirement 7) and check the names in every listed
+   family's search space. Pass the gate: EDA and Feature
    Checks of the same data definition, their tables holding every column the run's `analysis/`
    copy keeps ([the gate](#the-gate)). Take the feature set in force; refuse a feature named
    like a column Training adds, and a constraint, level order or `protect` on a name that is
@@ -181,7 +183,8 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
   fit; every family refits without a constrained feature and a categorical.
 - **The warnings:** a final feature without a split and a constraint against EDA each give one
   record with its code; the per-client measurement warns from 5% of the contribution share; a
-  protected feature outside the feature set in force warns.
+  protected feature, a constraint or a level order on a feature outside the feature set in force
+  warns.
 - **The refusals before the number:** a feature named like a noise column or a derived column,
   a `protect` on a name that is no candidate, a negative target under a log link, a fold whose
   target takes one value, an EDA or Feature Checks table without a column the `analysis/` copy
@@ -247,8 +250,10 @@ Light tests (`CLAUDE.md` §7), constructed frames without Spark wherever pandas 
    a feature named like a column Training adds (`check_reserved_names`: a pruning noise column
    while pruning is on, the contributions' base value, a name ending in the contribution
    suffix), and a name in `training.monotone`, `features.order` or `training.selection.protect`
-   that is no candidate. A protected feature outside the set in force is a warning
-   ([selection](#selection), item 3).
+   that is no candidate, the last line behind the name check at the start. A protected feature
+   outside the set in force is a warning ([selection](#selection), item 3), and so is a
+   constraint or a level order on one (`setting_feature_not_in_force`): the setting is not
+   applied to it.
 4. **Training opens**, in the notebook and in the run's log at both levels, with the resolved
    config's choices and the feature set in force: the held, excluded and kept features with the
    audit-log entries that set them, `training.selection.protect` (the log entry's `protect`),
@@ -321,10 +326,12 @@ The encoder's codes, the four families' functions, their formats and the loader'
    and on each frame drop and refit fits. Each pruning draw's frame, which holds
    five noise columns, is checked against an encoder extended by them. As a backstop every
    family's `fit` refuses a positional vector whose length is not the frame's column count.
-6. **Every parameter name is checked before the run number is taken** (`check_spaces`, through
-   `check_params` and `check_searched`): LightGBM and XGBoost ignore a misspelt parameter
-   silently once their logging is off, so a name outside the family's allowed set fails loud,
-   and so does a name the framework sets itself; `fit` checks the names again on every fit.
+6. **Every parameter name is checked at config load and again before the run number is
+   taken**: LightGBM and XGBoost ignore a misspelt parameter silently once their logging is
+   off, so a name outside the family's allowed set fails loud at load (`check_params`, from the
+   schema: [config](config.md#the-modelling-fields)); `check_spaces` runs it again with
+   `check_searched`, so a name the framework sets itself fails too; `fit` checks the names again
+   on every fit.
 7. **What reaches FLAML how** (measured on the pinned versions): the objective, the seed and the
    constraints pass as search-space constants; LightGBM's `categorical_feature` and CatBoost's
    `use_best_model` only as fit arguments; the thread count only through `AutoML.fit(n_jobs=)`.
@@ -1076,7 +1083,8 @@ them in the order a run reaches them; Evaluation's own are
 
 | Code | When it fires (values) | What to do |
 |---|---|---|
-| `protected_feature_not_in_force` | a protected feature (a `keep` or `training.selection.protect`) is outside the feature set in force; protection holds against selection's rules only (`verdicts`: per feature, its verdict) | decide each held feature's open flag with a `keep` or an `exclude`, or remove the name from `training.selection.protect` |
+| `protected_feature_not_in_force` | a protected feature (a `keep` or `training.selection.protect`) is outside the feature set in force; protection holds against selection's rules only (`verdicts`: per feature, its verdict) | per verdict: a held feature's open flag is decided with a `keep` or an `exclude`; an excluded one comes back with an `include`, or stays out; for an automatically excluded one (a lineage or unsupported column) remove the name from `training.selection.protect` |
+| `setting_feature_not_in_force` | `training.monotone` or `features.order` names a feature outside the feature set in force, so the setting is not applied to it (`setting`; `verdicts`: per feature, its verdict) | per verdict: a held feature's open flag is decided with a `keep` or an `exclude`; an excluded one comes back with an `include`, or stays out; for an automatically excluded one (a lineage or unsupported column) remove the name from the setting |
 | `held_features_in_training` | features Feature Checks' run held are in force without a decision, since a `revert` undid their flags (`features`) | rerun `feature_checks` to hold them again, or record a `keep` or an `exclude` for each |
 | `ordered_without_train_null` | an ordered feature has no null in train, so a null or an unseen level at scoring is a value the model never saw (`features`) | list every level the source can deliver in `features.order`; check upstream that they cannot arrive null |
 | `time_budget_set` | `training.time_budget_s` is set, so the run is reproducible to the recipe, not the model (`time_budget_s`) | leave `training.time_budget_s` unset; `training.max_iter` (or `training.trials`) is then the only budget |
@@ -1256,7 +1264,7 @@ CLI: `run <config>… --stages training`, `decide --sign-off --run`; the config 
 [config](config.md#the-modelling-fields). The private functions:
 
 ```python
-def run_training(cfg, entity, env, spark) -> StageResult: ...   # public
+def run_training(cfg, env, spark) -> StageResult: ...   # public
 
 # search_space.py, search.py, automl.py
 def family_space(family: str, overrides: dict) -> dict[str, dict]: ...
@@ -1286,7 +1294,7 @@ def search_family(X: pd.DataFrame, y: np.ndarray, splitter: ClientFolds,
 def read_trials(family: str, log: str, searched: list[str], constants: dict) -> pd.DataFrame: ...
 
 # gate.py
-def read_analysis(resolved, entity: str, env) -> Analysis: ...
+def read_analysis(resolved, env) -> Analysis: ...
 def check_analysis_columns(analysis: Analysis) -> None: ...
 def feature_set(analysis: Analysis, resolved, entries: list[Entry]
                 ) -> tuple[list[str], dict, list[dict]]: ...
@@ -1380,7 +1388,7 @@ def read_run_ledger(run_folder: str) -> pd.DataFrame: ...
 def train_level(read: RunFolder) -> float: ...
 def read_in_sample(read: RunFolder) -> pd.DataFrame: ...       # target, score_in_sample
 def sample_contributions(sample: pd.DataFrame, features: list[str]) -> pd.DataFrame: ...
-def missing_analysis(resolved, entity: str, env) -> list[str]: ...   # ledger.py
+def missing_analysis(resolved, env) -> list[str]: ...   # ledger.py
 
 # model/bundle.py, model/scoring.py (the bundle's; model_bundle.md owns them)
 def build_bundle(files: dict[str, bytes], folder: str) -> Bundle: ...

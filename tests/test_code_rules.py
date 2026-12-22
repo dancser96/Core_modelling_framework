@@ -45,7 +45,9 @@ def test_notebooks_are_committed_without_outputs() -> None:
     root = Path(__file__).resolve().parents[1]
     with_outputs = [
         path.name
-        for path in sorted((root / "notebooks").glob("*.ipynb"))
+        for path in sorted(
+            [*(root / "notebooks").glob("*.ipynb"), *(root / "notebooks/review").glob("*.ipynb")]
+        )
         if path.name != "00_synthetic_data.ipynb"
         and any(cell.get("outputs") for cell in json.loads(path.read_text())["cells"])
     ]

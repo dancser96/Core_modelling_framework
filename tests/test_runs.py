@@ -1,15 +1,17 @@
 """The runs of a use case without Spark: the run number, the exclusive run folder and `run.json`,
-`find_run`'s rule, `list_runs`' states, the sign-off and the CLI's `runs`, `show-run` and
+`find_run`'s rule (another minor version passed over, a patch version taken), `list_runs`'
+states, the sign-off and the CLI's `runs`, `show-run` and
 `decide --sign-off`. Run folders are built by hand in a `tmp_path`-rooted environment."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 import yaml
 
-from core_modelling import runs
+from core_modelling import __version__, runs
 from core_modelling.__main__ import main
 from core_modelling.artifacts import write_json
 from core_modelling.config import UseCaseConfig, load_config
@@ -49,8 +51,8 @@ def env_path(tmp_path: Path) -> Path:
     """An environment file whose data root is the test folder, mapping the config's sources
     (never read: `run.json` records only where they are)."""
     sources = {name: {"format": "parquet", "path": str(tmp_path / name)} for name in SOURCES}
-    content = {"schema_version": 1, "roots": {"data": str(tmp_path)},
-               "sources": {ENTITY: sources}}  # fmt: skip
+    content = {"schema_version": 1, "entity": ENTITY, "roots": {"data": str(tmp_path)},
+               "sources": sources}  # fmt: skip
     path = tmp_path / "environment.yml"
     path.write_text(yaml.safe_dump(content))
     return path
@@ -70,13 +72,13 @@ def cfg(config_path: Path) -> UseCaseConfig:
 
 @pytest.fixture
 def resolved(cfg: UseCaseConfig, env: EnvironmentConfig) -> UseCaseConfig:
-    """The example config resolved on the entity (an empty log)."""
-    return resolve_config(cfg, ENTITY, env)
+    """The example config resolved (an empty log)."""
+    return resolve_config(cfg, env)
 
 
 def _new_run(env: EnvironmentConfig, resolved: UseCaseConfig) -> str:
     """A new run reserved through `create_run`."""
-    return create_run(env, resolved, ENTITY, ANALYSIS)
+    return create_run(env, resolved, ANALYSIS)
 
 
 def _train(
@@ -147,8 +149,8 @@ def test_create_run_counts_the_run_numbers_a_newer_entry_names(
     """An entry a newer framework version wrote (another `log_schema_version`, an unknown field)
     does not stop `create_run`, and the run number it names is never given again; an entry file
     that is not JSON still fails, naming it."""
-    record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r001", reason="t")
-    log = Path(audit_log_dir(env, cfg, ENTITY))
+    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001", reason="t")
+    log = Path(audit_log_dir(env, cfg))
     newer = {**json.loads((log / "0001.json").read_text()), "seq": 2, "run_id": "r005",
              "log_schema_version": 2, "field_of_a_newer_version": 1}  # fmt: skip
     (log / "0002.json").write_text(json.dumps(newer))
@@ -185,7 +187,7 @@ def test_a_deleted_folders_number_is_not_given_again(
 ) -> None:
     """Training's `run` entry names r001, so after its folder is deleted the next run is r002."""
     assert _new_run(env, resolved) == "r001"
-    record_stage_entry(cfg, ENTITY, env, stage="training", op="run", run_id="r001", reason="t")
+    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001", reason="t")
     shutil.rmtree(models_dir(env, resolved, "r001"))
     assert _new_run(env, resolved) == "r002"
 
@@ -204,7 +206,7 @@ def test_run_json_is_written_once_from_the_resolved_config(
     with pytest.raises(FileExistsError):
         write_json(record, Path(models_dir(env, resolved, run, "run.json")), exclusive=True)
     with pytest.raises(ValueError, match=r"analysis holds \['eda'\]"):
-        create_run(env, resolved, ENTITY, {"eda": "a1"})
+        create_run(env, resolved, {"eda": "a1"})
     with pytest.raises(FileNotFoundError, match="no run r009"):
         read_run(env, resolved, "r9")
     assert sorted(p.name for p in Path(models_dir(env, resolved)).iterdir()) == ["r001"]
@@ -217,23 +219,23 @@ def test_incomplete_crashed_and_truncated_runs(
     folder without `run.json` is described as a crash; a truncated stage json fails naming its
     file."""
     columns = runs.FIXED_COLUMNS + runs.STATE_COLUMNS + [runs.REGISTERED, runs.UNREADABLE]
-    assert list(list_runs(cfg, ENTITY, env).columns) == columns
+    assert list(list_runs(cfg, env).columns) == columns
     _new_run(env, resolved)
-    (row,) = list_runs(cfg, ENTITY, env).to_dict("records")
+    (row,) = list_runs(cfg, env).to_dict("records")
     assert row["run"] == "r001" and not (row["trained"] or row["evaluated"] or row["signed_off"])
-    assert "not trained (incomplete)" in show_run(cfg, ENTITY, env, "r1")
+    assert "not trained (incomplete)" in show_run(cfg, env, "r1")
     Path(models_dir(env, cfg, "r002")).mkdir()
-    listed = list_runs(cfg, ENTITY, env).set_index("run")[runs.UNREADABLE]
+    listed = list_runs(cfg, env).set_index("run")[runs.UNREADABLE]
     assert listed.to_dict() == {"r002": runs.CRASHED, "r001": ""}
     with pytest.raises(FileNotFoundError, match="the run crashed before it was written"):
-        show_run(cfg, ENTITY, env, "r2")
+        show_run(cfg, env, "r2")
     with pytest.raises(ValueError, match="r002: no run.json: the run crashed"):
-        find_run(env, resolved, ENTITY)
+        find_run(env, resolved)
     shutil.rmtree(models_dir(env, cfg, "r002"))
     _train(env, cfg, "r001")
     Path(models_dir(env, cfg, "r001", "training", "training.json")).write_text('{"summ')
     with pytest.raises(ValueError, match=r"training/training.json is not valid JSON"):
-        list_runs(cfg, ENTITY, env)
+        list_runs(cfg, env)
 
 
 def test_find_run_takes_the_latest_matching_trained_run(
@@ -243,22 +245,22 @@ def test_find_run_takes_the_latest_matching_trained_run(
     data definition: the latest match is r001, and a named run must be of the data definition
     and trained."""
     with pytest.raises(ValueError, match="latest runs: none. Run Training first"):
-        find_run(env, resolved, ENTITY)
+        find_run(env, resolved)
     _train(env, cfg, _new_run(env, resolved))
     _hand_run(env, cfg, "r002", training_settings_digest="other")
     _train(env, cfg, "r002")
     _hand_run(env, cfg, "r003")
     _hand_run(env, cfg, "r004", data_definition_hash="e" * 64)
     _train(env, cfg, "r004")
-    assert find_run(env, resolved, ENTITY)[0] == "r001"
-    assert find_run(env, resolved, ENTITY, run="2")[0] == "r002"
+    assert find_run(env, resolved)[0] == "r001"
+    assert find_run(env, resolved, run="2")[0] == "r002"
     with pytest.raises(ValueError, match="r004 was trained for data definition eeeeeeeeeeee"):
-        find_run(env, resolved, ENTITY, run="r4")
+        find_run(env, resolved, run="r4")
     with pytest.raises(ValueError, match="r003 is incomplete"):
-        find_run(env, resolved, ENTITY, run="r3")
+        find_run(env, resolved, run="r3")
     shutil.rmtree(models_dir(env, cfg, "r001"))
     with pytest.raises(ValueError, match="r004: data definition eeeeeeeeeeee") as refusal:
-        find_run(env, resolved, ENTITY)
+        find_run(env, resolved)
     assert "r003: not trained" in str(refusal.value)
     assert "other training settings" in str(refusal.value)
 
@@ -273,15 +275,15 @@ def test_an_older_run_taken_names_the_newer_runs_passed_over(
     runs passed over, each with why; a named run passes over none."""
     _train(env, cfg, _new_run(env, resolved))
     capsys.readouterr()
-    assert find_run(env, resolved, ENTITY)[0] == "r001"
+    assert find_run(env, resolved)[0] == "r001"
     assert capsys.readouterr().out == ""
     _hand_run(env, cfg, "r002", training_settings_digest="other")
     _train(env, cfg, "r002")
     _hand_run(env, cfg, "r003")
-    run, passed = find_run(env, resolved, ENTITY)
+    run, passed = find_run(env, resolved)
     assert run == "r001"
     assert passed == ["r003: not trained (no training/)", "r002: other training settings"]
-    assert find_run(env, resolved, ENTITY, run="r2")[1] == []
+    assert find_run(env, resolved, run="r2")[1] == []
     printed = capsys.readouterr().out
     assert printed.startswith("find_run: took r001, not the newest run; passed over ")
     assert "r003: not trained (no training/); r002: other training settings" in printed
@@ -301,22 +303,22 @@ def test_an_unreadable_run_json_is_listed_and_passed_over(
     _hand_run(env, cfg, "r002", run_schema_version=later)
     Path(models_dir(env, cfg, "r003")).mkdir()
     Path(models_dir(env, cfg, "r003", "run.json")).write_text('{"run_id": "r0')
-    listed = list_runs(cfg, ENTITY, env).set_index("run")[runs.UNREADABLE]
+    listed = list_runs(cfg, env).set_index("run")[runs.UNREADABLE]
     assert listed.index.tolist() == ["r003", "r002", "r001"]
     assert listed["r003"].startswith("run.json is not valid JSON")
     assert (listed["r002"], listed["r001"]) == (f"run_schema_version {later}", "")
     capsys.readouterr()
-    assert find_run(env, resolved, ENTITY)[0] == "r001"
+    assert find_run(env, resolved)[0] == "r001"
     printed = capsys.readouterr().out
     assert "r003: run.json is not valid JSON" in printed
     assert f"r002: run_schema_version {later}" in printed
     with pytest.raises(ValueError, match=r"r003: run.json is not valid JSON"):
-        show_run(cfg, ENTITY, env, "r3")
+        show_run(cfg, env, "r3")
     with pytest.raises(ValueError, match=f"r002: run_schema_version {later}; this version"):
-        find_run(env, resolved, ENTITY, run="r2")
+        find_run(env, resolved, run="r2")
     shutil.rmtree(models_dir(env, cfg, "r001"))
     with pytest.raises(ValueError, match="r003: run.json is not valid JSON"):
-        find_run(env, resolved, ENTITY)
+        find_run(env, resolved)
 
 
 def test_a_named_run_of_another_split_or_other_sources_is_refused(
@@ -339,13 +341,46 @@ def test_a_named_run_of_another_split_or_other_sources_is_refused(
     _hand_run(env, cfg, "r003", sources_digest="moved")
     _train(env, cfg, "r003")
     with pytest.raises(ValueError, match="r002 was trained with the client split"):
-        find_run(env, resolved, ENTITY, run="r2")
+        find_run(env, resolved, run="r2")
     with pytest.raises(ValueError, match="r003 was trained from sources the environment now"):
-        find_run(env, resolved, ENTITY, run="r3")
-    assert find_run(env, resolved, ENTITY)[0] == "r001"
+        find_run(env, resolved, run="r3")
+    assert find_run(env, resolved)[0] == "r001"
     shutil.rmtree(models_dir(env, cfg, "r001"))
     with pytest.raises(ValueError, match="r003: trained from sources the environment now maps"):
-        find_run(env, resolved, ENTITY)
+        find_run(env, resolved)
+
+
+def test_a_run_of_another_minor_version_is_passed_over_and_refused(
+    env: EnvironmentConfig,
+    cfg: UseCaseConfig,
+    resolved: UseCaseConfig,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """r003, trained by another minor version, is passed over with why and refused by name, by
+    Evaluation and by `compare_runs`, yet still listed; r002, of another patch version only, is
+    taken."""
+    major, minor, patch = __version__.split(".")
+    other_minor, other_patch = f"{major}.{int(minor) + 1}.0", f"{major}.{minor}.{int(patch) + 1}"
+    _train(env, cfg, _new_run(env, resolved))
+    _hand_run(env, cfg, "r002", framework_version=other_patch)
+    _train(env, cfg, "r002")
+    _hand_run(env, cfg, "r003", framework_version=other_minor)
+    _train(env, cfg, "r003")
+    capsys.readouterr()
+    assert find_run(env, resolved) == ("r002", [f"r003: trained by framework {other_minor}"])
+    assert f"r003: trained by framework {other_minor}" in capsys.readouterr().out
+    assert find_run(env, resolved, run="r2")[0] == "r002"
+    refusal = (
+        f"run r003 was trained by framework {other_minor}, this is {__version__}: a run is "
+        "{} by the version that trained it (the same major and minor number); train it again "
+        "with this one"
+    )
+    with pytest.raises(ValueError, match=re.escape(refusal.format("evaluated"))):
+        find_run(env, resolved, run="r3")
+    with pytest.raises(ValueError, match=re.escape(refusal.format("compared"))):
+        _check_runs(cfg, env, "r001", "r3")
+    assert list_runs(cfg, env)["run"].tolist() == ["r003", "r002", "r001"]
+    assert f"framework_version: {other_minor}" in show_run(cfg, env, "r3")
 
 
 def test_a_sign_off_covers_the_runs_of_its_feature_list(
@@ -357,8 +392,8 @@ def test_a_sign_off_covers_the_runs_of_its_feature_list(
         _train(env, cfg, _new_run(env, resolved), features)
     _new_run(env, resolved)
     with pytest.raises(ValueError, match="r004 is incomplete"):
-        sign_off(cfg, ENTITY, env, "r4", "defensible")
-    entry = sign_off(cfg, ENTITY, env, "r1", "each defensible")
+        sign_off(cfg, env, "r4", "defensible")
+    entry = sign_off(cfg, env, "r1", "each defensible")
     assert (entry.op, entry.by.kind, entry.stage) == ("sign_off", "person", "sign_off")
     assert (entry.run_id, entry.features) == ("r001", FEATURES)
     numeric = [
@@ -366,11 +401,11 @@ def test_a_sign_off_covers_the_runs_of_its_feature_list(
     ]
     assert [feature.model_dump() for feature in entry.signed_features] == numeric
     assert entry.signature == feature_signature(numeric)
-    table = list_runs(cfg, ENTITY, env)
+    table = list_runs(cfg, env)
     signed = dict(zip(table["run"], table["signed_off"], strict=True))
     assert signed == {"r004": False, "r003": False, "r002": True, "r001": True}
     assert table.columns[4:6].tolist() == ["family", "features"]
-    assert "signed off: yes, entry 1" in show_run(cfg, ENTITY, env, "r2")
+    assert "signed off: yes, entry 1" in show_run(cfg, env, "r2")
 
 
 def test_a_sign_off_covers_a_retrain_that_changes_only_hyperparameters(
@@ -391,11 +426,11 @@ def test_a_sign_off_covers_a_retrain_that_changes_only_hyperparameters(
     ]
     for variant in variants:
         _train(env, cfg, _new_run(env, resolved), **variant)
-    sign_off(cfg, ENTITY, env, "r1", "each defensible")
-    covered = {run: runs.signing_entry(cfg, ENTITY, env, run) is not None for run in
+    sign_off(cfg, env, "r1", "each defensible")
+    covered = {run: runs.signing_entry(cfg, env, run) is not None for run in
                ("r001", "r002", "r003", "r004", "r005")}  # fmt: skip
     assert covered == {"r001": True, "r002": True, "r003": False, "r004": False, "r005": False}
-    table = list_runs(cfg, ENTITY, env)
+    table = list_runs(cfg, env)
     assert dict(zip(table["run"], table["signed_off"], strict=True)) == covered
 
 
@@ -408,42 +443,43 @@ def test_a_sign_off_refuses_a_manifest_that_does_not_name_its_list(
     bundle."""
     _train(env, cfg, _new_run(env, resolved), ["zzz"], {"feature_signature": "sig1"})
     with pytest.raises(ValueError, match="is not the signature of bundle.json's features"):
-        sign_off(cfg, ENTITY, env, "r1", "looks fine")
+        sign_off(cfg, env, "r1", "looks fine")
     _train(env, cfg, _new_run(env, resolved), FEATURES, {"feature_signature": None})
     lacks = "lacks bundle.json's encoder or recipe, or the manifest's feature_signature"
     with pytest.raises(ValueError, match=lacks):
-        sign_off(cfg, ENTITY, env, "r2", "looks fine")
-    listed = list_runs(cfg, ENTITY, env).set_index("run")
+        sign_off(cfg, env, "r2", "looks fine")
+    listed = list_runs(cfg, env).set_index("run")
     assert not listed.loc["r002", "signed_off"] and listed.loc["r002", "trained"]
     assert lacks in listed.loc["r002", runs.UNREADABLE]
     _train(env, cfg, _new_run(env, resolved), FEATURES, {"hash_version": HASH_VERSION + 1})
     with pytest.raises(ValueError, match=f"computed under hash_version {HASH_VERSION + 1}"):
-        sign_off(cfg, ENTITY, env, "r3", "looks fine")
+        sign_off(cfg, env, "r3", "looks fine")
     _train(env, cfg, _new_run(env, resolved), FEATURES, {"manifest_schema_version": 1})
     with pytest.raises(ValueError, match="manifest_schema_version is 1, this version reads"):
-        sign_off(cfg, ENTITY, env, "r4", "looks fine")
+        sign_off(cfg, env, "r4", "looks fine")
     (_train(env, cfg, _new_run(env, resolved)) / "bundle" / "manifest.json").unlink()
     with pytest.raises(ValueError, match="has no manifest.json: the bundle is incomplete"):
-        sign_off(cfg, ENTITY, env, "r5", "looks fine")
+        sign_off(cfg, env, "r5", "looks fine")
 
 
 def test_list_runs_and_show_run_name_the_registered_version(
     env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
 ) -> None:
     """A run with a `register` entry shows its version in `registered` and in `show_run`; a run
-    without one shows "" and "no"."""
+    without one shows "" and "no". A run of another entity is refused by name, and not listed."""
     for _ in range(2):
         _train(env, cfg, _new_run(env, resolved))
-    record_register(cfg, ENTITY, env, "r001", "v001", "a" * 64)
-    table = list_runs(cfg, ENTITY, env)
+    record_register(cfg, env, "r001", "v001", "a" * 64)
+    table = list_runs(cfg, env)
     assert dict(zip(table["run"], table["registered"], strict=True)) == {"r002": "", "r001": "v001"}
-    assert "registered: v001, entry 1 by " in show_run(cfg, ENTITY, env, "r1")
-    assert "registered: no" in show_run(cfg, ENTITY, env, "r2")
-    assert runs.register_entry(cfg, ENTITY, env, "r1").version == "v001"
-    assert runs.register_entry(cfg, ENTITY, env, "r2") is None
+    assert "registered: v001, entry 1 by " in show_run(cfg, env, "r1")
+    assert "registered: no" in show_run(cfg, env, "r2")
+    assert runs.register_entry(cfg, env, "r1").version == "v001"
+    assert runs.register_entry(cfg, env, "r2") is None
     _hand_run(env, cfg, "r003", entity="entity_b")
-    with pytest.raises(ValueError, match="run r003 was trained on entity 'entity_b', not"):
-        runs.register_entry(cfg, ENTITY, env, "r3")
+    with pytest.raises(ValueError, match="r003 was trained on entity 'entity_b', the config is"):
+        runs.register_entry(cfg, env, "r3")
+    assert "r003" not in list_runs(cfg, env)["run"].tolist()
 
 
 def test_summary_keys_both_stages_hold_are_prefixed(
@@ -454,7 +490,7 @@ def test_summary_keys_both_stages_hold_are_prefixed(
     (folder / "evaluation").mkdir()
     summary = {"features": 2, "roc_auc": 0.81}
     (folder / "evaluation" / "evaluation.json").write_text(json.dumps({"summary": summary}))
-    (row,) = list_runs(cfg, ENTITY, env).to_dict("records")
+    (row,) = list_runs(cfg, env).to_dict("records")
     assert row["training_features"] == row["evaluation_features"] == 2
     assert row["family"] == "lgbm" and row["roc_auc"] == 0.81 and row["evaluated"]
 
@@ -469,7 +505,7 @@ def test_cli_lists_shows_and_signs_off(
 ) -> None:
     """`runs`, `show-run` and `decide --sign-off` print what the functions return, the sign-off
     its list first; a sign-off without `--run`, or with a decision's operand, is refused."""
-    common = [str(config_path), "--entity", ENTITY, "--env", str(env_path)]
+    common = [str(config_path), "--env", str(env_path)]
     main(["runs", *common])
     assert capsys.readouterr().out.startswith("no runs at ")
     _train(env, cfg, _new_run(env, resolved))
@@ -501,8 +537,8 @@ def test_compare_runs_reads_run_json_first_and_refuses_runs_that_are_not_compara
     _hand_run(env, cfg, "r003", data_definition_hash=other)
     _hand_run(env, cfg, "r004", data_definition_hash=other)
     with pytest.raises(ValueError, match=r"the runs \['r002'\] were trained on another entity"):
-        _check_runs(cfg, ENTITY, env, "r001", "r2")
+        _check_runs(cfg, env, "r001", "r2")
     with pytest.raises(ValueError, match="run r001 is of data definition .* of .*never compared"):
-        _check_runs(cfg, ENTITY, env, "r1", "r003")
+        _check_runs(cfg, env, "r1", "r003")
     with pytest.raises(ValueError, match="pass the config the runs were trained with"):
-        _check_runs(cfg, ENTITY, env, "r003", "r004")
+        _check_runs(cfg, env, "r003", "r004")

@@ -25,20 +25,21 @@ Two ways, both optional: pick the one that suits.
   ```
   copies the guided notebooks and writes `<use_case>.yml`, the config template with `use_case`
   set; it never overwrites a file. Each notebook names the config by its path, `--entity` sets
-  the notebooks' `ENTITY` lines, and `USE_CASES` in `07_inference` is set from the config's name.
+  the config's `entity:` line, and `USE_CASES` in `07_inference` is set from the config's name.
 - **Where you are (optional):** stay in the branch and use its `notebooks/`. Copy
   `conf/base/TEMPLATE.yml` to `<use_case>.yml` anywhere in the branch, set its `use_case` and
-  entity key, and in each notebook's setup cell set `CONFIG` (`CONFIGS` in `01_target_factory`),
-  `ENTITY` and, in `07_inference`, `USE_CASES`. A later zip copied over the branch replaces
+  `entity`, and in each notebook's setup cell set `CONFIG` (`CONFIGS` in `01_target_factory`)
+  and, in `07_inference`, `USE_CASES`. A later zip copied over the branch replaces
   these notebooks, so the lines are set again after it.
 
 Set by hand, either way:
-- **the config's content:** each line of the template says what it holds, and `conf/base/` has
-  two worked examples. The logical names under `entities.<entity>.sources` must match the
-  environment file's `sources.<entity>`;
+- **the config's content:** each line of the template says what it holds,
+  `conf/base/TEMPLATE_reference.yml` explains every field and option, and `conf/base/` has
+  two worked examples. The logical names under `data.sources` must match the
+  environment file's `sources`, and its `entity` the config's;
 - **the exploration cells' example lines:** in `02_eda`, `ROWS, COLUMNS` and `WHERE`;
   `FEATURE, BY`; `FEATURE, TAG`; `FEATURE`. In `03_feature_checks`, the three data-check cells'
-  `FEATURE` and the walk-through's `KEEP`, `EXCLUDE` and `EXCLUDE_EVIDENCE` (or skip it). In `00_eda_fc_helper`, `NUMERIC` and `CATEGORICAL`;
+  `FEATURE` and the walk-through's `KEEP`, `EXCLUDE` and `EXCLUDE_EVIDENCE` (or skip it);
 - **`RUN` in `06_register`** (the run to register) and **`PERIOD` in `07_inference`** (the
   period's last day).
 
@@ -53,21 +54,23 @@ Set by hand, either way:
 8. `07_inference`: the versions scored on one period, after `To score:` lists them. Its
    appendix scores a batch again after a source was corrected upstream.
 
-`00_eda_fc_helper` is a reference for reading the EDA and Feature Checks code, not a stage.
+`00_audit_log` introduces the decision audit log (record, undo, read): run it once, after
+`01_target_factory`. The clone's `notebooks/review/` holds the notebooks for reading the
+framework's code and the synthetic data; they are no stage and `init` does not copy them.
 
 ## 4. The same work from the command line
 ```bash
 python -m core_modelling run <folder>/<use_case>.yml        # Target Factory to Evaluation
-python -m core_modelling runs <config> --entity <entity>    # the runs, with their numbers
-python -m core_modelling decide <config> --entity <entity> --sign-off --run <run> --reason "<reason>"
-python -m core_modelling register <config> --entity <entity> --run <run>
-python -m core_modelling infer <use_case>… --period <last day> --entity <entity>
+python -m core_modelling runs <config>                      # the runs, with their numbers
+python -m core_modelling decide <config> --sign-off --run <run> --reason "<reason>"
+python -m core_modelling register <config> --run <run>
+python -m core_modelling infer <use_case>… --period <last day>
 ```
 - `infer` scores the use cases it names; `--period` is the period's last day (`2026-11-30`).
 - After the sign-off, an `exclude` or a flag on a final feature refuses `register` until the run
   is signed off again. An excluded feature is not excluded twice: correct the reason with
-  `decide <config> --entity <entity> --update-reason <entry> --reason "<text>"`.
-- A cluttered audit log is tidied, not deleted: `decide <config> --entity <entity> --tidy` saves
+  `decide <config> --update-reason <entry> --reason "<text>"`.
+- A cluttered audit log is tidied, not deleted: `decide <config> --tidy` saves
   the whole log beside it and removes what stages wrote and nothing needs any more; every
   decision stays
   ([tidying the log](../components/config.md#tidying-the-log)).

@@ -9,13 +9,13 @@ from datetime import date, datetime
 
 import pandas as pd
 import pytest
-from conftest import ENTITY, Registered
+from conftest import Registered
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.dataset.panel import build_panel, join_feature_sources
-from core_modelling.dataset.scoring_rows import _check_entity_and_period, build_scoring_rows
+from core_modelling.dataset.scoring_rows import _check_period, build_scoring_rows
 from core_modelling.environment import read_source
 from core_modelling.lifecycle.versions import RegisteredVersion, open_version
 from core_modelling.periods import period_spec
@@ -63,8 +63,8 @@ def test_rows_of_a_window_period_are_those_the_modelling_stages_read(
     nor tag, and each compared column has the panel's Spark type."""
     resolved, env = version.resolved, registered_card.env
     period = resolved.time.observation_window.last
-    rows, log = build_scoring_rows(resolved, ENTITY, env, spark, period)
-    panel, panel_log, meta = build_panel(resolved, ENTITY, env, spark)
+    rows, log = build_scoring_rows(resolved, env, spark, period)
+    panel, panel_log, meta = build_panel(resolved, env, spark)
     assert set(version.bundle.features) <= set(meta["candidates"])
     assert not {"target", "split", "eligible", *meta["tags"]} & set(rows.columns)
     columns = [*KEYS, *meta["candidates"]]
@@ -88,12 +88,12 @@ def test_the_newest_period_is_scored_without_its_forward_window(
     no period after it, and its rows are scored: the target's forward window is never read
     (§4.1)."""
     resolved, env = version.resolved, registered_card.env
-    _, joined = join_feature_sources(resolved, ENTITY, env, spark)
+    _, joined = join_feature_sources(resolved, env, spark)
     period = max(set.intersection(*(set(source.log["periods"]) for source in joined)))
-    target_source = resolved.entities[ENTITY].sources.targets
-    _, target_log = read_keyed_source(resolved, ENTITY, target_source, env, spark)
+    target_source = resolved.data.sources.targets
+    _, target_log = read_keyed_source(resolved, target_source, env, spark)
     assert target_log["periods"][-1] <= period  # no period of its target window exists
-    rows, log = build_scoring_rows(resolved, ENTITY, env, spark, period)
+    rows, log = build_scoring_rows(resolved, env, spark, period)
     assert rows.count() == log["eligible_rows"] > 0
 
 
@@ -104,7 +104,7 @@ def test_a_period_not_held_as_a_date_is_refused(cc_config: UseCaseConfig, period
     """A datetime or a pandas Timestamp at a period's last day passes the last-day check but
     matches no period of the frame (a date column), so it is refused naming its type."""
     with pytest.raises(TypeError, match=r"period must be a datetime\.date, not"):
-        _check_entity_and_period(cc_config, ENTITY, period)
+        _check_period(cc_config, period)
 
 
 def test_a_source_without_the_period_is_refused_naming_it(
@@ -117,11 +117,11 @@ def test_a_source_without_the_period_is_refused_naming_it(
     and the period: its columns would be null on every row."""
     resolved, env = version.resolved, registered_card.env
     period = resolved.time.observation_window.last
-    extract = read_source(spark, env, ENTITY, EXTRACT)
+    extract = read_source(spark, env, EXTRACT)
     entry = as_table(extract.where(F.last_day(EXTRACT_PERIOD) != period), "extract_without_period")
     label = period_spec(resolved).label(period)
     with pytest.raises(ValueError, match=rf"\['{EXTRACT}'\] have no row at {label}"):
-        build_scoring_rows(resolved, ENTITY, env, spark, period, {EXTRACT: entry})
+        build_scoring_rows(resolved, env, spark, period, {EXTRACT: entry})
 
 
 def test_an_override_reads_the_table_it_names(
@@ -135,12 +135,12 @@ def test_an_override_reads_the_table_it_names(
     read, marked overridden."""
     resolved, env = version.resolved, registered_card.env
     period = resolved.time.observation_window.last
-    extract = read_source(spark, env, ENTITY, EXTRACT)
+    extract = read_source(spark, env, EXTRACT)
     at_period = extract.where(F.last_day(EXTRACT_PERIOD) == period)
     assert at_period.where(F.col(FEATURE).isNotNull()).limit(1).count() == 1
     emptied = F.lit(None).cast(extract.schema[FEATURE].dataType)
     entry = as_table(extract.withColumn(FEATURE, emptied), "extract_without_feature")
-    rows, log = build_scoring_rows(resolved, ENTITY, env, spark, period, {EXTRACT: entry})
+    rows, log = build_scoring_rows(resolved, env, spark, period, {EXTRACT: entry})
     assert rows.where(F.col(FEATURE).isNotNull()).count() == 0 < rows.count()
     read = {
         **entry,

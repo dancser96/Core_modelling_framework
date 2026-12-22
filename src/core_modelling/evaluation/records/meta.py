@@ -36,8 +36,9 @@ class Opened:
     newest or a named run), the run folder as `check_card_inputs` read it (`read`), Training's
     tables the report draws (`CARRIED_TABLES`), the run's `training.objective` (from
     `run.json`: a named run may have been trained under another config than the evaluating
-    one), the unsampled train level (`base`) and what the baselines read (`choice`: the
-    bundle's `features` and the chosen `single_feature`)."""
+    one), the unsampled train level (`base`), what the baselines read (`choice`: the
+    bundle's `features` and the chosen `single_feature`) and the `decision` section of
+    Training's resolved config (`trained_decision`, dumped), for the same reason."""
 
     resolved: UseCaseConfig
     entries: list[Entry]
@@ -49,6 +50,7 @@ class Opened:
     objective: str
     base: float
     choice: dict
+    trained_decision: dict
 
 
 def build_result(
@@ -86,6 +88,7 @@ def build_result(
         "unavailable": decided["unavailable"],
         "in_sample_concordance_cells": in_sample,
         "training": training["metrics"],
+        "training_keep_fraction": training["sampling"].get("keep_fraction"),  # train_out_of_fold
         "training_warnings": training["warnings"],
         "trained_at": opened.read.manifest["written_at"],  # the one time a model was trained
         "training_seconds": training["timings"]["seconds"],
@@ -125,12 +128,13 @@ def _earlier_validations(entries: list[Entry]) -> list[dict]:
 
 def _warnings(opened: Opened, tables: dict[str, pd.DataFrame], cut: dict) -> list[dict]:
     """The run's warnings, the only place they are written, each a `build_warning` record
-    printed here (`print_warnings`): newer runs `find_run` passed over, the single-feature
-    baseline's (`single_feature_warnings`), final features with nulls at scoring and none in
-    train, an explanation cut that fell back from its slice (`explanation_cut`) and effects
-    against EDA's lift. The report shows them; the card copies each code and its values. A
-    warning never changes what the run does."""
-    notes = _passed_over_warnings(opened.passed_over)
+    printed here (`print_warnings`): a `decision` changed since Training, newer runs `find_run`
+    passed over, the single-feature baseline's (`single_feature_warnings`), final features with
+    nulls at scoring and none in train, an explanation cut that fell back from its slice
+    (`explanation_cut`) and effects against EDA's lift. The report shows them; the card copies
+    each code and its values. A warning never changes what the run does."""
+    notes = _decision_warnings(opened.resolved.decision.model_dump(), opened.trained_decision)
+    notes += _passed_over_warnings(opened.passed_over)
     notes += single_feature_warnings(opened.resolved, opened.choice["single_feature"],
                                      opened.read.run_ledger)  # fmt: skip
     notes += _unseen_null_warnings(tables["features"])
@@ -138,6 +142,24 @@ def _warnings(opened: Opened, tables: dict[str, pd.DataFrame], cut: dict) -> lis
     notes += _against_eda_warnings(tables[EFFECTS])
     print_warnings(notes)
     return notes
+
+
+def _decision_warnings(current: dict, trained: dict) -> list[dict]:
+    """The warning that the evaluating config's `decision` differs from the one the run was
+    trained under, naming the changed top-level fields in the schema's order. Both are dumped
+    resolved configs' `decision` sections, so equal settings dump equal."""
+    changed = [name for name, value in current.items() if value != trained[name]]
+    if not changed:
+        return []
+    return [build_warning(
+        "decision_changed_after_training",
+        f"the config's `decision` differs from the one this run was trained under: "
+        f"{', '.join(changed)}",
+        "the decision, its metric and its baselines are declared before any result is seen, and "
+        "this run's training results existed when these changed",
+        "give the reason at the sign-off, or train again under the current config",
+        fields=changed,
+    )]  # fmt: skip
 
 
 def _passed_over_warnings(passed_over: list[str]) -> list[dict]:

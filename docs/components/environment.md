@@ -1,5 +1,5 @@
 # Environment adapter
-**Status:** built: the environment file, `load_environment`, `get_spark_session`, the sources per entity, the local paths and the compat shim (M2.1, 2026-10-26); `models_dir` (M2.3); the shared root and its paths, `spark.python_on`, `scores.*`, `spark_path`, the transport, `library_version`, `score_rows` in both modes, `check_environment` and the CLI `check` (M2.4 step 1, 2026-12-15; D-144). What register and inference put under `roots.shared`: built in M2.4 steps 2 (2026-12-15) and 3 (2026-12-16) · **Legacy:** `src/_compat.py`, `src/io.py` (`_read`), `src/inference.py` (`_put_file`, `_read_text`, `_fetch_dir`, `_is_hdfs`)
+**Status:** built: the environment file, `load_environment`, `get_spark_session`, the sources, the local paths and the compat shim (M2.1, 2026-10-26); the one `entity`, the flat sources and `check_entity` (2026-12-21); `models_dir` (M2.3); the shared root and its paths, `spark.python_on`, `scores.*`, `spark_path`, the transport, `library_version`, `score_rows` in both modes, `check_environment` and the CLI `check` (M2.4 step 1, 2026-12-15; D-144). What register and inference put under `roots.shared`: built in M2.4 steps 2 (2026-12-15) and 3 (2026-12-16) · **Legacy:** `src/_compat.py`, `src/io.py` (`_read`), `src/inference.py` (`_put_file`, `_read_text`, `_fetch_dir`, `_is_hdfs`)
 **Related:** [`docs/context/environment.md`](../context/environment.md) (versions, bank behaviour) · [config](config.md) (what the environment file is kept out of) ·
 [dataset](dataset.md) (the collect budget, the model input) · [lifecycle](lifecycle.md) (registered versions under the shared root) ·
 [inference](inference.md) (the scores under the shared root) · [model bundle](model_bundle.md) (the scoring itself) ·
@@ -17,6 +17,7 @@ The single seam between the framework's logic and the place it runs: a laptop, o
 a local master). Framework code never checks where it is running; it calls this module, and the
 **environment file** decides (`conf/local/environment.yml`, D-130).
 
+- The file names one `entity`: a config of another entity is refused.
 - `roots.data` is the workspace's disk. The local tier (feature folders, audit log, ledger, run
   folders) always stays there.
 - `roots.shared` is the one place for what leaves a workspace: registered versions and scores,
@@ -38,6 +39,7 @@ notebooks' setup cell does both.
 ### What the environment file drives
 | Part of the file | Read by |
 |---|---|
+| `entity` | `check_entity`, before the audit log, a source, the model input or the runs are read |
 | `spark` | `get_spark_session`; `spark.python_on` by `score_rows` |
 | `roots` | the path functions |
 | `sources` | `read_source`: Target Factory's sources and the model input |
@@ -95,7 +97,7 @@ one line of the environment file, read at the next call. Inside the bank the key
 [requirement 6](#requirements-and-design-constraints).
 
 ### The functions in brief
-- `environment.py`: the file's schema, `load_environment`, `get_spark_session`, `read_source`,
+- `environment.py`: the file's schema, `load_environment`, `get_spark_session`, `check_entity`, `read_source`,
   `spark_path` and the path functions (`data_path` and the local tier's folders; `shared_path`,
   `registered_dir`, `scores_dir`).
 - `transport.py`: ten functions: eight on the session's Hadoop classes and the two publish steps
@@ -154,14 +156,15 @@ one line of the environment file, read at the next call. Inside the bank the key
 2. **The compat shim**: the `np.NaN` alias, applied once on package import, before any
    pyspark or flaml import (T1).
 3. **Paths**: built from the roots by joining text, never with `pathlib` (T2), and never relative
-   to the working directory (T5). `roots.data` is one entity's area: inside the bank one
-   environment file serves one entity and the root names its area (D-136). A laptop root may
-   hold the local tier of several entities: the data-definition hash, which carries the entity,
+   to the working directory (T5). `roots.data` is the area of the file's `entity` (D-136): one
+   environment file serves one entity. Several files may share one laptop root, each with its
+   entity's local tier: the data-definition hash, which carries the entity,
    keeps their `04_feature` folders apart, and a run's `run.json` records its entity. A shared
    root holds one entity's versions and scores, since versions are numbered per use case and a
    score row carries no entity ([inference](inference.md#the-folders-and-why)); on a laptop
    with `roots.shared` null that root is `roots.data`, so a second entity's versions and scores
-   need a `roots.shared` of their own.
+   need a `roots.shared` of their own. No check guards it: one person working two entities
+   side by side is very unlikely (`CLAUDE.md` §1 rule 1).
    Under each root: use case, then layer, with no entity segment. `roots.shared` takes the same
    shape, and `spark_path` goes in front of every path Spark or Hadoop sees (D-144 (b), (c)).
    What each root accepts and the shared paths: [the contract](#the-contract-of-m24-keys-paths-transport).
@@ -179,9 +182,14 @@ one line of the environment file, read at the next call. Inside the bank the key
    operations are refused by the NameNode itself on HDFS, in one step. On a disk the Hadoop
    library checks first and acts second: the laptop's tests show the refusal, not that two
    writers cannot both pass, so a shared root that several people write to must be on HDFS.
-5. **Sources per entity**: `entities.<e>.sources` in the use-case config names logical
-   sources, and `sources.<entity>.<name>` in the environment file maps each to a parquet path or
-   a table. The example maps three for `entity_a`: `retail_mart` (the governing spine),
+5. **The entity and its sources**: the file names one `entity` at its top (the config's name
+   rule), and `sources.<logical name>` maps each logical source of the config's `data.sources`
+   to a parquet path or a table. Another entity is another file; a file that still keys its
+   sources by entity is refused at load, naming the flat form. `check_entity(cfg, env)` refuses a
+   config whose `entity` differs from the file's; `load_entries` (so every audit-log function,
+   `resolve_config` included), `read_keyed_source`, the model input's path
+   (`dataset.model_input`), `list_runs` and `run` (before the Spark session) call it (D-034). The example, for `entity_a`, maps
+   `retail_mart` (the governing spine), `retail_fs_extract` (a source with its own key names),
    `retail_holdings` (the target source) and `retail_acquisition_input` (the model input shared
    by `cc_acquisition` and `td_acquisition`). On a laptop they point at the synthetic dataset in
    `data/01_raw/` and `data/05_model_input/`; inside the bank a source is a table or a parquet
@@ -274,13 +282,14 @@ at the synthetic `dev` dataset. It ends with the bank block as comments: a local
 ### The contract of M2.4: keys, paths, transport
 Register, inference and the notebooks build on exactly these names (D-144).
 
-**The environment file's keys.** `schema_version` stays 1: the one key that goes is refused by
-name, and every new key has a default, so a file written for 0.6 loads once `roots.registered`
-is deleted from it.
+**The environment file's keys.** `schema_version` stays 1 (D-007 (c)): each old form is refused
+by name, so a file written for 0.6 loads once `roots.registered` is deleted, `entity` is added at
+its top and the sources are listed flat.
 
 | Key | Type and default | Holds |
 |---|---|---|
 | `schema_version` | integer, required | `1` |
+| `entity` | text, required | the one entity whose data the roots and sources hold; a config of another entity is refused (`check_entity`) |
 | `spark.master` | text, `local[*]` | the master; inside the bank a local master too (D-144 (e)) |
 | `spark.driver_memory` | text, `2g` | the driver's memory, where a local master does all the work |
 | `spark.shuffle_partitions` | integer, `8` | Spark's shuffle partitions |
@@ -291,7 +300,7 @@ is deleted from it.
 | `roots.shared` | absolute path or URI, null | the one shared root, in the data root's shape; null means `roots.data`. A path without a scheme is refused by `get_spark_session` when the session's default file system is not the disk, where Hadoop would resolve it on that file system |
 | `roots.production` | null | reserved for M3; a value is refused, as nothing reads it |
 | `roots.registered` | gone | refused by name, with "use `roots.shared`" |
-| `sources.<entity>.<name>` | `{format: parquet, path}` or `{format: table, table}` | the physical source behind a logical name; a path may be a URI |
+| `sources.<name>` | `{format: parquet, path}` or `{format: table, table}` | the physical source behind a logical name; a path may be a URI. Keyed by entity: refused |
 | `collect_budget_gb` | number above 0, `1.5` | the collect budget (D-133); in driver mode it also sizes a scoring chunk |
 | `threads` | strict positive integer or null | the model libraries' threads |
 | `scores.id_column` | text, `cif_id` | the name of the id column in the published scores table (D-143 (f)); `run_inference` refuses the name of another scores column before anything is scored, since the scores schema is Inference's |
@@ -437,28 +446,30 @@ Built: `core_modelling/libraries.py`, `library_version(name: str) -> str`: the m
 their modules). Training, the bundle and scoring call it.
 
 Built in `core_modelling/environment.py`:
-- `EnvironmentConfig` (Pydantic, `extra="forbid"`): `spark: SparkSettings` (master,
+- `EnvironmentConfig` (Pydantic, `extra="forbid"`): `entity: str` (the config's name rule), `spark: SparkSettings` (master,
   driver_memory, shuffle_partitions, time_zone, extra, python_on), `roots: Roots` (data, shared,
-  production), `sources: dict[str, dict[str, Source]]` (entity → logical name → `{format, path |
-  table}`), `collect_budget_gb: float` (above 0), `threads: int | None` (strict, above 0; null:
+  production), `sources: dict[str, Source]` (logical name → `{format, path | table}`; keyed by
+  entity: refused, `_refuse_sources_by_entity`), `collect_budget_gb: float` (above 0), `threads: int | None` (strict, above 0; null:
   every core, req. 7), `scores: ScoreSettings` (id_column, source), `theme: str | None` (null
   only until the theme is built; req. 10). Every key: [the contract](#the-contract-of-m24-keys-paths-transport).
 - `load_environment(path: str | None = None) -> EnvironmentConfig` (public, D-024: the
   notebooks' setup cell calls it): the argument, else `CORE_MODELLING_ENVIRONMENT`, else fail
   loud naming both.
 - `get_spark_session(env: EnvironmentConfig) -> SparkSession` (public, D-024): req. 1.
-- `find_source(env, entity: str, name: str) -> Source`: the entry, failing with the known names.
-- `read_source(spark, env, entity: str, name: str) -> DataFrame`: parquet by path or a table.
+- `check_entity(cfg, env) -> None`: refuses a config whose `entity` differs from the file's,
+  naming both and the environment file to use (req. 5).
+- `find_source(env, name: str) -> Source`: the entry, failing with the known names.
+- `read_source(spark, env, name: str) -> DataFrame`: parquet by path or a table.
 - `data_path(env, use_case: str, layer: str, *parts: str) -> str`: `<roots.data>/<use_case>/
   <layer>/<parts…>`, in that argument order, the use case lower-cased (names differing only in
   case share one folder on every file system), joined as strings (T2).
-- `feature_dir(env, cfg, entity: str, *parts: str) -> str` (public since 0.3.0, for the helper
-  notebook `00_eda_fc_helper`): `<use_case>/04_feature/<ddh>` through `data_path`, `<ddh>` the
+- `feature_dir(env, cfg, *parts: str) -> str` (public since 0.3.0, for the helper
+  notebook `review/00_eda_fc_helper`): `<use_case>/04_feature/<ddh>` through `data_path`, `<ddh>` the
   12-character data-definition hash, so the entity enters only through the hash; with parts, a
-  folder in it: `feature_dir(env, cfg, entity, "eda")` and `"feature_checks"` are the stage
-  folders, the ledger sits in `feature_dir(env, cfg, entity)` itself. One function in place of a
+  folder in it: `feature_dir(env, cfg, "eda")` and `"feature_checks"` are the stage
+  folders, the ledger sits in `feature_dir(env, cfg)` itself. One function in place of a
   separate `stage_dir`, so the ledger needs no parent of a stage path.
-- `audit_log_dir(env, cfg, entity: str) -> str`: `feature_dir(…, "decisions")`.
+- `audit_log_dir(env, cfg) -> str`: `feature_dir(…, "decisions")`.
 - `models_dir(env, cfg, *parts: str) -> str`: the path of `<use_case>/06_models/` and what is
   under it, through `data_path`; the runs of every data definition of a use case sit side by
   side, with no data-definition segment, since a run's `run.json` records the hashes

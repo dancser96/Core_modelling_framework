@@ -54,7 +54,6 @@ from core_modelling.ledger import COLUMNS_BY_STAGE, read_ledger
 from core_modelling.periods import period_spec
 from core_modelling.tasks import TASK_SPECS
 
-ENTITY = "entity_a"
 SETTINGS = SETTINGS_PATHS_BY_STAGE["eda"]
 TABLES = {"cells", "edges", "client_constant", "population", "funnel", "sources",
           "target_per_period", "ranking", "correlation", "slices", "capture_curve", "profile",
@@ -455,7 +454,7 @@ def test_a_render_failure_leaves_the_previous_stage(
     copy = eda_env.model_copy(
         update={"roots": eda_env.roots.model_copy(update={"data": str(tmp_path)})}
     )
-    folder = Path(feature_dir(copy, eda_card.config, ENTITY, "eda"))
+    folder = Path(feature_dir(copy, eda_card.config, "eda"))
     planted = folder.parent / "feature_checks" / "x"
     planted.parent.mkdir(exist_ok=True)
     planted.write_text("planted")
@@ -470,6 +469,6 @@ def test_a_render_failure_leaves_the_previous_stage(
 
     monkeypatch.setattr("core_modelling.eda.run.render_report", fail)
     with pytest.raises(ValueError, match="planted"):
-        _write(eda_card, copy, ENTITY)
+        _write(eda_card, copy)
     assert {path: path.read_bytes() for path in before} == before
     assert planted.read_text() == "planted"

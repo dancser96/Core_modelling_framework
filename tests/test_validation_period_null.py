@@ -30,7 +30,6 @@ from core_modelling.environment import EnvironmentConfig, Source
 from core_modelling.periods import PERIODS, period_labels
 from core_modelling.target_factory import load_targets, run_target_factory
 
-ENTITY = "entity_a"
 INPUT = "retail_acquisition_input"
 MONTH = PERIODS["month"]
 EDA_ONLY = "cc_eda_only"  # a second use case on the same sources, without a validation period
@@ -45,9 +44,9 @@ def eda_only(variant: Callable[..., UseCaseConfig]) -> UseCaseConfig:
 @pytest.fixture(scope="module")
 def env(unit_env: EnvironmentConfig, tmp_path_factory: pytest.TempPathFactory) -> EnvironmentConfig:
     """The unit environment with the model input mapped to a temporary folder."""
-    path = str(tmp_path_factory.mktemp("model_input_null_v") / ENTITY)
-    sources = {**unit_env.sources[ENTITY], INPUT: Source(format="parquet", path=path)}
-    return unit_env.model_copy(update={"sources": {ENTITY: sources}})
+    path = str(tmp_path_factory.mktemp("model_input_null_v") / "entity_a")
+    sources = {**unit_env.sources, INPUT: Source(format="parquet", path=path)}
+    return unit_env.model_copy(update={"sources": sources})
 
 
 @pytest.fixture(scope="module")
@@ -55,7 +54,7 @@ def saved(
     spark: SparkSession, env: EnvironmentConfig, cc_config: UseCaseConfig, eda_only: UseCaseConfig
 ) -> dict:
     """The model input saved once from the dated skeleton and the EDA-only config; its sidecar."""
-    path = save_model_input([cc_config, eda_only], ENTITY, env, spark)
+    path = save_model_input([cc_config, eda_only], env, spark)
     return json.loads(Path(path, METADATA_FILE).read_text())
 
 
@@ -87,11 +86,11 @@ def test_target_source_must_reach_the_window_last_plus_w(
     """A window ending w periods before the target source's last period is summarised, its
     labels known; one period later is refused naming the missing period and
     `time.observation_window.last`."""
-    _, log = load_targets(cc_config, ENTITY, unit_env, spark)
+    _, log = load_targets(cc_config, unit_env, spark)
     w, source_last = cc_config.time.target_window, log["periods"][-1]
     fits = MONTH.from_index(MONTH.index(source_last) - w)
     cfg = _eda_only_on(variant, fits, fits)
-    summary = run_target_factory(cfg, ENTITY, unit_env, spark).per_period
+    summary = run_target_factory(cfg, unit_env, spark).per_period
     assert summary.iloc[-1]["period"] == "all"
     assert summary.loc[summary["period"] == MONTH.label(fits), "mean_target"].notna().all()
     late = MONTH.from_index(MONTH.index(fits) + 1)
@@ -101,7 +100,7 @@ def test_target_source_must_reach_the_window_last_plus_w(
         match=rf"lacks the periods \['{needed}'\].* to {needed} "
         r"\(time\.observation_window\.last \+ target_window\)",
     ):
-        load_targets(_eda_only_on(variant, late, late), ENTITY, unit_env, spark)
+        load_targets(_eda_only_on(variant, late, late), unit_env, spark)
 
 
 @pytest.fixture(scope="module")
@@ -109,7 +108,7 @@ def loaded(
     spark: SparkSession, unit_env: EnvironmentConfig, eda_only: UseCaseConfig
 ) -> tuple[DataFrame, dict]:
     """The EDA-only config's panel, loaded once (lazy), with its meta."""
-    panel, _, meta = load_panel([eda_only], ENTITY, unit_env, spark)
+    panel, _, meta = load_panel([eda_only], unit_env, spark)
     return panel, meta
 
 
@@ -120,7 +119,7 @@ def test_null_validation_panel_passes_the_contract_on_the_window(
     records the null validation period."""
     panel, meta = loaded
     assert meta["targets"][EDA_ONLY]["validation_period"] is None
-    _, log, _ = prepare_panel(panel, eda_only, ENTITY, meta["targets"])
+    _, log, _ = prepare_panel(panel, eda_only, meta["targets"])
     assert list(_eligible_rows(log)) == _window_labels(eda_only)
 
 
@@ -133,7 +132,7 @@ def test_held_name_that_is_no_column_is_refused(
         use_case=EDA_ONLY, time={"validation_period": None}, features={"held": ["no_such"]}
     )
     with pytest.raises(ValueError, match=r"features\.held names columns .*: \['no_such'\]"):
-        prepare_panel(panel, held, ENTITY, meta["targets"])
+        prepare_panel(panel, held, meta["targets"])
 
 
 def test_model_input_from_a_null_and_a_dated_config_serves_both(
@@ -150,12 +149,12 @@ def test_model_input_from_a_null_and_a_dated_config_serves_both(
     validation = MONTH.label(cc_config.time.validation_period)
     assert targets["cc_acquisition"]["validation_period"] == validation
     for cfg in (cc_config, eda_only):
-        assert read_model_input_metadata(cfg, ENTITY, env, spark)["use_cases"] == saved["use_cases"]
-        assert "income" in saved_candidates(cfg, ENTITY, env)
-    _, log, meta = read_model_input(eda_only, ENTITY, env, spark)
+        assert read_model_input_metadata(cfg, env, spark)["use_cases"] == saved["use_cases"]
+        assert "income" in saved_candidates(cfg, env)
+    _, log, meta = read_model_input(eda_only, env, spark)
     assert list(_eligible_rows(log)) == _window_labels(eda_only)
-    assert meta["candidates"] == saved_candidates(eda_only, ENTITY, env)
-    _, log, _ = read_model_input(cc_config, ENTITY, env, spark)
+    assert meta["candidates"] == saved_candidates(eda_only, env)
+    _, log, _ = read_model_input(cc_config, env, spark)
     assert list(_eligible_rows(log)) == [*_window_labels(cc_config), validation]
 
 
@@ -179,7 +178,7 @@ def test_null_reader_beyond_the_saved_labels_or_periods_is_refused(
         f"{MONTH.label(MONTH.from_index(MONTH.index(source_last) + 1))}; rebuild"
     )
     with pytest.raises(ValueError, match=message):
-        read_model_input_metadata(_eda_only_on(variant, late, late), ENTITY, env, spark)
+        read_model_input_metadata(_eda_only_on(variant, late, late), env, spark)
     earlier = _eda_only_on(variant, "2025-02-01", "2025-08-01")
     with pytest.raises(ValueError, match=r"not 2025-02 \(.*\) … 2025-08 \(time\.observation_wi"):
-        read_model_input_metadata(earlier, ENTITY, env, spark)
+        read_model_input_metadata(earlier, env, spark)

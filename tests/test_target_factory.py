@@ -105,7 +105,7 @@ def _variant(
     data = cfg.model_dump()
     data["task"] = task
     data["time"] = {**data["time"], **(time or {}), "target_window": w}
-    data["entities"]["entity_a"]["sources"]["targets"] = targets
+    data["data"]["sources"]["targets"] = targets
     data["data"]["target"] = {**data["data"]["target"], **target}
     return UseCaseConfig.model_validate(data)
 
@@ -296,7 +296,7 @@ def test_boolean_flag_reads_as_0_1(
     flags = [False, None, True, False, False, False, False, False]
     env = write_sources({"retail_holdings": _panel(spark, {"a": flags}, "boolean")})
     cfg = _variant(cc_config, time=SHORT_TIME, rule="flag_goes_up", column="value")
-    targets, _ = load_targets(cfg, "entity_a", env, spark)
+    targets, _ = load_targets(cfg, env, spark)
     assert _targets(targets) == {"a": [1, None, 0, 0, 0, None, None, None]}
 
 
@@ -329,7 +329,7 @@ def test_target_column_the_task_cannot_read_is_refused(
     rule = {"binary": "flag_goes_up", "regression": "forward_sum"}[task]
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column=column)
     with pytest.raises(error, match=f"'retail_holdings'.*{message}"):
-        load_targets(cfg, "entity_a", env, spark)
+        load_targets(cfg, env, spark)
 
 
 @pytest.mark.parametrize(
@@ -358,8 +358,8 @@ def test_nan_target_is_no_label_like_a_null(
                          "extract": _panel(spark, {"a": nulls}, "double")})  # fmt: skip
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column="value")
     with redirect_stdout(io.StringIO()) as printed:
-        built, log = load_targets(cfg, "entity_a", env, spark)
-    expected, _ = load_targets(_variant(cfg, task=task, targets="extract"), "entity_a", env, spark)
+        built, log = load_targets(cfg, env, spark)
+    expected, _ = load_targets(_variant(cfg, task=task, targets="extract"), env, spark)
     assert built.exceptAll(expected).count() == expected.exceptAll(built).count() == 0
     assert log["nan_as_null"] == 2
     assert (
@@ -380,7 +380,7 @@ def test_all_nan_target_fails_as_no_known_target(
     with its existing error."""
     env = write_sources({"retail_holdings": _panel(spark, {"a": [NAN] * 8}, "double")})
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=rule, column="value")
-    targets, _ = load_targets(cfg, "entity_a", env, spark)
+    targets, _ = load_targets(cfg, env, spark)
     with pytest.raises(ValueError, match=r"the target is constant.* 0 known rows"):
         TASK_SPECS[task]["contract_checks"][0](targets, cfg)
 
@@ -396,7 +396,7 @@ def test_all_nan_upstream_target_fails_the_tail_check(
     env = write_sources({"retail_holdings": _panel(spark, {"a": [NAN] * 8}, "double")})
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=None, column="value")
     with pytest.raises(ValueError, match=r"no value in 2025-03"):
-        load_targets(cfg, "entity_a", env, spark)
+        load_targets(cfg, env, spark)
 
 
 @pytest.mark.parametrize(
@@ -421,7 +421,7 @@ def test_target_source_missing_a_period_is_refused(
         r"\(time\.observation_window\.first\) to 2025-06 "
         r"\(time\.validation_period \+ target_window\)",
     ):
-        load_targets(cfg, "entity_a", env, spark)
+        load_targets(cfg, env, spark)
 
 
 def _compare_with_oracle(
@@ -458,7 +458,7 @@ def test_flag_goes_up_matches_the_oracle(
     """The skeleton's target from the holdings equals the oracle's `cc_acquire` on the non-holders
     at t (the oracle nulls holders by its own eligibility; the rule gives them 0)."""
     mart = unit[0]
-    targets, _ = load_targets(cc_config, "entity_a", unit_env, spark)
+    targets, _ = load_targets(cc_config, unit_env, spark)
     w = cc_config.time.target_window
     _compare_with_oracle(targets, mart, "cc_acquire", w, mart["cc_flag"] == 0)
 
@@ -474,7 +474,7 @@ def test_forward_sum_matches_the_oracle(
     cfg = _variant(
         cc_config, task="regression", targets=None, rule="forward_sum", column="spend_cc_vol"
     )
-    targets, log = load_targets(cfg, "entity_a", unit_env, spark)
+    targets, log = load_targets(cfg, unit_env, spark)
     assert log["source"] == "retail_mart"
     w = cfg.time.target_window
     _compare_with_oracle(targets, mart, "spend_cc_next_3_months", w, mart["cc_flag"] == 1)
@@ -486,8 +486,8 @@ def test_upstream_column_is_the_target(
     """Without a rule the target is the upstream column itself, row for row, nulls included, and
     whether its window held a null is unknown."""
     cfg = _variant(cc_config, targets=None, rule=None, column=UPSTREAM_TRAP)
-    targets, log = load_targets(cfg, "entity_a", unit_env, spark)
-    raw = spark.read.parquet(unit_env.sources["entity_a"]["retail_mart"].path)
+    targets, log = load_targets(cfg, unit_env, spark)
+    raw = spark.read.parquet(unit_env.sources["retail_mart"].path)
     expected = raw.select(
         F.col("client_id").cast("string").alias("unit_id"),
         F.last_day("snapshot_month").alias("period"),
@@ -511,7 +511,7 @@ def test_upstream_target_known_in_the_last_w_periods_is_refused(
         match=r"'cc_flag' of 'retail_holdings' has values in the source's last 3 periods "
         r"\(2026-07 … 2026-09\).*fills immature labels or uses another window",
     ):
-        load_targets(cfg, "entity_a", unit_env, spark)
+        load_targets(cfg, unit_env, spark)
 
 
 def test_upstream_target_with_a_longer_window_is_refused(
@@ -523,7 +523,7 @@ def test_upstream_target_with_a_longer_window_is_refused(
     env = write_sources({"retail_holdings": upstream})
     cfg = _variant(cc_config, time=SHORT_TIME, rule=None, column="value")
     with pytest.raises(ValueError, match=r"no value in 2025-03, the last period.*seems longer"):
-        load_targets(cfg, "entity_a", env, spark)
+        load_targets(cfg, env, spark)
 
 
 def test_upstream_value_in_the_first_of_the_last_w_periods_is_refused(
@@ -535,7 +535,7 @@ def test_upstream_value_in_the_first_of_the_last_w_periods_is_refused(
     env = write_sources({"retail_holdings": upstream})
     cfg = _variant(cc_config, time=SHORT_TIME, rule=None, column="value")
     with pytest.raises(ValueError, match=r"has values in the source's last 3 periods"):
-        load_targets(cfg, "entity_a", env, spark)
+        load_targets(cfg, env, spark)
 
 
 @pytest.fixture(scope="module")
@@ -545,7 +545,7 @@ def card_run(
     """The card config's Target Factory on the unit preset, run once: the summary and what it
     printed."""
     with redirect_stdout(io.StringIO()) as printed:
-        summary = run_target_factory(cc_config, "entity_a", unit_env, spark)
+        summary = run_target_factory(cc_config, unit_env, spark)
     return summary, printed.getvalue()
 
 
@@ -648,7 +648,7 @@ def test_upstream_target_has_no_occurrences(
     """An upstream column is the label, not the event column: its occurrences are not
     available."""
     cfg = _variant(cc_config, targets=None, rule=None, column=UPSTREAM_TRAP)
-    assert run_target_factory(cfg, "entity_a", unit_env, spark).occurrences is None
+    assert run_target_factory(cfg, unit_env, spark).occurrences is None
 
 
 def test_target_source_with_its_own_key_names_builds_the_same_targets(
@@ -664,7 +664,7 @@ def test_target_source_with_its_own_key_names_builds_the_same_targets(
     env = write_sources({"retail_holdings": panel, "extract": extract})
     rule = {"time": SHORT_TIME, "rule": "flag_goes_up", "column": "value"}
     entry = {"source": "extract", "keys": {"unit_id": "customer_no", "period": "as_of_date"}}
-    expected, _ = load_targets(_variant(cc_config, **rule), "entity_a", env, spark)
-    built, log = load_targets(_variant(cc_config, targets=entry, **rule), "entity_a", env, spark)
+    expected, _ = load_targets(_variant(cc_config, **rule), env, spark)
+    built, log = load_targets(_variant(cc_config, targets=entry, **rule), env, spark)
     assert log["source"] == "extract"
     assert built.exceptAll(expected).count() == expected.exceptAll(built).count() == 0

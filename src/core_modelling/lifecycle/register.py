@@ -84,6 +84,7 @@ from core_modelling.reporting.card import (
     render_card_page,
 )
 from core_modelling.run_artifacts import ANALYSIS_REPORTS, RunFolder, open_run_folder
+from core_modelling.runs import minor_version
 
 CARD_FILE = "model_card.json"
 DECISIONS_FILE = "decisions.json"
@@ -99,25 +100,24 @@ REPORTS = {**{f"{name}.html": f"analysis/{file}" for name, file in ANALYSIS_REPO
 
 def register(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
     run: str,
     note: str | None = None,
 ) -> dict:
-    """Register `run` of `cfg` on `entity` as the next version of its use case on the shared
+    """Register `run` of `cfg` as the next version of its use case on the shared
     root, with the optional one-line `note`, and return the version's record
     (`registration.json`)."""
     if note is not None and ("\n" in note or "\r" in note):
         raise ValueError("a version's note is one line of text: remove its line breaks")
-    gated = _gate(cfg, entity, env, run)
+    gated = _gate(cfg, env, run)
     run, model_hash = gated.read.run["run_id"], gated.read.bundle.model_hash
-    _check_not_registered(cfg, entity, env, run)
-    published = _published_with(env, spark, cfg, entity, gated.read)
+    _check_not_registered(cfg, env, run)
+    published = _published_with(env, spark, cfg, gated.read)
     if published is not None:
-        return _write_missing_entry(cfg, entity, env, run, *published)
-    log_dir = audit_log_dir(env, cfg, entity)
-    entries = load_entries(cfg, entity, env)
+        return _write_missing_entry(cfg, env, run, *published)
+    log_dir = audit_log_dir(env, cfg)
+    entries = load_entries(cfg, env)
     later = _later_decisions(entries, gated.read.bundle.features)
     _check_signed_after(run, later, gated.signing)
     version = next_version(env, spark, cfg.use_case, read_registered_versions(log_dir))
@@ -138,19 +138,19 @@ def register(
         record = _stage_version(staged, gated.read.folder, card, decisions, record)
         where = publish_version(env, spark, cfg.use_case, staged, version)
         # Inside the block: its exit raises when it cannot delete the folder, after publishing.
-        _record_entry(cfg, entity, env, run, version, model_hash, where)
+        _record_entry(cfg, env, run, version, model_hash, where)
         _print_registered(version, where, later, cfg)
     return record
 
 
-def _gate(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) -> Gated:
+def _gate(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> Gated:
     """The run, read once and refused unless it is of the config's entity and data definition,
     trained, evaluated with its bundle's model into files of this version's formats, trained by
     this framework version (patch versions aside), with Training's resolved config as `run.json`
     records it, and signed off; each refusal says which condition failed and what to do."""
     record = runs.read_run(env, cfg, run)
     run = record["run_id"]
-    _check_run_of_config(cfg, entity, record)
+    _check_run_of_config(cfg, record)
     folder = models_dir(env, cfg, run)
     if not (local_path(folder) / "training" / "training.json").is_file():
         raise ValueError(
@@ -161,7 +161,7 @@ def _gate(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) -> 
     card, features = _evaluation_files(read)
     _check_framework(read.manifest, run)
     trained = _trained_config(read)
-    signing = runs.signing_entry(cfg, entity, env, run)
+    signing = runs.signing_entry(cfg, env, run)
     if signing is None:
         raise ValueError(
             f"run {run}'s final feature list is signed off by no entry of the audit log: sign it "
@@ -171,16 +171,16 @@ def _gate(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str) -> 
                  trained=trained, signing=signing)  # fmt: skip
 
 
-def _check_run_of_config(cfg: UseCaseConfig, entity: str, record: dict) -> None:
-    """Refuse a run (`run.json`'s `record`) of another entity or data definition than `cfg`'s
-    on `entity`: the audit log the config names would then not be the run's."""
+def _check_run_of_config(cfg: UseCaseConfig, record: dict) -> None:
+    """Refuse a run (`run.json`'s `record`) of another entity or data definition than `cfg`'s:
+    the audit log the config names would then not be the run's."""
     run = record["run_id"]
-    if record["entity"] != entity:
+    if record["entity"] != cfg.entity:
         raise ValueError(
-            f"run {run} was trained on entity {record['entity']!r}, not {entity!r}: register it "
-            "on its own entity"
+            f"run {run} was trained on entity {record['entity']!r}, the config is for "
+            f"{cfg.entity!r}: register it with its own entity's config"
         )
-    expected = data_definition_hash(cfg, entity)
+    expected = data_definition_hash(cfg)
     if record["data_definition_hash"] != expected:
         raise ValueError(
             f"run {run} was trained for data definition {short(record['data_definition_hash'])}, "
@@ -230,21 +230,16 @@ def _evaluation_files(read: RunFolder) -> tuple[dict, pd.DataFrame]:
     return card, read_parquet(folder / FEATURES_TABLE)
 
 
-def _minor(version: str) -> str:
-    """A framework version's major and minor part: `0.6` of `0.6.2`."""
-    return ".".join(version.split(".")[:2])
-
-
 def _check_framework(manifest: dict, run: str) -> None:
     """Refuse a run a framework version of another major or minor number trained (the manifest's
     `framework_version`; patch versions are one), so the record's framework version is also the
     one that trained."""
     trained = manifest["framework_version"]
-    if _minor(trained) != _minor(__version__):
+    if minor_version(trained) != minor_version(__version__):
         raise ValueError(
             f"run {run} was trained by framework {trained}, this is {__version__}: a run is "
             f"registered by the version that trained it (the same major and minor number); "
-            f"register it with framework {_minor(trained)}, or train it again with this one"
+            f"register it with framework {minor_version(trained)}, or train it again with this one"
         )
 
 
@@ -262,11 +257,9 @@ def _trained_config(read: RunFolder) -> UseCaseConfig:
     return trained
 
 
-def _check_not_registered(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str
-) -> None:
+def _check_not_registered(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> None:
     """Refuse a run the audit log names as registered (its latest `register` entry)."""
-    entry = runs.register_entry(cfg, entity, env, run)
+    entry = runs.register_entry(cfg, env, run)
     if entry is not None:
         raise ValueError(
             f"run {run} is registered already, as {entry.version} (audit-log entry {entry.seq}): "
@@ -275,7 +268,7 @@ def _check_not_registered(
 
 
 def _published_with(
-    env: EnvironmentConfig, spark: SparkSession, cfg: UseCaseConfig, entity: str, read: RunFolder
+    env: EnvironmentConfig, spark: SparkSession, cfg: UseCaseConfig, read: RunFolder
 ) -> tuple[str, dict] | None:
     """The version holding the run's model whose `register` entry the log lost, and its record;
     None when no version holds the model (by the record's full model hash). The model hash covers
@@ -285,7 +278,7 @@ def _published_with(
     model_hash = read.bundle.model_hash
     records = registered_records(env, spark, cfg.use_case)
     same = {name: record for name, record in records.items() if record["model_hash"] == model_hash}
-    named = sorted(set(same) & set(read_registered_versions(audit_log_dir(env, cfg, entity))))
+    named = sorted(set(same) & set(read_registered_versions(audit_log_dir(env, cfg))))
     if named:
         raise ValueError(
             f"the model {short(model_hash)} is registered already, as {named}: a model is "
@@ -311,11 +304,11 @@ def _is_this_run(record: dict, read: RunFolder) -> bool:
 
 
 def _write_missing_entry(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str, version: str, record: dict
+    cfg: UseCaseConfig, env: EnvironmentConfig, run: str, version: str, record: dict
 ) -> dict:
     """`version` holds the run's own model and the log names it in no `register` entry, so the
     entry was lost after publishing: write it, say so, and return the version's record."""
-    entry = record_register(cfg, entity, env, run, version, record["model_hash"])
+    entry = record_register(cfg, env, run, version, record["model_hash"])
     print(f"register: the model of run {run} is published already, as {version}, and the audit "
           f"log lacked its register entry: wrote entry {entry.seq}; nothing new was "
           "published")  # fmt: skip
@@ -434,7 +427,6 @@ def _copy_files(sources: dict[str, Path], folder: Path) -> None:
 
 def _record_entry(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     run: str,
     version: str,
@@ -444,7 +436,7 @@ def _record_entry(
     """Append the `register` entry once the version is published; a failure says the version is
     published, where, and that registering the run again writes the entry."""
     try:
-        record_register(cfg, entity, env, run, version, model_hash)
+        record_register(cfg, env, run, version, model_hash)
     except BaseException as error:
         error.add_note(
             f"{version} is published at {where}; only the register entry is missing: run "

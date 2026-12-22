@@ -75,7 +75,7 @@ will read real data. Stubs hid every environment bug in the crunch (T15).
 **How it is trusted.** 10 check families compare 1,374 statistics with this spec, and all pass at
 100k (0.6.0, 2026-11-10). The checks are written from the spec and never call the code that makes
 the data. The notebook
-`notebooks/00_synthetic_data.ipynb` gives a visual tour of the data, with the checks in an
+`notebooks/review/00_synthetic_data.ipynb` gives a visual tour of the data, with the checks in an
 appendix.
 
 **Run it:** `python -m synthetic --preset dev --out data/01_raw/synthetic_dev` writes the 20k-client

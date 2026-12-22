@@ -30,7 +30,7 @@ folders) · [`docs/context/lessons.md`](../context/lessons.md) ·
    ```bash
    python -c "import core_modelling; print(core_modelling.__version__, core_modelling.__file__)"
    ```
-   Expect `0.7.0` (the first zip's version) and a path under `<branch>/src/`.
+   Expect `0.8.0` (the first zip's version) and a path under `<branch>/src/`.
 
 ### The environment file
 Copy `conf/base/environment.example.yml` to `<branch>/conf/local/environment.yml` and replace the
@@ -45,7 +45,7 @@ keys of the bank block at its end. Every key's type and default:
 | `spark.extra` → `spark.driver.extraJavaOptions` | e.g. `-Xss<size>m`, the driver's stack size |
 | `roots.data` | `/<workspace>/<area>`: an absolute path on the workspace's disk, one entity's area |
 | `roots.shared` | `hdfs://<namenode>/<shared_area>`, with its scheme: one entity's versions and scores ([why](../components/inference.md#the-folders-and-why)) |
-| `sources.<entity>.<name>` | `{format: parquet, path: hdfs://…}`, or a mart as `{format: table, table: <database>.<table>}` |
+| `entity`, `sources.<name>` | the entity's name, and per logical name `{format: parquet, path: hdfs://…}`, or a mart as `{format: table, table: <database>.<table>}` |
 
 Also:
 - no `spark.executor.*` key: a local master starts no executor (D-144 (e));
@@ -120,7 +120,7 @@ register in the session that trained.
 - **Published:** `hdfs dfs -ls -R <shared_root>/<use_case>/06_models/v001` shows the files
   `registration.json` lists, itself and their folders, nothing else.
 - **Who is recorded:** `registered_by` in `registration.json` is the Hadoop short user name, and
-  equals the `by` of the audit log's `register` entry (`show_decisions(cfg, ENTITY, env)`, as
+  equals the `by` of the audit log's `register` entry (`show_decisions(cfg, env)`, as
   notebook `03` calls it). Different: report both; the version's record is the one to trust.
 - **Read back:** `registered <use_case>` lists it, and the notebook's fetch copies it to the
   disk. The fetched card opens as the EDA report did and prints on one A4 sheet.
@@ -207,6 +207,6 @@ LOCATION '<shared_root>/<use_case_lower_cased>/07_model_output';
   compares the budget with the driver memory is built once that share is measured (T64).
 
 The fixes are made in the repo outside and come with the next zip, which carries its own version
-number: a zip of fixes raises the patch number (0.7.1). `register` and inference compare the
-major and minor number only, so the runs and versions made under 0.7.0 stay usable
+number: a zip of fixes raises the patch number (0.8.1). Evaluation, `register` and inference
+compare the major and minor number only, so the runs and versions made under 0.8.0 stay usable
 ([the framework version](../components/inference.md#the-framework-version)).

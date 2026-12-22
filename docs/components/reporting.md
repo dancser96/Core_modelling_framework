@@ -243,7 +243,7 @@ the entity, the model's short hash and the day the bundle's manifest was written
 never by a run's number; so do Training's opening view and the card's titles
 ([model bundle](model_bundle.md#the-contract-of-m24-what-changes-in-the-bundle-and-the-sign-off)). Every view renders by default; `evaluation.skip_views` leaves any
 of them out by its `VIEWS` name, except the summary, and a name that is no view is refused
-before anything is scored (`check_skip_views`). The table's order is the page's: the summary,
+at config load ([config](config.md#the-modelling-fields)). The table's order is the page's: the summary,
 the core views, the extended views, then the appendix. Every metric shows test and validation, each cell as
 "value (low to high)" with its client-bootstrap interval (`views/core.py::interval_text`): a value
 the data leave undefined reads `undefined`, and a value whose metric was undefined in at least
@@ -259,7 +259,7 @@ reason bare and `not_available` adds the prefix and the full stop. The views are
 
 | # | Name | What it shows | Regression |
 |---|---|---|---|
-| 1 | `summary` | the model (its short hash, the use case, the entity, the day trained) and what it was scored on; the headline (the model's short hash, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
+| 1 | `summary` | the model (its short hash, the use case, the entity, the day trained) and what it was scored on; the headline (the model's short hash, its training date and, per part, `decision.metric` and AUC with their intervals); the choices block and the settings it has no row for (the baselines, the single feature chosen, the intervals, the explanation cut); the model beside each baseline per part and metric, a reason where a baseline cannot fill a cell, no "passed" or "failed": the first columns are `train (out-of-fold) <metric>`, filled on the model's row only by the card's rule (`train_out_of_fold`, [below](#the-one-page-card)), a baseline's cells reading "not available: no out-of-fold number for a baseline"; the limits of these numbers, one line each, only those with this run's numbers or a required disclosure ([evaluation](evaluation.md#what-the-report-states)); the warnings, each record's text with why it matters and what to do, Evaluation's first, then Training's under "From Training" | the concordance for AUC |
 | 2 | `metrics` | `metric_lines` of `decision.metric` per period, then every metric per part and period with its interval: test's periods, the validation period, test pooled, the periods' mean last; a period below `strata.min_events` greyed | the regression metrics |
 | 3 | `curves` | a paragraph on how the ROC differs from the capture curve (view 4): the same height, the share of positives found; the ROC's x axis is the share of negatives passed, the capture curve's the share of all rows, the list size; at a low base rate the two nearly coincide; then ROC and precision–recall, one line per part, on all of the part's rows | not available: no classes |
 | 4 | `capture` | the capture curve per part; then two tables under their own headings, "Declared slices" (the config's slices) and "Other depths" (the depths 1, 2, 5, 10, 20, 30 and 50% not declared; a kind with no row gets no table), each cut inside each period and added up over the part's periods, with capture, rate and lift each with its interval; an unavailable slice leaves them empty beside its reason | the capture of the amount, the mean for the rate |
@@ -397,8 +397,9 @@ under the config Evaluation ran with.
     with a sentence of its own (earlier Evaluation runs scored another validation period). A time budget and a
     monotone constraint against EDA arrive as Training's `time_budget_set` and
     `constraint_against_eda`.
-  - `sign_off` and `lifecycle`: empty (`{}`) in the run folder's card. They and the model key
-    are filled in the registered copy only
+  - `sign_off` and `lifecycle`: empty (`{}`) in the run folder's card, where both sections read
+    "The sign-off and the lifecycle are filled on the registered copy." (`ON_REGISTERED_COPY`).
+    They and the model key are filled in the registered copy only
     ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)); the run folder's
     card stays as Evaluation wrote it. The registered `sign_off` also lists the decisions made
     between training and the sign-off (`later_decisions`: a final feature the log excluded or
@@ -414,7 +415,7 @@ margins. Evaluation writes it as `evaluation/model_card_page.html` beside the ca
 registered copy is rendered again from the filled record
 ([lifecycle](lifecycle.md#the-contract-of-m24-a-registered-version)). Its title is the card's.
 A field the run folder's card leaves empty reads "not registered" (the version, the
-registration, the sign-off); an unset `product` or `activity` reads "not set". Its seven
+registration) or, for the sign-off, `ON_REGISTERED_COPY`; an unset `product` or `activity` reads "not set". Its seven
 blocks, top to bottom, in the order of `PAGE_HEADINGS`:
 1. **Header** (no heading): one row of the use case, product, activity and entity, the
    version, the family, the day trained and the day registered with by whom.
@@ -428,13 +429,14 @@ blocks, top to bottom, in the order of `PAGE_HEADINGS`:
    metric) on train, test and validation, a row per scorer: the model and each declared
    baseline, "not available" where a baseline has no value.
    - **Train** (`<metric> on train (out-of-fold)`, before test) is filled on the model's row
-     only, with no interval. The caption says train is out of fold and optimistic, since the
-     search and the calibration were fitted on those rows. The values are
-     Training's out-of-fold ones: the task's first order metric (AUC for binary, concordance
-     for regression) always; the declared metric only when the train split was not sampled.
-     With `data.sampling.keep_fraction` below 1 it reads "not available", since its out-of-fold
-     value is at the sampled rate and would not compare with test. An in-sample number is never
-     shown as train.
+     only, with no interval, by `train_out_of_fold(train, task, keep_fraction)`, the one rule
+     the report's baselines table uses too. The caption says train is out of fold and
+     optimistic, since the search and the calibration were fitted on those rows. The values
+     are Training's out-of-fold ones: the task's first order metric (AUC for binary,
+     concordance for regression) always; the declared metric only when the train split was not
+     sampled. With the card's `data.sampling.keep_fraction` below 1 it reads "not available",
+     since its out-of-fold value is at the sampled rate and would not compare with test. An
+     in-sample number is never shown as train.
    - **Test and validation** carry their intervals.
    - **Slices:** a small table below it, one row per configured slice, four at most
      (`PAGE_SLICES`), then "N more in the model card": capture, the task's rate (the mean for
@@ -679,15 +681,16 @@ cannot follow the page's text colour, and the report page is white. The path
 - `reporting/model_charts.py`: the seven model charts, each one function from a table.
 - `reporting/explain_charts.py`: the four SHAP-style charts, `importance_losses`,
   `effect_chart`, `pdp_ice_chart` and `group_means`.
-- `reporting/card.py`: `render_card`, `render_card_page`, `CARD_SCHEMA_VERSION`,
-  `CARD_SECTIONS`, `PAGE_HEADINGS`.
+- `reporting/card.py`: `render_card`, `render_card_page`, `train_out_of_fold`,
+  `CARD_SCHEMA_VERSION`, `CARD_SECTIONS`, `PAGE_HEADINGS`, `ON_REGISTERED_COPY`.
 - `reporting/training_views.py`: `search_table(trials, metric)` and the sign-off view, shared by
   the Training and the model results reports.
 - Each stage builds its own sections from its tables ([EDA](eda.md),
   [feature checks](feature_checks.md), [evaluation](evaluation.md)). The model results report:
   - `evaluation/views/report.py`: `VIEWS` (one row per view: its title, its section and its function,
-    or per task the function or the reason it is not available), `check_skip_views`,
-    `report_views`, `render_views` (the four parts and the appendix);
+    or per task the function or the reason it is not available; a test keeps its keys equal to
+    the schema's `REPORT_VIEWS`), `report_views`, `render_views` (the four parts and the
+    appendix);
   - `evaluation/views/summary.py`: `summary_view`, `baseline_table`, `how_to_read`;
   - `evaluation/views/core.py`: the core and extended views of the metrics, `CALIBRATION_CHARTS` (per
     task the calibration chart; the calibration metrics, the events note's floor, the strata
@@ -749,9 +752,10 @@ def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -
 def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure: ...
 def render_card(card: dict) -> str: ...                            # reporting/card.py
 def render_card_page(card: dict) -> str: ...                       # reporting/card.py
+def train_out_of_fold(train: dict, task: str,                     # reporting/card.py
+                      keep_fraction: float | None) -> dict[str, float | str]: ...
 
 # evaluation/views/report.py and evaluation/records/card.py
-def check_skip_views(cfg: UseCaseConfig) -> None: ...
 def report_views(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict: ...
 def render_views(views: dict[str, list], meta: dict, resolved: UseCaseConfig, log: list[dict],
                  decisions: pd.DataFrame) -> str: ...

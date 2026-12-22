@@ -218,25 +218,22 @@ def _check_record_bound(record: dict, bundle: Bundle, resolved: UseCaseConfig, o
 
 def _owner_mismatch(record: dict, bundle: Bundle, resolved: UseCaseConfig) -> str:
     """Why the record's use case, entity or task is not the verified content's, "" when each is:
-    its use case against the resolved config's (in any case), its entity through
-    `data_definition_hash(resolved, entity)` against the hash in the bundle's recipe (which the
-    model hash covers) and the record's own, which ties the record's entity and task to the
-    model, and its task against the bundle's."""
+    its use case and entity against the resolved config's (the use case in any case),
+    `data_definition_hash(resolved)`, which covers the entity, against the hash in the bundle's
+    recipe (which the model hash covers) and the record's own, which ties the record's entity
+    and task to the model, and its task against the bundle's."""
     entity, recipe = record["entity"], bundle.content["recipe"]["data_definition_hash"]
     if str(record["use_case"]).lower() != resolved.use_case.lower():
         mismatch = (
             f"the record's use case is {record['use_case']!r}, the resolved config's "
             f"{resolved.use_case!r}"
         )
-    elif entity not in resolved.entities:
+    elif entity != resolved.entity:
+        mismatch = f"the record's entity is {entity!r}, the resolved config's {resolved.entity!r}"
+    elif (found := data_definition_hash(resolved)) != recipe:
         mismatch = (
-            f"the record's entity is {entity!r}, the resolved config lists "
-            f"{sorted(resolved.entities)}"
-        )
-    elif (found := data_definition_hash(resolved, entity)) != recipe:
-        mismatch = (
-            f"the resolved config's data definition of entity {entity!r} hashes to "
-            f"{short(found)}, the bundle's recipe holds {short(recipe)}"
+            f"the resolved config's data definition hashes to {short(found)}, the bundle's "
+            f"recipe holds {short(recipe)}"
         )
     elif record["data_definition_hash"] != recipe:
         mismatch = (
@@ -284,7 +281,9 @@ def list_registered(
     row each with `LISTING_COLUMNS`: per use case the versions in the order of their numbers,
     then the staging folders. A version is described from its record; one whose record this
     framework cannot read, and a staging folder, are rows saying so in `status`. What is there is
-    what is listed, so a removed version is a gap; nothing is deleted."""
+    what is listed, so a removed version is a gap; nothing is deleted. Named use cases that have
+    no row get one printed line, since a mistyped name otherwise lists nothing."""
+    named = use_cases is not None
     if use_cases is None:  # the shared root's folders; a null root is the data root (`shared_path`)
         use_cases = transport.list_names(spark, env.roots.shared or env.roots.data)
     rows = []
@@ -295,6 +294,12 @@ def list_registered(
                  for name in _version_names(children)]  # fmt: skip
         rows += [{"use_case": use_case, "version": name, "status": STAGING}
                  for name in children if name.startswith(STAGING_PREFIX)]  # fmt: skip
+    if named:
+        listed = {row["use_case"] for row in rows}
+        empty = [use_case for use_case in use_cases if use_case not in listed]
+        if empty:
+            root = env.roots.shared or env.roots.data
+            print(f"no registered version of: {', '.join(empty)} under {root}; is the name right?")
     return pd.DataFrame(rows, columns=LISTING_COLUMNS)
 
 
@@ -383,6 +388,11 @@ def _find_version(
     chosen = names[-1] if version is None and names else version
     if chosen not in names:
         wanted = "registered version" if version is None else f"version {version}"
+        if not names:
+            raise FileNotFoundError(
+                f"use case {use_case!r} has no registered version under {models}: "
+                "is the use case's name right?"
+            )
         raise FileNotFoundError(
             f"use case {use_case!r} has no {wanted} under {models}; its versions: {names}"
         )

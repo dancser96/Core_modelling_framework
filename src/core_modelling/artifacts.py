@@ -55,8 +55,8 @@ from core_modelling.sources import feature_source_names, source_name
 # passed-over warning's values, `trained_at` from the manifest, drift reference 3 (12-15).
 STAGE_SCHEMA_VERSIONS = {"eda": 6, "feature_checks": 5, "training": 6, "evaluation": 5}
 STAMP_KEYS = ("schema_version", "stage", "framework_version", "written_at", "tables")
-HOUSEKEEPING_KEYS = ("entity", "config_hash", "data_definition_hash", "resolved_input_hash",
-                     "hash_version", "replayed_to")  # fmt: skip
+HOUSEKEEPING_KEYS = ("config_hash", "data_definition_hash", "resolved_input_hash", "hash_version",
+                     "replayed_to")  # fmt: skip
 # EDA's settings: the validation period decides the compared periods and the population counts
 # yet is outside the data-definition hash (D-088); `decision.type`, `decision.n` and
 # `evaluation.slices` shape its decision-slices view (a new baseline does not rerun EDA).
@@ -357,6 +357,10 @@ def read_stage_meta(folder: str, name: str) -> dict:
     """A stage's json alone, for a reader that needs few of its tables; a stage not run yet, a
     json that is not a JSON object (`read_json`), or one written under another `schema_version`
     than `STAGE_SCHEMA_VERSIONS` gives it, fails saying what to do."""
+    if name not in STAGE_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"{name!r} is no stage with artifacts; the stages are {list(STAGE_SCHEMA_VERSIONS)}"
+        )
     path = local_path(folder) / f"{name}.json"
     if not path.is_file():
         raise FileNotFoundError(f"no {name} artifacts at {folder}: run the {name} stage first")
@@ -401,29 +405,29 @@ def settings_meta(resolved: UseCaseConfig, paths: list[str]) -> dict:
 
 
 def _sources(env: EnvironmentConfig, resolved: UseCaseConfig) -> dict[str, dict]:
-    """Every logical source the config names for its entity (the feature sources, the target
+    """Every logical source the config names (the feature sources, the target
     source, the model input) with its environment entry (format, path or table): where the data
     physically is, which the data-definition hash, on logical names, does not cover. The
     feature and target sources count also when a stage reads the model input only: the model
     input is built from them, so a moved one means it should be rebuilt."""
-    entity = resolved.housekeeping["entity"]
-    targets = resolved.entities[entity].sources.targets
-    names = [*feature_source_names(resolved, entity), source_name(targets) if targets else None,
+    targets = resolved.data.sources.targets
+    names = [*feature_source_names(resolved), source_name(targets) if targets else None,
              resolved.data.model_input]  # fmt: skip
     return {
-        name: find_source(env, entity, name).model_dump(mode="json")
+        name: find_source(env, name).model_dump(mode="json")
         for name in dict.fromkeys(names)
         if name is not None
     }
 
 
 def stage_identity(resolved: UseCaseConfig, stage: str, env: EnvironmentConfig) -> dict:
-    """The head of a stage's meta: the resolved config's `HOUSEKEEPING_KEYS`, the digest and
+    """The head of a stage's meta: the config's `entity` and `HOUSEKEEPING_KEYS`, the digest and
     values of the stage's settings (`SETTINGS_PATHS_BY_STAGE`), the ones the run used, and the
     digest and entries of its sources in `env` (`sources_digest`, `sources`)."""
     check_resolved(resolved, f"stage_identity for {stage}")
     sources = _sources(env, resolved)
     return {
+        "entity": resolved.entity,
         **{key: resolved.housekeeping[key] for key in HOUSEKEEPING_KEYS},
         **settings_meta(resolved, SETTINGS_PATHS_BY_STAGE[stage]),
         "sources_digest": _digest(sources),
@@ -496,30 +500,30 @@ def _check_sources(meta: dict, current: dict[str, dict]) -> None:
 
 
 def read_upstream(
-    env: EnvironmentConfig, resolved: UseCaseConfig, entity: str, stage: str
+    env: EnvironmentConfig, resolved: UseCaseConfig, stage: str
 ) -> tuple[dict, dict[str, pd.DataFrame]]:
     """An upstream stage's json and tables from its folder of the data definition, refused by
     `read_stage` when missing and by `check_upstream` when stale or read from other sources."""
-    meta, tables = read_stage(feature_dir(env, resolved, entity, stage), stage)
+    meta, tables = read_stage(feature_dir(env, resolved, stage), stage)
     check_upstream(meta, resolved, env)
     return meta, tables
 
 
-def list_data_definitions(env: EnvironmentConfig, cfg: UseCaseConfig, entity: str) -> pd.DataFrame:
+def list_data_definitions(env: EnvironmentConfig, cfg: UseCaseConfig) -> pd.DataFrame:
     """The use case's data-definition folders (`<use_case>/04_feature/<ddh>/`), one row each:
-    `data_definition` (the folder's name), `in_use` (the one `cfg` and `entity` define, listed
-    first, also before its first run), `entity` (EDA's record; `entity` for the one in use),
+    `data_definition` (the folder's name), `in_use` (the one `cfg` defines, listed
+    first, also before its first run), `entity` (EDA's record; `cfg.entity` for the one in use),
     `eda_run` and `feature_checks_run` (when each
     stage last wrote its folder, '' when it has not; read whatever the stage json's format
     version) and `path`; the others by their last EDA run, newest first."""
-    in_use = local_path(feature_dir(env, cfg, entity))
+    in_use = local_path(feature_dir(env, cfg))
     parent = in_use.parent
     folders = {p for p in parent.iterdir() if p.is_dir()} if parent.is_dir() else set()
     rows = []
     for folder in sorted(folders | {in_use}):
         eda, checks = stage_json(folder, "eda"), stage_json(folder, "feature_checks")
         rows.append({"data_definition": folder.name, "in_use": folder == in_use,
-                     "entity": eda.get("entity", entity if folder == in_use else ""),
+                     "entity": eda.get("entity", cfg.entity if folder == in_use else ""),
                      "eda_run": eda.get("written_at", ""),
                      "feature_checks_run": checks.get("written_at", ""),
                      "path": str(folder)})  # fmt: skip

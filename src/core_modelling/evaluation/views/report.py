@@ -5,11 +5,12 @@
 the report's order: its title, its section and the function that builds its blocks from the
 stage's tables, its meta (`evaluation.json`) and the resolved config, or, per task, the reason
 the task cannot produce it, decided up front and never by catching an error (D-035). A new view
-is one row.
-`report_views` builds the views a config does not skip (`evaluation.skip_views`, checked by
-`check_skip_views`; the summary always renders) and `render_views` renders built views as one
-page (summary, core, extended, appendix). A view reads the stored tables and the meta only, so a
-page can be rendered again from `evaluation/` without Spark; the appendix opens with how to read
+is one row here and one name in the schema's `REPORT_VIEWS`, which the config checks
+`evaluation.skip_views` against at load.
+`report_views` builds the views a config does not skip (the summary always renders) and
+`render_views` renders built views as one page (summary, core, extended, appendix). A view reads
+the stored tables and the meta only, so a page can be rendered again from `evaluation/` without
+Spark; the appendix opens with how to read
 the report and adds the stage's log (`log.json`) and the audit log's entries. The views are
 `views/summary.py`'s, `views/core.py`'s, `views/importance.py`'s and `views/explain.py`'s.
 """
@@ -18,6 +19,7 @@ import pandas as pd
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import short
+from core_modelling.config.schema import ALWAYS_VIEW
 from core_modelling.evaluation.views.core import (
     capture_view,
     curves_view,
@@ -43,11 +45,10 @@ from core_modelling.reporting.blocks import appendix, not_available
 from core_modelling.reporting.formats import COUNT
 from core_modelling.reporting.html import render_report, style_table
 
-ALWAYS = "summary"  # the view `evaluation.skip_views` cannot leave out
 NO_CLASSES = "the target is an amount, without classes"
-# One row per view, in the report's order: its `title`, its `section` (summary, core or extended)
-# and its `view`: the function for every task, or per task its function or why it is not
-# available.
+# One row per view, in the report's order (`REPORT_VIEWS`, the names the config checks
+# `evaluation.skip_views` against): its `title`, its `section` (summary, core or extended) and
+# its `view`: the function for every task, or per task its function or why it is not available.
 VIEWS: dict[str, dict] = {
     "summary": {"title": "Summary", "section": "summary", "view": summary_view},
     "metrics": {"title": "Metrics per period", "section": "core", "view": metrics_view},
@@ -75,22 +76,10 @@ VIEWS: dict[str, dict] = {
 }  # fmt: skip
 
 
-def check_skip_views(cfg: UseCaseConfig) -> None:
-    """Refuse an `evaluation.skip_views` name that is no view, and the summary, which always
-    renders; the message lists the names that can be skipped."""
-    valid = [name for name in VIEWS if name != ALWAYS]
-    wrong = [name for name in cfg.evaluation.skip_views if name not in valid]
-    if wrong:
-        raise ValueError(
-            f"evaluation.skip_views names {wrong}, which cannot be skipped (the summary always "
-            f"renders); the views are {valid}"
-        )
-
-
 def report_views(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict:
     """Each view's blocks by name, in `VIEWS` order: a view named in `evaluation.skip_views` is
     left out, one the task cannot produce is its reason as one line. The skipped names are
-    checked once, when Evaluation opens the run (`check_skip_views`)."""
+    checked when the config is loaded (`check_view_names`)."""
     views = {}
     for name, row in VIEWS.items():
         if name in resolved.evaluation.skip_views:
@@ -141,7 +130,7 @@ def render_views(
     stage's `log` and the audit log's entries (`decisions`). The title names the use case, the
     entity, the model's short hash and the day it was trained, never the run's number: the page
     is copied into a registered version."""
-    sections = [(VIEWS[ALWAYS]["title"], views[ALWAYS]), ("Core", _titled(views, "core")),
+    sections = [(VIEWS[ALWAYS_VIEW]["title"], views[ALWAYS_VIEW]), ("Core", _titled(views, "core")),
                 ("Extended", _titled(views, "extended")),
                 ("Appendix", _appendix(meta, resolved, log, decisions))]  # fmt: skip
     title = (f"Evaluation: {resolved.use_case} on {meta['entity']}, model "

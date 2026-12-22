@@ -128,10 +128,10 @@ def _literal(value: str | list[str]) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _review_row(raised: pd.DataFrame, finding: str, features: list[str], entity: str) -> dict:
+def _review_row(raised: pd.DataFrame, finding: str, features: list[str]) -> dict:
     """One open flag finding's review row; `raised` holds this run's findings rows of it."""
     value_of = dict(zip(raised["feature"], raised["value"], strict=True))
-    head = f"record_decision(CONFIG, entity={_literal(entity)}"
+    head = "record_decision(CONFIG"
     listed, why = _literal(features), _literal(REASON_PLACEHOLDER)
     tail = ", env_path=ENVIRONMENT)"
     return {
@@ -147,9 +147,7 @@ def _review_row(raised: pd.DataFrame, finding: str, features: list[str], entity:
     }
 
 
-def proposed_decisions(
-    findings: pd.DataFrame, open_flags: dict[str, list[str]], entity: str
-) -> pd.DataFrame:
+def proposed_decisions(findings: pd.DataFrame, open_flags: dict[str, list[str]]) -> pd.DataFrame:
     """The review view (`tables/proposed_decisions`, `REVIEW_COLUMNS`): one row per open flag
     finding, in table order, with its features (sorted), this run's value of each (None where
     the run did not raise it, e.g. a skipped step), this run's threshold (NaN without a row),
@@ -168,7 +166,7 @@ def proposed_decisions(
         for name in names:
             features_of.setdefault(name, []).append(feature)
     rows = [
-        _review_row(findings.loc[findings["finding"] == name], name, features_of[name], entity)
+        _review_row(findings.loc[findings["finding"] == name], name, features_of[name])
         for name in FINDINGS
         if name in features_of
     ]

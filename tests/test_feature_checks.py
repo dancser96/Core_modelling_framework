@@ -35,7 +35,6 @@ from core_modelling.feature_checks.findings import STEP_ORDER
 from core_modelling.ledger import COLUMNS_BY_STAGE, read_ledger, resolve_features
 from core_modelling.periods import period_spec
 
-ENTITY = "entity_a"
 TABLES = {"findings", "unavailable", "per_period", "clusters", "proposed_decisions"}
 META_KEYS = {"config_hash", "data_definition_hash", "resolved_input_hash", "replayed_to",
              "run_token", "settings_digest", "settings", "compared_periods", "steps_run",
@@ -67,7 +66,7 @@ def env(
 @pytest.fixture(scope="module")
 def card(spark: SparkSession, env: EnvironmentConfig, in_memory: UseCaseConfig) -> StageResult:
     """The card config's first Feature Checks run."""
-    return run_feature_checks(in_memory, ENTITY, env, spark)
+    return run_feature_checks(in_memory, env, spark)
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +74,7 @@ def regression(
     spark: SparkSession, env: EnvironmentConfig, regression_cfg: UseCaseConfig
 ) -> StageResult:
     """The regression variant's first Feature Checks run."""
-    return run_feature_checks(regression_cfg, ENTITY, env, spark)
+    return run_feature_checks(regression_cfg, env, spark)
 
 
 @pytest.fixture(params=["card", "regression"])
@@ -155,7 +154,7 @@ def test_flag_entries_are_written_once_and_a_rerun_writes_a_run_entry(
     """The first run writes one `flag` entry per raised flag finding with its features, then one
     `run` entry listing the window, gap and latest periods, never the validation period; an
     unchanged rerun writes only a `run` entry and holds the same features."""
-    log = audit_log_dir(env, in_memory, ENTITY)
+    log = audit_log_dir(env, in_memory)
     entries = read_entries(log)[: len(card.meta["entries_written"])]  # the first run's
     findings = card.tables["findings"]
     flags = findings.loc[findings["kind"] == "flag"].groupby("finding")["feature"].agg(sorted)
@@ -168,7 +167,7 @@ def test_flag_entries_are_written_once_and_a_rerun_writes_a_run_entry(
     assert validation not in entries[-1].periods
     assert entries[-1].replayed_to == 0
     before = len(read_entries(log))
-    rerun = run_feature_checks(in_memory, ENTITY, env, spark)
+    rerun = run_feature_checks(in_memory, env, spark)
     assert rerun.meta["entries_written"] == [{"seq": before + 1, "op": "run", "finding": None}]
     assert card.config.features.held == sorted(open_flags(entries))
     assert rerun.config.features.held == sorted(open_flags(read_entries(log)))
@@ -185,10 +184,10 @@ def test_a_keep_releases_the_held_feature(
     held set and proposed decisions, and `resolve_features` gives it back to Training; the run
     writes no flag entry."""
     config_path, env_path = _files(in_memory, env, tmp_path)
-    assert data_definition_hash(in_memory, ENTITY) == card.meta["data_definition_hash"]
+    assert data_definition_hash(in_memory) == card.meta["data_definition_hash"]
     feature = card.config.features.held[0]
-    record_decision(config_path, ENTITY, keep=[feature], reason="known", env_path=env_path)
-    after = run_feature_checks(in_memory, ENTITY, env, spark)
+    record_decision(config_path, keep=[feature], reason="known", env_path=env_path)
+    after = run_feature_checks(in_memory, env, spark)
     assert feature in card.config.features.held and feature not in after.config.features.held
     assert feature in after.config.features.kept
     proposed = after.tables["proposed_decisions"]
@@ -209,12 +208,12 @@ def test_a_missing_or_stale_eda_is_refused(
     it is refused naming the changed setting, before anything is written to the audit log."""
     empty = env.model_copy(update={"roots": env.roots.model_copy(update={"data": str(tmp_path)})})
     with pytest.raises(FileNotFoundError, match="run the eda stage first"):
-        run_feature_checks(in_memory, ENTITY, empty, None)
+        run_feature_checks(in_memory, empty, None)
     other = variant(data={"model_input": None}, eda={"bins": 20})
-    log = audit_log_dir(env, other, ENTITY)
+    log = audit_log_dir(env, other)
     before = len(read_entries(log))
     with pytest.raises(ValueError, match=r"eda ran with eda = "):
-        run_feature_checks(other, ENTITY, env, None)
+        run_feature_checks(other, env, None)
     assert len(read_entries(log)) == before
 
 
@@ -225,12 +224,12 @@ def test_a_ledger_from_another_eda_run_is_refused(
     folder write) is refused, asking for EDA."""
     copy = env.model_copy(update={"roots": env.roots.model_copy(update={"data": str(tmp_path)})})
     shutil.copytree(env.roots.data, tmp_path, dirs_exist_ok=True)
-    path = Path(feature_dir(copy, in_memory, ENTITY), "_ledger.json")
+    path = Path(feature_dir(copy, in_memory), "_ledger.json")
     sidecar = json.loads(path.read_text())
     sidecar["runs"]["eda"] = "0" * 12
     path.write_text(json.dumps(sidecar))
     with pytest.raises(ValueError, match="ledger .* and eda/ come from different runs.*rerun eda"):
-        run_feature_checks(in_memory, ENTITY, copy, None)
+        run_feature_checks(in_memory, copy, None)
 
 
 def test_the_report_has_plotly_once_and_every_section(result: StageResult) -> None:
@@ -258,7 +257,7 @@ def test_a_step_left_out_is_skipped_with_null_columns(
     (the column set stays), no clusters, and the report says so; no flag entry is written."""
     raw = regression_cfg.model_dump()
     raw["feature_checks"]["redundancy"] = None
-    out = run_feature_checks(UseCaseConfig.model_validate(raw), ENTITY, env, spark)
+    out = run_feature_checks(UseCaseConfig.model_validate(raw), env, spark)
     assert out.meta["steps_skipped"] == ["redundancy"] and "redundancy" not in out.meta["steps_run"]
     assert "redundancy" not in set(out.tables["findings"]["step"]) and out.tables["clusters"].empty
     ledger = read_ledger(str(Path(out.paths["folder"]).parent))

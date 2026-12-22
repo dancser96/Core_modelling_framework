@@ -149,10 +149,12 @@ def _run_ledger(splits: dict | None = LGBM_SPLITS) -> pd.DataFrame:
                             encoder, shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
 
 
-def _resolved(variant: Callable[..., UseCaseConfig], **training: object) -> UseCaseConfig:
-    """The config with the constraints (and the `training` fields given), replayed through
-    `ENTRIES` and marked resolved."""
-    cfg = variant(training={"monotone": MONOTONE, **training})
+def _resolved(
+    variant: Callable[..., UseCaseConfig], features: dict | None = None, **training: object
+) -> UseCaseConfig:
+    """The config with the constraints (and the `training` and `features` fields given),
+    replayed through `ENTRIES` and marked resolved."""
+    cfg = variant(training={"monotone": MONOTONE, **training}, features=features or {})
     resolved = validate_raw(replay(cfg, ENTRIES), "test")
     resolved.housekeeping = {**resolved.housekeeping, "replayed_to": len(ENTRIES),
                              "resolved_input_hash": resolved_input_hash(resolved)}  # fmt: skip
@@ -306,9 +308,34 @@ def test_the_gate_refuses_a_protect_on_no_candidate_and_warns_on_one_out_of_forc
     features, entry, warnings = feature_set(analysis, resolved, ENTRIES)
     assert "noise" in features and not {"held_f", "fwd"} & set(features)
     assert entry["protect"] == protect
-    (warning,) = warnings
-    assert warning["code"] == "protected_feature_not_in_force"
+    (warning,) = [w for w in warnings if w["code"] == "protected_feature_not_in_force"]
     assert warning["values"] == {"verdicts": {"held_f": "held", "fwd": "auto_excluded"}}
+
+
+def test_the_gate_warns_on_a_monotone_or_order_setting_out_of_force(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """`training.monotone` on the held `held_f` and the excluded `excl_f`, and `features.order`
+    on the held `held_f`, each get one warning naming the setting and the verdicts, as `protect`
+    does, and no refusal; a setting on features in force gives none."""
+    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {}, {})
+    resolved = _resolved(variant, {"order": {"held_f": ["low", "high"], "grade": ["a", "b"]}})
+    _, _, warnings = feature_set(analysis, resolved, ENTRIES)
+    out = {
+        w["values"]["setting"]: w for w in warnings if w["code"] == "setting_feature_not_in_force"
+    }
+    assert out["training.monotone"]["values"]["verdicts"] == {
+        "held_f": "held",
+        "excl_f": "excluded",
+    }
+    assert out["features.order"]["values"]["verdicts"] == {"held_f": "held"}
+    assert (
+        "training.monotone names the features held_f: held; excl_f: excluded"
+        in (out["training.monotone"]["text"])
+    )
+    clean = _resolved(variant, monotone={"bal": "increasing"})
+    _, _, warnings = feature_set(analysis, clean, ENTRIES)
+    assert [w for w in warnings if w["code"] == "setting_feature_not_in_force"] == []
 
 
 def test_a_family_without_split_counts_reads_in_model_from_the_gain() -> None:

@@ -13,7 +13,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import ENTITY
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from test_bundle import IDENTITY, raw_frame, trained
@@ -198,7 +197,9 @@ def test_score_rows_on_the_executors_equals_score_frame_on_the_same_rows(
     the kept columns' own types; a `keep` naming a missing or a score column, or rows without a
     feature, fail before Spark runs."""
     settings = SparkSettings(python_on="executors")
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)), spark=settings)
+    env = EnvironmentConfig(
+        schema_version=1, entity="entity_a", roots=Roots(data=str(tmp_path)), spark=settings
+    )
     period = date(2026, 6, 30)
     frame = raw_frame(600, seed=3).assign(period=period)
     rows = spark.createDataFrame(frame).repartition(3)
@@ -228,7 +229,8 @@ def test_score_rows_refuses_no_rows_and_on_the_driver_a_session_off_arrow(
     folder = str(tmp_path / "bundle")
     write_bundle(folder, "lgbm", *trained(), IDENTITY)
     rows = spark.createDataFrame(raw_frame(50, seed=3))
-    envs = {mode: EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)),
+    envs = {mode: EnvironmentConfig(schema_version=1, entity="entity_a",
+                                    roots=Roots(data=str(tmp_path)),
                                     spark=SparkSettings(python_on=mode))
             for mode in ("driver", "executors")}  # fmt: skip
     for env in envs.values():
@@ -260,7 +262,7 @@ def test_both_modes_score_and_count_the_trained_runs_rows_alike(
     cfg, run_id = trained_card.config, trained_card.meta["run_id"]
     folder = models_dir(trained_env, cfg, run_id, "bundle")
     bundle = load_bundle(folder)
-    frames = build_frames(cfg, ENTITY, trained_env, spark, "evaluation", features=bundle.features)
+    frames = build_frames(cfg, trained_env, spark, "evaluation", features=bundle.features)
     third = F.col("unit_id") % 3 == 0  # the constructed columns are null on the other rows
     rows = frames.rows.withColumns({
         "known": F.when(F.col("target").isNotNull(), F.col("part")),

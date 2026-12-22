@@ -212,15 +212,14 @@ def _data(metrics: pd.DataFrame, meta: dict, training: dict, resolved: UseCaseCo
     (`rows_per_period`: each part's per period; `rows_pooled`: each part's over its periods;
     `rows_validation_test_clients`: the validation period's test-split clients, pooled), the
     split, the sampling and the train folds."""
-    entity = resolved.housekeeping["entity"]
-    targets = resolved.entities[entity].sources.targets
+    targets = resolved.data.sources.targets
     spec, window = period_spec(resolved), resolved.time.observation_window
     plain = metrics.loc[metrics["stratum"].isna() & (metrics["period"] != MEAN)]
     counts = plain.drop_duplicates(["part", "period"])[["part", "period", "rows", "events"]]
     pooled, own = counts["period"] == POOLED, counts["part"].isin(PARTS)
     clients = counts.loc[pooled & (counts["part"] == VALIDATION_TEST_CLIENTS), ["rows", "events"]]
     return {
-        "sources": {"features": feature_source_names(resolved, entity),
+        "sources": {"features": feature_source_names(resolved),
                     "target": source_name(targets) if targets else None,
                     "model_input": resolved.data.model_input},
         "period": resolved.time.period,

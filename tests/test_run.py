@@ -31,7 +31,8 @@ NOTEBOOKS = [
     ROOT / "notebooks/03_feature_checks.ipynb",
     ROOT / "notebooks/04_training.ipynb",
     ROOT / "notebooks/05_evaluation.ipynb",
-    ROOT / "notebooks/00_eda_fc_helper.ipynb",
+    ROOT / "notebooks/00_audit_log.ipynb",
+    ROOT / "notebooks/review/00_eda_fc_helper.ipynb",
     ROOT / "notebooks/00_environment_check.ipynb",
     ROOT / "notebooks/06_register.ipynb",
     ROOT / "notebooks/07_inference.ipynb",
@@ -53,14 +54,14 @@ def test_run_through_the_cli_prints_the_summary_and_saves_the_model_input(
     unit_output: tuple[str, dict],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`run <config> --env … --entity entity_a --stages target_factory` prints the target summary
+    """`run <config> --env … --stages target_factory` prints the target summary
     and the join printout and writes the model input with its metadata."""
     env_file = _environment_file(tmp_path, unit_output)
-    command = ["run", str(CONFIG), "--env", str(env_file), "--entity", "entity_a"]
+    command = ["run", str(CONFIG), "--env", str(env_file)]
     main([*command, "--stages", "target_factory"])
     out = capsys.readouterr().out
     assert "run target_factory for entity_a" in out and "positive_events" in out
-    assert "model input saved:" in out and "entity_a: ran target_factory" in out
+    assert "model input saved:" in out and "ran target_factory" in out
     metadata = json.loads((tmp_path / "data" / MODEL_INPUT / METADATA_FILE).read_text())
     assert metadata["use_cases"] == ["cc_acquisition"] and metadata["entity"] == "entity_a"
 
@@ -84,7 +85,7 @@ def test_run_two_configs_runs_every_stage(
         raw["evaluation"].update(QUICK_INTERVALS)
         paths.append(tmp_path / config.name)
         paths[-1].write_text(yaml.safe_dump(raw))
-    out = run(paths, env_path=str(env_file))["entity_a"]
+    out = run(paths, env_path=str(env_file))
     stage = out["target_factory"]
     assert sorted(stage["summary"]) == ["cc_acquisition", "td_acquisition"]
     metadata = json.loads(Path(stage["model_input"], METADATA_FILE).read_text())
@@ -96,15 +97,15 @@ def test_run_two_configs_runs_every_stage(
     env = load_environment(str(env_file))
     for cfg in map(load_config, paths):
         eda, checks = out["eda"][cfg.use_case], out["feature_checks"][cfg.use_case]
-        assert eda["folder"] == feature_dir(env, cfg, "entity_a", "eda")
+        assert eda["folder"] == feature_dir(env, cfg, "eda")
         assert f"/{cfg.use_case}/04_feature/" in eda["folder"]
         assert Path(eda["eda.json"]).is_file() and Path(eda["report.html"]).is_file()
-        assert checks["folder"] == feature_dir(env, cfg, "entity_a", "feature_checks")
+        assert checks["folder"] == feature_dir(env, cfg, "feature_checks")
         meta = json.loads(Path(checks["folder"], "feature_checks.json").read_text())
         assert meta["steps_run"] == STEP_ORDER
         eda_token = json.loads(Path(eda["eda.json"]).read_text())["run_token"]
         tokens = {"eda": eda_token, "feature_checks": meta["run_token"]}
-        folder = feature_dir(env, cfg, "entity_a")
+        folder = feature_dir(env, cfg)
         ledger = read_ledger(folder, meta["data_definition_hash"], tokens)
         assert set(COLUMNS_BY_STAGE["feature_checks"]) <= set(ledger.columns)
         trained = json.loads(Path(out["training"][cfg.use_case]["training.json"]).read_text())
@@ -117,9 +118,9 @@ def test_run_two_configs_runs_every_stage(
 def test_run_refuses_an_unknown_stage_or_entity_or_no_config(
     tmp_path: Path, unit_output: tuple[str, dict]
 ) -> None:
-    """A stage not built, an entity the config doesn't list, an empty config list, configs
-    listing different entities when no entity is given, or a named run given with another stage
-    or several configs (through the CLI too), each fail before anything runs."""
+    """A stage not built, an empty config list, a config of another entity than the environment
+    file's, or a named run given with another stage or several configs (through the CLI too),
+    each fail before anything runs."""
     env_file = _environment_file(tmp_path, unit_output)
     with pytest.raises(ValueError, match=r"unknown stages \['inference'\]; the built"):
         run(CONFIG, env_path=str(env_file), stages=["inference"])
@@ -130,20 +131,15 @@ def test_run_refuses_an_unknown_stage_or_entity_or_no_config(
             run(configs, env_path=str(env_file), stages=stages, run="r001")
     with pytest.raises(ValueError, match=named):
         main(["run", str(CONFIG), "--env", str(env_file), "--stages", "eda", "--run", "r001"])
-    with pytest.raises(ValueError, match="unknown entity 'entity_b': the config 'cc_acquisition'"):
-        run(CONFIG, env_path=str(env_file), entity="entity_b")
     with pytest.raises(ValueError, match="run needs at least one config"):
         run([], env_path=str(env_file))
     second = yaml.safe_load(CONFIG.read_text())
     second["use_case"] = "td_acquisition"
-    second["entities"]["entity_b"] = second["entities"]["entity_a"]
+    second["entity"] = "entity_b"
     second_path = tmp_path / "td_acquisition.yml"
     second_path.write_text(yaml.safe_dump(second))
-    different = (
-        "'cc_acquisition' and 'td_acquisition' list different entities "
-        r"\(\['entity_a'\] vs \['entity_a', 'entity_b'\]\)"
-    )
-    with pytest.raises(ValueError, match=different):
+    other = "the config 'td_acquisition' is for entity 'entity_b', the environment file for"
+    with pytest.raises(ValueError, match=other):
         run([CONFIG, second_path], env_path=str(env_file))
 
 
@@ -180,14 +176,14 @@ def test_notebook_calls_only_the_public_api(notebook: Path) -> None:
 
 
 def test_example_configs_share_one_model_input() -> None:
-    """The two example configs load and share what one model input needs: the entity's feature
+    """The two example configs load and share what one model input needs: the entity, the feature
     sources, the keys, the period and the model input's name; the notebook names both."""
     first, second = load_config(CONFIG), load_config(SECOND_CONFIG)
     assert (first.use_case, second.use_case) == ("cc_acquisition", "td_acquisition")
     for cfg in (first, second):
         assert cfg.data.model_input == "retail_acquisition_input"
-    features = [cfg.entities["entity_a"].sources.features for cfg in (first, second)]
-    assert features[0] == features[1]
+    assert first.entity == second.entity
+    assert first.data.sources.features == second.data.sources.features
     assert first.data.keys == second.data.keys and first.time.period == second.time.period
     notebook = NOTEBOOK.read_text()
     # by file name: the setup cell may point at a local copy of an example (conf/local/)

@@ -6,11 +6,13 @@ drops its rows, a modelling filter tags them (a 0/1 column named after the step)
 marks the rows every modelling filter passes. A condition may reference the sources' columns
 and earlier define names only: the keys, the target, the split and another filter's tag never
 select the population, since eligibility SQL is a leakage surface outside the screens.
-`resolve_candidates` turns the config's patterns into the candidate list, minus the keys, the
-helper columns, the lineage and the step names (docs/components/dataset.md).
+`check_patterns_match` refuses a candidate pattern that matches no column as read, and
+`resolve_candidates` turns the patterns into the candidate list, minus the keys, the helper
+columns, the lineage and the step names (docs/components/dataset.md).
 """
 
 import re
+from difflib import get_close_matches
 from fnmatch import fnmatchcase
 from functools import reduce
 
@@ -160,6 +162,35 @@ def step_names(cfg: UseCaseConfig) -> list[str]:
     """Every eligibility step's name, both lists (tags and defines)."""
     eligibility = cfg.data.eligibility
     return [step.name for step in (*eligibility.analysis, *eligibility.modelling)]
+
+
+def _unmatched_patterns(columns: list[str], patterns: list[str], field: str) -> list[str]:
+    """One line per pattern of `field` that matches no column, with the closest column names."""
+    lines = []
+    for pattern in patterns:
+        if any(fnmatchcase(column, pattern) for column in columns):
+            continue
+        close = get_close_matches(pattern.strip("*?[]"), columns, n=3, cutoff=0.6)
+        hint = f" (closest: {', '.join(repr(name) for name in close)})" if close else ""
+        lines.append(f"features.candidates.{field}: {pattern!r} matches no column{hint}")
+    return lines
+
+
+def check_patterns_match(columns: list[str], cfg: UseCaseConfig) -> None:
+    """Refuse every include / exclude pattern that matches no column of `columns`, in one error.
+    A skipped pattern would silently leave a column (say a forward-looking one) a candidate.
+    `columns` are the source's columns as read, before the read side drops and renames any:
+    a pattern may name another use case's target or an upstream label, which are gone after."""
+    patterns = cfg.features.candidates
+    lines = [
+        *_unmatched_patterns(columns, patterns.include, "include"),
+        *_unmatched_patterns(columns, patterns.exclude, "exclude"),
+    ]
+    if lines:
+        raise ValueError(
+            "a candidate pattern matches no column (matching is case-sensitive):\n  "
+            + "\n  ".join(lines)
+        )
 
 
 def resolve_candidates(columns: list[str], cfg: UseCaseConfig, lineage: list[str]) -> list[str]:

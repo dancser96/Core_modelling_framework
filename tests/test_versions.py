@@ -46,7 +46,7 @@ FILES = {
 def env(tmp_path: Path) -> EnvironmentConfig:
     """An environment whose shared root is a second local folder, given as a `file://` URI."""
     roots = Roots(data=str(tmp_path / "data"), shared=f"file://{tmp_path / 'shared'}")
-    return EnvironmentConfig(schema_version=1, roots=roots)
+    return EnvironmentConfig(schema_version=1, entity="entity_a", roots=roots)
 
 
 def models_folder(tmp_path: Path) -> Path:
@@ -310,7 +310,7 @@ def registered_folder(registered: Registered) -> Path:
         (
             "entity",
             "entity_b",
-            r"record's entity is 'entity_b', the resolved config lists \['entity_a'\]",
+            "record's entity is 'entity_b', the resolved config's 'entity_a'",
         ),
         ("task", "regression", "record's task is 'regression', the bundle's 'binary'"),
         (
@@ -370,3 +370,26 @@ def test_a_version_copied_under_another_use_case_with_its_record_renamed_is_refu
     with pytest.raises(ValueError, match=refused):
         with open_version(env, spark, "cc_copy", version):
             pass
+
+
+def test_a_mistyped_use_case_is_named_in_the_listing_and_the_fetch(
+    spark: SparkSession,
+    env: EnvironmentConfig,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Needs the `spark` fixture. `list_registered` returns the same table and prints one line
+    naming the named use cases with no version; `fetch_registered` of such a use case asks
+    whether the name is right instead of showing an empty list."""
+    publish_version(env, spark, USE_CASE, stage(tmp_path / "staged", "v001"), "v001")
+    capsys.readouterr()
+    table = list_registered(env, spark, [USE_CASE, "demo_use_cse"])
+    assert list(table["use_case"]) == [USE_CASE]
+    printed = capsys.readouterr().out
+    assert re.fullmatch(
+        r"no registered version of: demo_use_cse under .*; is the name right\?\n", printed
+    )
+    list_registered(env, spark)
+    assert capsys.readouterr().out == ""
+    with pytest.raises(FileNotFoundError, match=r"no registered version under .*name right\?"):
+        fetch_registered(env, spark, "demo_use_cse", "v001", str(tmp_path / "to"))

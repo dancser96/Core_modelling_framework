@@ -23,7 +23,7 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
    the per-task spec) and `column` (the column the rule reads, excluded from the candidates as
    lineage); or, for a target built upstream, `column` alone (named as the source names it,
    `target` included) with an optional `lineage` list. The keys come from `data.keys`, the
-   target source from `entities.<e>.sources.targets` (the spine when omitted), and the forward
+   target source from `data.sources.targets` (the spine when omitted), and the forward
    window `w` from `time.target_window`, in periods (`time.period`: month, week or day), one
    number shared with the time checks, required for both variants since an upstream target also
    looks some periods ahead. One function builds the targets lazily in Spark; saving is a
@@ -84,7 +84,7 @@ behind the environment adapter; nothing is written back (D-021, OD-26).
    A listed entry is matched ignoring case, as Spark matches names, and one that names no column
    of the feature sources or the target source is refused when the panel is built: a misspelt
    entry would exclude nothing (§4.6).
-7. **Partial and incremental builds** (later, M4): build per source, per entity and per period
+7. **Partial and incremental builds** (later, M4): build per source and per period
    without touching other sources' or periods' outputs (partitioned, idempotent writes). Domains
    arrive at different times with different schemas, and the spec names columns per source.
    Today the model input's folder is rewritten whole, so that a rerun never leaves periods of
@@ -138,7 +138,7 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   through the index, never `add_months` or added days (T19). `label_by_period(rows, field,
   spec)` and `period_labels(first, last, spec)` build the per-period dicts, keyed by label,
   that every log entry uses.
-- `read_keyed_source(cfg, entity, entry: str | SourceEntry, env, spark) -> tuple[DataFrame,
+- `read_keyed_source(cfg, entry: str | SourceEntry, env, spark) -> tuple[DataFrame,
   dict]` (the entry a logical name or `{source, keys}`, D-129; `sources.py`,
   which owns `KEYS = ["unit_id", "period"]` and `HELPER_COLUMNS = ["target", "split",
   "eligible"]`): the source with its keys as `unit_id` and `period`, `unit_id` cast to string
@@ -172,7 +172,7 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   column was null at t or in the window; its share goes to the summary and the model input's
   sidecar, and the dataset's contract check calls it out above 0; the column itself never
   reaches the panel).
-- `load_targets(cfg, entity, env, spark) -> tuple[DataFrame, dict]`: the target source (the spine
+- `load_targets(cfg, env, spark) -> tuple[DataFrame, dict]`: the target source (the spine
   when `targets` is omitted) read keyed and checked before anything is built, in this order:
   the target column exists; in a float or double column, its NaN are read as nulls
   (`_read_nan_as_null`), the count logged under `nan_as_null` in the source's log and printed
@@ -189,7 +189,7 @@ Built in M2.1's major step 2 (2026-10-26; under the EDS's review), in
   `target_<use_case>` (D-131). The read and checks are `_read_target_source`, which
   `run_target_factory` shares, so the source is read once for both of its tables.
 - `target_lineage(cfg) -> list[str]`: `column`, then the config's `lineage`, without repeats.
-- `run_target_factory(cfg, entity, env, spark) -> TargetSummary` (public, D-024), per config,
+- `run_target_factory(cfg, env, spark) -> TargetSummary` (public, D-024), per config,
   printed and returned; writes nothing. `TargetSummary(per_period, occurrences)` is a frozen
   dataclass in `target_factory.py`:
   - `per_period`: the task's summary per period (labelled by the spec) plus an `all` row, over

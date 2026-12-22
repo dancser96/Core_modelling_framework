@@ -338,7 +338,7 @@ def test_score_parts_scores_every_row_and_refuses_other_features(
     rows = spark.createDataFrame(table).repartition(3)
     baselines = ["baseline_rate"]
     bundle = load_bundle(folder)
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    env = EnvironmentConfig(schema_version=1, entity="entity_a", roots=Roots(data=str(tmp_path)))
     scores, counts = score_parts(env, spark, folder, bundle, rows, in_memory, baselines)
     assert set(counts["group"]) == {"test", "validation"}
     strata = ["segment", "onboarding_channel"]

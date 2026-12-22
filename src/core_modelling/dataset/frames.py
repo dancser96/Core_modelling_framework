@@ -34,7 +34,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import BooleanType, NumericType, StringType, StructType
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.replay import check_resolved
+from core_modelling.config.replay import NAME_FIX, check_resolved
 from core_modelling.config.schema import snapshot_period
 from core_modelling.dataset.counts import compared_periods, population_counts
 from core_modelling.dataset.folds import assign_folds, check_folds, fold_columns, fold_counts
@@ -98,7 +98,6 @@ class Frames:
 
 def build_frames(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
     stage: str,
@@ -114,9 +113,9 @@ def build_frames(
     single feature the model lacks, a baseline's column), never among the features."""
     _check_request(cfg, stage, features, carry)
     if cfg.data.model_input is None:
-        panel, log, meta = build_panel(cfg, entity, env, spark)
+        panel, log, meta = build_panel(cfg, env, spark)
     else:
-        panel, log, meta = read_model_input(cfg, entity, env, spark)
+        panel, log, meta = read_model_input(cfg, env, spark)
     meta["column_sources"] = _column_sources(log, meta["candidates"], meta["lineage"])
     frames: dict = {}
     if stage == "eda":
@@ -382,7 +381,8 @@ def _evaluation_rows(
         if unknown:
             raise ValueError(
                 f"{setting} names {unknown}, which are not candidates of the panel; a column "
-                "riding along is a candidate column (a lineage or framework column is none)"
+                f"riding along is a candidate column (a lineage or framework column is none). "
+                f"{NAME_FIX}"
             )
     test = _window(modelling, cfg).where("split = 'test'").withColumn("part", F.lit("test"))
     validation = modelling.where(
@@ -444,7 +444,8 @@ def detect_kinds(
     if unknown:
         raise ValueError(
             f"features.kinds names {unknown}, which are not candidates (features.candidates "
-            "resolved over the sources' columns, minus the lineage and the framework's columns)"
+            "resolved over the sources' columns, minus the lineage and the framework's columns). "
+            f"{NAME_FIX}"
         )
     kinds = {}
     for name in candidates:
@@ -479,7 +480,8 @@ def check_level_orders(order: dict[str, list[str]], kinds: dict[str, str]) -> No
     if wrong:
         raise ValueError(
             f"features.order names {wrong}, which are not categorical candidates; an order "
-            "belongs to a categorical candidate (features.kinds can make a column categorical)"
+            "belongs to a categorical candidate (features.kinds can make a column categorical). "
+            f"{NAME_FIX}"
         )
 
 

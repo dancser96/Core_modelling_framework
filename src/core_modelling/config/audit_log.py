@@ -48,9 +48,18 @@ from core_modelling.config.identities import (
 )
 from core_modelling.config.levels import level_filled
 from core_modelling.config.migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS, migrate
+from core_modelling.config.names import (
+    check_names,
+    describe_unknown,
+    known_columns,
+    named_columns,
+    unchecked_reason,
+)
 from core_modelling.config.replay import (
+    GAINED_HINT,
     LOGGABLE_SETTINGS,
     RUN_NUMBER,
+    STAGE_NAMES,
     VERSION_NUMBER,
     By,
     Entry,
@@ -66,8 +75,12 @@ from core_modelling.config.replay import (
     write_resolved,
 )
 from core_modelling.config.schema import UseCaseConfig
-from core_modelling.dataset.model_input import saved_candidates
-from core_modelling.environment import EnvironmentConfig, audit_log_dir, load_environment
+from core_modelling.environment import (
+    EnvironmentConfig,
+    audit_log_dir,
+    check_entity,
+    load_environment,
+)
 from core_modelling.periods import Period, period_spec
 
 __all__ = [
@@ -206,17 +219,19 @@ def export_log(entries: list[Entry]) -> bytes:
 
 
 def load_entries(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, *, warn_if_missing: bool = True
+    cfg: UseCaseConfig, env: EnvironmentConfig, *, warn_if_missing: bool = True
 ) -> list[Entry]:
-    """The entries of the use case's log on `entity`, checked: one written under another data
+    """The entries of the use case's log, checked: one written under another data
     definition fails citing its `seq`. A reader warns when the folder is missing, since a wrong
     root looks like an empty log; a writer, which starts a new log there, passes
-    `warn_if_missing=False`."""
-    log_dir = audit_log_dir(env, cfg, entity)
+    `warn_if_missing=False`. A config of another entity than the environment's is refused first
+    (`check_entity`), so no reader or writer of the log reaches another entity's root."""
+    check_entity(cfg, env)
+    log_dir = audit_log_dir(env, cfg)
     entries = read_entries(log_dir)
     if warn_if_missing and not local_path(log_dir).is_dir():
         logger.warning("no audit log at %s: 0 entries replayed", log_dir)
-    expected = data_definition_hash(cfg, entity)
+    expected = data_definition_hash(cfg)
     for entry in entries:
         if entry.data_definition_hash != expected:
             raise ValueError(
@@ -243,7 +258,6 @@ def read_resolved_config(path: str | Path) -> UseCaseConfig:
 
 def resolve_config(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     upto: int | None = None,
     save_to: str | Path | None = None,
@@ -257,7 +271,7 @@ def resolve_config(
             "resolve_config takes the config as loaded (load_config), not a resolved one: the "
             "replay starts from the file's values"
         )
-    entries = load_entries(cfg, entity, env)
+    entries = load_entries(cfg, env)
     last = entries[-1].seq if entries else 0
     if upto is not None and not 0 <= upto <= last:
         raise ValueError(f"upto={upto} is outside the log, whose last entry is {last}")
@@ -268,9 +282,8 @@ def resolve_config(
     resolved.housekeeping = {
         "framework_version": __version__,
         "resolved_at": utc_now(),
-        "entity": entity,
         "config_hash": config_hash(cfg),
-        "data_definition_hash": data_definition_hash(cfg, entity),
+        "data_definition_hash": data_definition_hash(cfg),
         "resolved_input_hash": resolved_input_hash(resolved),
         "replayed_to": entries[-1].seq if entries else 0,
         "hash_version": HASH_VERSION,
@@ -350,32 +363,26 @@ def _check_excludable(entries: list[Entry], features: list[str]) -> None:
 
 def _feature_fields(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     current: dict,
     entries: list[Entry],
     op: str,
     features: object,
 ) -> dict:
-    """A feature op's entry fields, every feature checked against the saved model input's
-    candidate list when the config names one, else against the candidate patterns."""
+    """A feature op's entry fields, every feature checked against the data definition's
+    candidates once they are known (`known_columns`), else against the candidate patterns."""
     if not isinstance(features, list) or not features:
         raise ValueError(f"{op} needs a non-empty list of feature names, got {features!r}")
-    candidates = saved_candidates(cfg, entity, env)
-    if candidates is None:
+    known = known_columns(cfg, env)
+    if known is None:
         check_candidates(cfg, features, f"{op} refused")
-        why = (
-            "the config names no model input"
-            if cfg.data.model_input is None
-            else (f"the model input {cfg.data.model_input!r} is not saved yet")
-        )
-        print(f"checked against the candidate patterns only: {why}")
+        print(f"checked against the candidate patterns only: {unchecked_reason(cfg)}")
     else:
-        unknown = [feature for feature in features if feature not in candidates]
+        unknown = [feature for feature in features if feature not in known]
         if unknown:
             raise ValueError(
-                f"{op} refused: {unknown} are not candidates of the model input "
-                f"{cfg.data.model_input!r}; its candidates: {candidates}"
+                f"{op} refused, nothing written: no candidates of this data definition: "
+                f"{describe_unknown(unknown, list(known))}; {GAINED_HINT}"
             )
     if op == "include":
         _check_includable(entries, current, features)
@@ -432,10 +439,16 @@ def _check_not_compared(resolved: UseCaseConfig, entries: list[Entry], context: 
         )
 
 
-def _set_fields(current: dict, entries: list[Entry], setting: object) -> dict:
+def _set_fields(
+    cfg: UseCaseConfig,
+    env: EnvironmentConfig,
+    current: dict,
+    entries: list[Entry],
+    setting: object,
+) -> dict:
     """A `set`'s entry fields: one listed path, under a section the config has, whose new value
     passes the schema; a null validation period, or one a Feature Checks run compared, is
-    refused."""
+    refused, and so is a column name the data definition lacks (`_check_set_names`)."""
     if not isinstance(setting, dict) or len(setting) != 1:
         raise ValueError(f"a set changes exactly one setting, as {{path: value}}; got {setting!r}")
     ((path, value),) = setting.items()
@@ -453,12 +466,30 @@ def _set_fields(current: dict, entries: list[Entry], setting: object) -> dict:
     changed = validate_raw(set_at(copy.deepcopy(current), path, value), f"set {path} = {value!r}")
     if path == "time.validation_period":
         _check_not_compared(changed, entries, f"set {path} refused")
+    if path in named_columns(changed):
+        _check_set_names(cfg, env, changed, path)
     return {
         "path": path,
         "from_value": _value_in_force(current, path),
         "to_value": value,
         "stage": LOGGABLE_SETTINGS[path],
     }
+
+
+def _check_set_names(
+    cfg: UseCaseConfig, env: EnvironmentConfig, changed: UseCaseConfig, path: str
+) -> None:
+    """A `set` on a field that names columns: the changed config's names checked against the
+    known columns (`check_names`), or one line saying why they cannot be checked yet."""
+    known = known_columns(cfg, env)
+    if known is None:
+        print(f"set {path}: its names are not checked yet, since {unchecked_reason(cfg)}; each "
+              "stage checks them when it builds its frames")  # fmt: skip
+        return
+    try:
+        check_names(changed, known)
+    except ValueError as exc:  # the same refusal, said to stop the write
+        raise ValueError(f"set {path} refused, nothing written: {exc}") from exc
 
 
 def _value_in_force(current: dict, path: str) -> object:
@@ -497,29 +528,29 @@ def _revert_fields(cfg: UseCaseConfig, current: dict, entries: list[Entry], to_s
     return {"to_seq": to_seq, "stage": first_undone.stage}
 
 
-def _definition(cfg: UseCaseConfig, entity: str) -> dict:
+def _definition(cfg: UseCaseConfig) -> dict:
     """`definition.json`'s content: its format number, the full data-definition hash with its
     hash version, the config's schema version, the framework version, the use case, the entity
     and the fields the hash is taken over (`hashed_fields`, `data_definition_parts`)."""
     return {"definition_schema_version": DEFINITION_SCHEMA_VERSION,
-            "data_definition_hash": data_definition_hash(cfg, entity), "hash_version": HASH_VERSION,
+            "data_definition_hash": data_definition_hash(cfg), "hash_version": HASH_VERSION,
             "schema_version": cfg.schema_version, "framework_version": __version__,
-            "use_case": cfg.use_case, "entity": entity,
-            "hashed_fields": data_definition_parts(cfg, entity)}  # fmt: skip
+            "use_case": cfg.use_case, "entity": cfg.entity,
+            "hashed_fields": data_definition_parts(cfg)}  # fmt: skip
 
 
-def _start_log(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> str:
-    """The log folder of the use case on `entity`, with `definition.json` written beside it when
+def _start_log(cfg: UseCaseConfig, env: EnvironmentConfig) -> str:
+    """The log folder of the use case, with `definition.json` written beside it when
     it is not there yet (by the writer that starts the log, or the first to write to a log that
     predates the file), never rewritten; one already there is checked (`_check_definition`)."""
-    log_dir = audit_log_dir(env, cfg, entity)
+    log_dir = audit_log_dir(env, cfg)
     folder = local_path(log_dir).parent
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / DEFINITION).exists():
-        _check_definition(folder / DEFINITION, data_definition_hash(cfg, entity))
+        _check_definition(folder / DEFINITION, data_definition_hash(cfg))
         return log_dir
     try:
-        write_json(_definition(cfg, entity), folder / DEFINITION, exclusive=True)
+        write_json(_definition(cfg), folder / DEFINITION, exclusive=True)
     except FileExistsError:
         pass  # another writer started the log meanwhile
     return log_dir
@@ -565,7 +596,6 @@ def _write_entry(entry: Entry, log_dir: str) -> Entry:
 
 def record_decision(
     config_path: str | Path,
-    entity: str,
     *,
     exclude: list[str] | None = None,
     include: list[str] | None = None,
@@ -579,24 +609,28 @@ def record_decision(
     env_path: str | None = None,
 ) -> Entry:
     """Append one person decision, exactly one of the five operations with a reason, to the audit
-    log of `config_path` on `entity`; the writer is the current user id. `findings` goes with
+    log of `config_path`; the writer is the current user id. `findings` goes with
     `keep` only: the flags it settles, each open on every kept feature; by default the features'
     open flags, which must be the same on each. `revert_to` goes back to the state after entry n
-    (0: the config as written); the undone entries stay as the trail."""
+    (0: the config as written); the undone entries stay as the trail. `stage`, when given, is
+    one of `STAGE_NAMES`. Prints the entry and the call that undoes it (`_print_recorded`)."""
     if findings is not None and keep is None:
         raise ValueError("`findings` goes with `keep` only: it names the flags a keep settles")
     op, operand = _one_operation(exclude, include, keep, set, revert_to)
     if not reason or not reason.strip():
         raise ValueError("a decision needs a non-empty reason")
+    if stage is not None and stage not in STAGE_NAMES:
+        raise ValueError(f"stage {stage!r} is no stage name; a person's entry names one of "
+                         f"{list(STAGE_NAMES)}")  # fmt: skip
     cfg, env = load_config(config_path), load_environment(env_path)
-    entries = load_entries(cfg, entity, env, warn_if_missing=False)
+    entries = load_entries(cfg, env, warn_if_missing=False)
     current = replay(cfg, entries)
     if op == "set":
-        fields = _set_fields(current, entries, operand)
+        fields = _set_fields(cfg, env, current, entries, operand)
     elif op == "revert":
         fields = _revert_fields(cfg, current, entries, operand)
     else:
-        fields = _feature_fields(cfg, entity, env, current, entries, op, operand)
+        fields = _feature_fields(cfg, env, current, entries, op, operand)
     if op == "keep":
         fields["findings"] = _keep_findings(entries, operand, findings)
     default_stage = fields.pop("stage")
@@ -608,16 +642,32 @@ def record_decision(
         op=op,
         reason=reason,
         evidence=list(evidence),
-        data_definition_hash=data_definition_hash(cfg, entity),
+        data_definition_hash=data_definition_hash(cfg),
         hash_version=HASH_VERSION,
         log_schema_version=LOG_SCHEMA_VERSION,
         **fields,
     )
-    return _write_entry(entry, _start_log(cfg, entity, env))
+    _write_entry(entry, _start_log(cfg, env))
+    _print_recorded(entry, entries[-1].seq if entries else 0, config_path, env_path)
+    return entry
+
+
+def _print_recorded(
+    entry: Entry, before: int, config_path: str | Path, env_path: str | None
+) -> None:
+    """The recorded entry in one line (its number, what it did, by whom, at which stage), then
+    the call that undoes it, a revert to `before` (the last entry before it, 0 for none), in
+    the Python and the CLI form."""
+    env_arg = "" if env_path is None else f', env_path="{env_path}"'
+    env_flag = "" if env_path is None else f" --env {env_path}"
+    print(f"entry {entry.seq}: {entry.op} {_what(entry)} (by {entry.by.id}, stage {entry.stage})")
+    print(f'  undo: record_decision("{config_path}", revert_to={before}, reason="..."{env_arg})')
+    print(f"    or: python -m core_modelling decide {config_path} --revert-to {before} "
+          f'--reason "..."{env_flag}')  # fmt: skip
 
 
 def update_reason(
-    config_path: str | Path, entity: str, seq: int, reason: str, env_path: str | None = None
+    config_path: str | Path, seq: int, reason: str, env_path: str | None = None
 ) -> Entry:
     """Replace the reason of entry `seq`, a person's decision (`DECISION_OPS`), in its file, and
     return the entry: nothing else in it changes and no entry is appended. A reason is
@@ -626,7 +676,7 @@ def update_reason(
     if not reason or not reason.strip():
         raise ValueError("a decision needs a non-empty reason")
     cfg, env = load_config(config_path), load_environment(env_path)
-    entries = load_entries(cfg, entity, env)
+    entries = load_entries(cfg, env)
     entry = next((entry for entry in entries if entry.seq == seq), None)
     if entry is None:
         raise ValueError(
@@ -638,7 +688,7 @@ def update_reason(
             f"decision ({', '.join(DECISION_OPS)}) is updated in place"
         )
     updated = entry.model_copy(update={"reason": reason})
-    path = local_path(audit_log_dir(env, cfg, entity)) / f"{seq:04d}.json"
+    path = local_path(audit_log_dir(env, cfg)) / f"{seq:04d}.json"
     # The new text goes to a file the log's readers skip (they read `*.json`), then replaces the
     # entry at once, so an interrupted write leaves the old entry whole.
     staged = path.with_name(f"{path.name}.tmp")
@@ -676,7 +726,6 @@ def _check_period_labels(cfg: UseCaseConfig, labels: list[str], field: str) -> N
 
 def record_stage_entry(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     *,
     stage: str,
@@ -729,15 +778,15 @@ def record_stage_entry(
         op=op,
         reason=reason,
         evidence=list(evidence),
-        data_definition_hash=data_definition_hash(cfg, entity),
+        data_definition_hash=data_definition_hash(cfg),
         hash_version=HASH_VERSION,
         log_schema_version=LOG_SCHEMA_VERSION,
         **{name: value for name, value in operands.items() if value is not None},
     )
-    log_dir = _start_log(cfg, entity, env)
+    log_dir = _start_log(cfg, env)
     if op == "run" and stage != "feature_checks":
-        return _append_with_retries(cfg, entity, env, fields, log_dir)
-    entries = load_entries(cfg, entity, env, warn_if_missing=False)
+        return _append_with_retries(cfg, env, fields, log_dir)
+    entries = load_entries(cfg, env, warn_if_missing=False)
     return _write_entry(Entry(seq=_next_seq(entries), time=utc_now(), **fields), log_dir)
 
 
@@ -758,7 +807,7 @@ def find_evaluation_entry(
 
 
 def _append_with_retries(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, fields: dict, log_dir: str
+    cfg: UseCaseConfig, env: EnvironmentConfig, fields: dict, log_dir: str
 ) -> Entry:
     """Append an entry written after the fact (`fields` all but `seq` and `time`): Training's or
     Evaluation's `run` entry, or the `register` entry, at the end of the log; when another
@@ -768,7 +817,7 @@ def _append_with_retries(
     `flag` is decided against the log, and Feature Checks' periods block a move of the
     validation period that may land meanwhile (D-088), so neither is retried."""
     for _ in range(RUN_ENTRY_ATTEMPTS):
-        entries = load_entries(cfg, entity, env, warn_if_missing=False)
+        entries = load_entries(cfg, env, warn_if_missing=False)
         entry = Entry(seq=_next_seq(entries), time=utc_now(), **fields)
         if _try_write(entry, log_dir):
             return entry
@@ -780,7 +829,7 @@ def _append_with_retries(
 
 
 def record_register(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run: str, version: str, model_hash: str
+    cfg: UseCaseConfig, env: EnvironmentConfig, run: str, version: str, model_hash: str
 ) -> Entry:
     """Append the `register` entry, by the current user id on stage `register`, once `run` is
     published as `version`: the run, the version and the model hash. It changes nothing at
@@ -791,19 +840,18 @@ def record_register(
         stage="register",
         op="register",
         reason=f"registered as {version}",
-        data_definition_hash=data_definition_hash(cfg, entity),
+        data_definition_hash=data_definition_hash(cfg),
         hash_version=HASH_VERSION,
         log_schema_version=LOG_SCHEMA_VERSION,
         run_id=run,
         version=version,
         model_hash=model_hash,
     )
-    return _append_with_retries(cfg, entity, env, fields, _start_log(cfg, entity, env))
+    return _append_with_retries(cfg, env, fields, _start_log(cfg, env))
 
 
 def record_sign_off(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     *,
     run_id: str,
@@ -817,7 +865,7 @@ def record_sign_off(
     and calls it; a person signs off, never an LLM (`CLAUDE.md` §4.13)."""
     if not reason.strip():
         raise ValueError("a sign-off needs a non-empty reason")
-    entries = load_entries(cfg, entity, env, warn_if_missing=False)
+    entries = load_entries(cfg, env, warn_if_missing=False)
     entry = Entry(
         seq=_next_seq(entries),
         time=utc_now(),
@@ -825,7 +873,7 @@ def record_sign_off(
         stage="sign_off",
         op="sign_off",
         reason=reason,
-        data_definition_hash=data_definition_hash(cfg, entity),
+        data_definition_hash=data_definition_hash(cfg),
         hash_version=HASH_VERSION,
         log_schema_version=LOG_SCHEMA_VERSION,
         run_id=run_id,
@@ -833,7 +881,7 @@ def record_sign_off(
         features=[feature["name"] for feature in signed_features],
         signed_features=signed_features,
     )
-    return _write_entry(entry, _start_log(cfg, entity, env))
+    return _write_entry(entry, _start_log(cfg, env))
 
 
 def _what(entry: Entry) -> str:
@@ -863,7 +911,7 @@ def _what(entry: Entry) -> str:
     return " ".join(part for part in (periods, scored) if part)
 
 
-def show_decisions(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> pd.DataFrame:
+def show_decisions(cfg: UseCaseConfig, env: EnvironmentConfig) -> pd.DataFrame:
     """The log as a table, one row per entry: who, stage, op, run (the run's number, "" for an
     entry without one), what, reason and evidence."""
     rows = [
@@ -878,6 +926,6 @@ def show_decisions(cfg: UseCaseConfig, entity: str, env: EnvironmentConfig) -> p
             "reason": entry.reason,
             "evidence": "; ".join(entry.evidence),
         }
-        for entry in load_entries(cfg, entity, env)
+        for entry in load_entries(cfg, env)
     ]
     return pd.DataFrame(rows, columns=COLUMNS)

@@ -66,7 +66,7 @@ share. A shared value is read-only: a test that changes one, or a file under its
 on its own copy (Feature Checks' tests copy the EDA runs' root).
 
 `test_code_rules.py` checks the code rules a linter can't: every function has a docstring,
-framework code never names a trap column, and every notebook but `00_synthetic_data` is
+framework code never names a trap column, and every notebook but `review/00_synthetic_data` is
 committed without outputs (`notebooks/README.md`).
 
 **By release 1.0:** every function tested, internal CI/CD and Sonar checks passing (D-014). Tests

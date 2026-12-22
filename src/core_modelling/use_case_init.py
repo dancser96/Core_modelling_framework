@@ -1,12 +1,14 @@
 """`python -m core_modelling init <folder> --config <name> [--entity <name>]`: a new use case's
 folder.
 
-It copies the guided stage notebooks (`notebooks/NN_*.ipynb`) and the config template
-(`conf/base/TEMPLATE.yml`) out of the clone the package sits in, and never overwrites a file. In
-the notebooks' code cells it sets the config's path, the use cases to score (this one) and, when
-given, the entity; in the template it sets `use_case` and, when given, the entity's key. The run
-to register and the period to score stay set by hand: neither exists yet. The two dev-only
-notebooks (`00_synthetic_data`, `00_modelling_helper`) are not copied.
+It copies the guided notebooks (`notebooks/NN_*.ipynb`: the stage notebooks and the `00_` ones a
+use case reads beside them, the audit log's and the environment check) and the short config template
+(`conf/base/TEMPLATE.yml`) out of the clone the package sits in, and never overwrites a file; the
+reference that explains every field, `conf/base/TEMPLATE_reference.yml`, stays in the clone. In
+the notebooks' code cells it sets the config's path and the use cases to score (this one); in the
+template it sets `use_case` and, when given, the `entity` line. The run
+to register and the period to score stay set by hand: neither exists yet. The notebooks under
+`notebooks/review/` (for reading the code and the synthetic data) are not copied.
 """
 
 import json
@@ -18,16 +20,14 @@ from core_modelling.artifacts import local_path
 from core_modelling.config.schema import USE_CASE_PATTERN
 
 NOTEBOOK_PATTERN = "[0-9][0-9]_*.ipynb"
-DEV_ONLY = {"00_synthetic_data.ipynb", "00_modelling_helper.ipynb"}
 # The setup cells' lines init sets, each replaced whole: `CONFIG = <path>  # comment` (02 to
-# 06) and, in the Target Factory notebook, `CONFIGS = [<path>, <path>]`; `ENTITY = "<name>"`;
-# `USE_CASES = [<name>]` (07).
+# 06) and, in the Target Factory notebook, `CONFIGS = [<path>, <path>]`; `USE_CASES = [<name>]`
+# (07).
 CONFIG_LINE = re.compile(r"^CONFIG = .*$")
 CONFIGS_LINE = re.compile(r"^CONFIGS = \[.*\]$")
-ENTITY_LINE = re.compile(r"^ENTITY = .*$")
 USE_CASES_LINE = re.compile(r"^USE_CASES = .*$")
 USE_CASE_LINE = r"^use_case: <use_case>"
-ENTITY_KEY_LINE = r"^  <entity>:"
+ENTITY_LINE = r"^entity: <entity>"
 
 # A name a notebook uses, mapped to the line patterns that set it and what each line becomes.
 LineSettings = dict[str, list[tuple[re.Pattern[str], str]]]
@@ -38,12 +38,12 @@ def _clone_root() -> Path:
     return Path(core_modelling.__file__).resolve().parents[2]
 
 
-def _line_settings(config_path: Path, config: str, entity: str | None) -> LineSettings:
+def _line_settings(config_path: Path, config: str) -> LineSettings:
     """The setup lines init sets: the config's absolute path (forward slashes, a valid Python
-    string on any system), the use cases to score and, when given, the entity."""
+    string on any system) and the use cases to score."""
     path = f"Path({json.dumps(config_path.as_posix())})"
     comment = "# this use case's config; edit when the folder moves"
-    settings = {
+    return {
         "CONFIG": [
             (CONFIG_LINE, f"CONFIG = {path}  {comment}"),
             (CONFIGS_LINE, f"CONFIGS = [{path}]  {comment}"),
@@ -52,9 +52,6 @@ def _line_settings(config_path: Path, config: str, entity: str | None) -> LineSe
             (USE_CASES_LINE, f"USE_CASES = [{json.dumps(config)}]  # a call may name several")
         ],
     }
-    if entity is not None:
-        settings["ENTITY"] = [(ENTITY_LINE, f"ENTITY = {json.dumps(entity)}")]
-    return settings
 
 
 def _set_line(line: str, settings: LineSettings) -> tuple[str, str | None]:
@@ -105,13 +102,13 @@ def _set_template_line(text: str, pattern: str, new_text: str, source: Path) -> 
 
 def _named_template(source: Path, config: str, entity: str | None) -> str:
     """The config template's text with `use_case` set to the config's name and, when given,
-    the placeholder entity's key under `entities` set to `entity`."""
+    its `entity` line set to `entity`."""
     text = _set_template_line(
         source.read_text(encoding="utf-8"), USE_CASE_LINE, f"use_case: {config}", source
     )
     if entity is None:
         return text
-    return _set_template_line(text, ENTITY_KEY_LINE, f"  {entity}:", source)
+    return _set_template_line(text, ENTITY_LINE, f"entity: {entity}", source)
 
 
 def _missing_in(clone: Path) -> list[str]:
@@ -130,7 +127,7 @@ def init_use_case(folder: str, config: str, entity: str | None = None) -> list[s
     it as skipped, and the command prints the paths written."""
     if not re.fullmatch(USE_CASE_PATTERN, config):
         raise ValueError(f"init: the config name {config!r} must match {USE_CASE_PATTERN}")
-    # The entity lands in the notebooks' code and as a key in the config: a plain name only.
+    # The entity lands in the config as a plain name, by the environment file's name rule.
     if entity is not None and not re.fullmatch(USE_CASE_PATTERN, entity):
         raise ValueError(f"init: the entity {entity!r} must match {USE_CASE_PATTERN}")
     clone = _clone_root()
@@ -144,15 +141,13 @@ def init_use_case(folder: str, config: str, entity: str | None = None) -> list[s
     except ValueError as error:
         raise ValueError(f"init: {error}") from error
     config_path = (target_dir / f"{config}.yml").resolve()
-    notebooks = sorted(
-        path for path in (clone / "notebooks").glob(NOTEBOOK_PATTERN) if path.name not in DEV_ONLY
-    )
+    notebooks = sorted((clone / "notebooks").glob(NOTEBOOK_PATTERN))  # not `review/` below it
     if not notebooks:
         raise FileNotFoundError(
             f"init: no notebook matches {NOTEBOOK_PATTERN} in {clone / 'notebooks'}, so the new "
             "folder would hold a config and no notebook; nothing was written"
         )
-    settings = _line_settings(config_path, config, entity)
+    settings = _line_settings(config_path, config)
     files = [(target_dir / path.name, _named_notebook(path, settings)) for path in notebooks]
     template = _named_template(clone / "conf/base/TEMPLATE.yml", config, entity)
     files.append((config_path, template))

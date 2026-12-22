@@ -9,9 +9,8 @@ from typing import get_args, get_origin
 
 import pytest
 import yaml
-from conftest import build_entry
+from conftest import PLACEHOLDERS, build_entry, level_problem, section_model
 from pydantic import BaseModel, TypeAdapter
-from pydantic.fields import FieldInfo
 
 from core_modelling.config import UseCaseConfig, load_config
 from core_modelling.config.identities import (
@@ -27,30 +26,19 @@ from core_modelling.config.levels import (
 )
 from core_modelling.config.migrations import MIGRATIONS
 from core_modelling.config.replay import replay, validate_raw
-from core_modelling.config.schema import EVERY_CHECK, LOG_LINK_OBJECTIVES, snapshot_period
+from core_modelling.config.schema import (
+    EVERY_CHECK,
+    LOG_LINK_OBJECTIVES,
+    REPORT_VIEWS,
+    snapshot_period,
+)
+from core_modelling.evaluation.views.report import VIEWS
 from core_modelling.model.calibration import LINK_BY_OBJECTIVE
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "tests/conf/cc_acquisition.yml"
-TEMPLATE = ROOT / "conf/base/TEMPLATE.yml"
-NOT_EXAMPLES = ("TEMPLATE.yml", "environment.example.yml")
-PLACEHOLDERS = {
-    "<use_case>": "cc_acquisition",
-    "<domain>": "retail",
-    "<entity>": "entity_a",
-    "<feature_source>": "retail_mart",
-    "<target_source>": "retail_holdings",
-    "<unit_id_column>": "client_id",
-    "<period_column>": "snapshot_month",
-    "<step_name>": "non_holders",
-    "<spark_sql>": "cc_flag = 0",
-    "<reason>": "scored for non-holders",
-    "<target_column>": "cc_flag",
-    "<first_period>": "2025-03-01",
-    "<last_period>": "2025-08-01",
-    "<validation_period>": "2025-11-01",
-    "<strata_variable>": "segment",
-}
+TEMPLATE = ROOT / "conf/base/TEMPLATE_reference.yml"  # the one with every field
+NOT_EXAMPLES = ("TEMPLATE.yml", "TEMPLATE_reference.yml", "environment.example.yml")
 REPLAY_ONLY = {"features.excluded", "features.kept", "features.held", "housekeeping"}
 
 
@@ -153,27 +141,9 @@ def test_filled_template_loads(tmp_path: Path) -> None:
     assert cfg.housekeeping["level_filled"] == list(LEVEL_DEFAULTS)  # the template leaves them all
 
 
-def _section(field: FieldInfo) -> type[BaseModel] | None:
-    """The section model a field holds (`Sampling | None`, `Quality | None`, `dict[str, Entity]`),
-    else None."""
-    for arg in (field.annotation, *get_args(field.annotation)):
-        if isinstance(arg, type) and issubclass(arg, BaseModel):
-            return arg
-    return None
-
-
 def _says_required(name: str, text: str) -> bool:
     """Whether a template line of key `name` carries `# required`."""
     return re.search(rf"^\s*{name}:.*# required", text, re.MULTILINE) is not None
-
-
-def _level_problem(path: str, value: object, text: str) -> str | None:
-    """A level path is null, and its own line names both levels' values."""
-    levels, name = LEVEL_DEFAULTS[path], path.rsplit(".", 1)[-1]
-    named = f"autonomous {levels['autonomous']} · assisted {levels['assisted']}"
-    if value is None and re.search(rf"\b{name}: null\b.*{re.escape(named)}", text):
-        return None
-    return f"{path}: must be null with `{named}` in its line's comment"
 
 
 def _template_problems(model: type[BaseModel], node: dict, prefix: str, text: str) -> list[str]:
@@ -182,7 +152,7 @@ def _template_problems(model: type[BaseModel], node: dict, prefix: str, text: st
     both values named; any other optional value is the schema default."""
     problems = []
     for name, field in model.model_fields.items():
-        path, section, value = prefix + name, _section(field), node.get(name)
+        path, section, value = prefix + name, section_model(field), node.get(name)
         if path in REPLAY_ONLY:
             continue
         if name not in node:
@@ -198,7 +168,7 @@ def _template_problems(model: type[BaseModel], node: dict, prefix: str, text: st
         elif section is not None and isinstance(value, dict):
             problems += _template_problems(section, value, f"{path}.", text)
         elif path in LEVEL_DEFAULTS:
-            problems += [problem for problem in [_level_problem(path, value, text)] if problem]
+            problems += [problem for problem in [level_problem(path, value, text)] if problem]
         elif not field.is_required():
             default = field.get_default(call_default_factory=True)
             default = TypeAdapter(field.annotation).dump_python(default, mode="json")
@@ -242,7 +212,7 @@ def test_product_and_activity_move_the_config_hash_only(
     labelled = _load(tmp_path, raw)
     assert getattr(unset, field) is None and getattr(labelled, field) == "credit_card"
     assert config_hash(labelled) != config_hash(unset)
-    assert data_definition_hash(labelled, "entity_a") == data_definition_hash(unset, "entity_a")
+    assert data_definition_hash(labelled) == data_definition_hash(unset)
     assert resolved_input_hash(labelled) == resolved_input_hash(unset)
 
 
@@ -385,11 +355,14 @@ def test_use_case_name_accepts_letters_digits_underscores_hyphens(
     assert _load(tmp_path, raw).use_case == name
 
 
+@pytest.mark.parametrize("field", ["use_case", "entity"])
 @pytest.mark.parametrize("name", ["cc acquisition", "cc.acq", "cc/acq", "", "-cc_acq", "_cc_acq"])
-def test_use_case_name_refuses_other_characters(tmp_path: Path, raw: dict, name: str) -> None:
+def test_use_case_and_entity_names_refuse_other_characters(
+    tmp_path: Path, raw: dict, field: str, name: str
+) -> None:
     """A space, a dot, a slash, an empty name or a hyphen or underscore first fails, naming the
     allowed characters."""
-    raw["use_case"] = name
+    raw[field] = name
     assert "only letters, digits, underscores and hyphens" in _error(tmp_path, raw)
 
 
@@ -545,10 +518,12 @@ def test_file_with_replay_fields_refused(tmp_path: Path, raw: dict) -> None:
         _load(tmp_path, raw)
 
 
-def test_missing_entities_refused(tmp_path: Path, raw: dict) -> None:
-    """A use case lists at least one entity (D-034)."""
-    raw["entities"] = {}
-    assert "entities" in _error(tmp_path, raw)
+def test_entities_block_refused_naming_the_new_shape(tmp_path: Path, raw: dict) -> None:
+    """A config of the old shape, its sources listed per entity, is refused naming `entity` and
+    `data.sources` (D-034)."""
+    raw["entities"] = {raw.pop("entity"): {"sources": raw["data"].pop("sources")}}
+    message = _error(tmp_path, raw)
+    assert "the entities block is gone" in message and "data.sources" in message
 
 
 def test_negative_downsampling_needs_a_binary_target(tmp_path: Path, raw: dict) -> None:
@@ -567,9 +542,9 @@ def test_source_entry_with_own_keys_loads_and_a_plain_name_stays_a_string(
     """A joined or target source may name its own key columns; a plain name dumps as itself, so
     the hashes and the sidecar of a config without own keys are unchanged."""
     own = {"source": "extract", "keys": {"unit_id": "customer_no"}}
-    raw["entities"]["entity_a"]["sources"] = {"features": ["retail_mart", own], "targets": own}
+    raw["data"]["sources"] = {"features": ["retail_mart", own], "targets": own}
     dumped = {**own, "keys": {"unit_id": "customer_no", "period": None}}
-    sources = _load(tmp_path, raw).entities["entity_a"].sources
+    sources = _load(tmp_path, raw).data.sources
     assert sources.model_dump(mode="json") == {
         "features": ["retail_mart", dumped],
         "targets": dumped,
@@ -596,7 +571,7 @@ def test_spine_with_own_keys_or_a_source_named_twice_refused(
 ) -> None:
     """The spine is keyed by `data.keys`, a logical source joins once, and an entry names at
     least one own key."""
-    raw["entities"]["entity_a"]["sources"]["features"] = features
+    raw["data"]["sources"]["features"] = features
     assert re.search(message, _error(tmp_path, raw))
 
 
@@ -615,7 +590,7 @@ def test_target_source_keyed_unlike_its_feature_entry_refused(
 ) -> None:
     """A target source that is also a feature source reads the same rows: under another period
     column it would shift the target against the features (§4.1)."""
-    raw["entities"]["entity_a"]["sources"] = {"features": features, "targets": targets}
+    raw["data"]["sources"] = {"features": features, "targets": targets}
     if refused:
         assert "is also a feature source: key it exactly as" in _error(tmp_path, raw)
     else:
@@ -991,6 +966,22 @@ def test_search_space_of_an_unlisted_family_refused(tmp_path: Path, raw: dict) -
     assert "names ['catboost'], which training.estimator_list does not list" in _error(
         tmp_path, raw
     )
+
+
+def test_a_misspelt_search_space_parameter_fails_at_load(tmp_path: Path, raw: dict) -> None:
+    """A parameter its family does not take is refused when the config loads, not at Training."""
+    raw["training"].update(search_space={"lgbm": {"num_leafs": {"value": 31}}})
+    assert "lgbm: the parameters ['num_leafs'] are not taken" in _error(tmp_path, raw)
+
+
+def test_a_view_that_does_not_exist_fails_at_load(tmp_path: Path, raw: dict) -> None:
+    """`evaluation.skip_views` names views of the report only, never the summary; the schema's
+    list is the report's."""
+    raw["evaluation"].update(skip_views=["reliablity"])
+    assert "evaluation.skip_views names ['reliablity']" in _error(tmp_path, raw)
+    raw["evaluation"].update(skip_views=["summary"])
+    assert "the summary always renders" in _error(tmp_path, raw)
+    assert tuple(VIEWS) == REPORT_VIEWS
 
 
 @pytest.mark.parametrize(

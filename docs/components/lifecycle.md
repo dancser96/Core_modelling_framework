@@ -30,7 +30,7 @@ production.
   only its copy of the audit log names runs (D-142 (c)).
 - **`promote` and `deploy`** and the production tier are M3's design
   ([below](#promote-deploy-and-the-production-tier-m3)).
-- **Run it:** `register(cfg, entity, env, spark, run, note=None)` or the CLI's `register`
+- **Run it:** `register(cfg, env, spark, run, note=None)` or the CLI's `register`
   command; `list_registered` (the CLI's `registered`), `open_version` and `fetch_registered`
   read versions back ([interface](#interface)). Notebook `06_register` names the run, registers
   it, lists the use case's versions and shows a fetched copy's card
@@ -162,8 +162,7 @@ With the shared root on a second local folder (`tests/test_register.py`,
 
 ### The gate
 `_gate` reads the run once and refuses it, naming the condition and what to do, unless:
-- **It is the config's:** `run.json`'s entity and data-definition hash are the config's on that
-  entity, so the audit log the config names is the run's. Nothing else of the config is
+- **It is the config's:** `run.json`'s entity and data-definition hash are the config's, so the audit log the config names is the run's. Nothing else of the config is
   compared with the run.
 - **Trained and evaluated:** `training/training.json` and `evaluation/evaluation.json` exist,
   and Evaluation's model hash is the bundle's. A run trained before M2.4 step 2 is refused, by
@@ -277,8 +276,8 @@ What a failure leaves:
 - **The record is bound to the verified content** at every open: `open_version` refuses a
   record, naming both values, unless
   - its use case is the resolved config's, ignoring case;
-  - its entity is one the resolved config lists, and the data-definition hash recomputed from
-    the resolved config for that entity equals the bundle's recipe's and the record's
+  - its entity is the resolved config's, and the data-definition hash recomputed from
+    the resolved config equals the bundle's recipe's and the record's
     `data_definition_hash` (the model hash covers the recipe, so this ties the record's entity
     and task to the model);
   - its task is the bundle's;
@@ -294,7 +293,9 @@ What a failure leaves:
   (`config_hash`, `sources_digest`, `hash_version`).
 - **`list_registered`** reads the records under the shared root: one row per version, from its
   record, in the order of the version numbers, then the staging folders. A version whose record
-  is missing or that this framework cannot read is a row saying why in `status`.
+  is missing or that this framework cannot read is a row saying why in `status`. A named use
+  case with no version gets one printed line asking whether the name is right, since a mistyped
+  name otherwise lists nothing.
 - **`fetch_registered`** copies a version to a new local folder and checks every file there, so
   its reports open in a browser, which cannot open a file on HDFS; a copy that fails the check
   is removed again, and an existing folder is refused. Notebook `06_register` fetches to
@@ -335,7 +336,7 @@ unverified until tried inside the bank.
 `core_modelling.lifecycle`; inference imports `open_version` from `lifecycle/versions.py`):
 
 ```python
-register(cfg, entity, env, spark, run, note=None) -> dict              # the record it published
+register(cfg, env, spark, run, note=None) -> dict                     # the record it published
 next_version(env, spark, use_case, logged) -> str                      # logged: the log's versions
 publish_version(env, spark, use_case, staged, version) -> str          # the version's path
 open_version(env, spark, use_case, version=None) -> Generator[RegisteredVersion, None, None]  # a with block
@@ -351,7 +352,7 @@ REGISTRATION_SCHEMA_VERSION = 1; RECORD_KEYS; STAGING_PREFIX = "_staging-"
 ```
 
 The CLI:
-- `python -m core_modelling register <config> --entity E --run r007 [--note TEXT] [--env F]`
+- `python -m core_modelling register <config> --run r007 [--note TEXT] [--env F]`
 - `python -m core_modelling registered [use_case ...] [--env F]`: every use case on the shared
   root when none is named.
 
@@ -405,11 +406,11 @@ workspace's audit log (its `register` entry).
 
 | Function | Gives |
 |---|---|
-| `open_version` | a `with` block holding a `RegisteredVersion`: the whole version copied locally and verified (every file's SHA-256, the model hash, the resolved config's hash), the record bound to that content ([reading](#reading-fetching-and-retiring)), its `folder`, record, bundle and resolved config; the latest version when none is named |
+| `open_version` | a `with` block holding a `RegisteredVersion`: the whole version copied locally and verified (every file's SHA-256, the model hash, the resolved config's hash), the record bound to that content ([reading](#reading-fetching-and-retiring)), its `folder`, record, bundle and resolved config; the latest version when none is named; a use case with no version asks whether its name is right, and a version it lacks lists the versions it has |
 | `read_record` | one version's record as published, read from the shared root alone (the files are not checked); `FileNotFoundError` when it is missing, `ValueError` when `version` is not a version name (`v003`), this framework cannot read the record or it names another version or use case |
 | `registered_records` | every version's record of a use case by its name, through `read_record`, so one missing or unreadable record fails naming it |
-| `list_registered` | one row per version under the shared root, from the records, in the order of the version numbers; a record that is missing or of another `registration_schema_version` and a folder left by a killed registration (`_staging-<token>`) are each a row saying so, never deleted |
-| `fetch_registered` | the version copied to a new local folder and every file checked, where its reports open |
+| `list_registered` | one row per version under the shared root, from the records, in the order of the version numbers; a record that is missing or of another `registration_schema_version` and a folder left by a killed registration (`_staging-<token>`) are each a row saying so, never deleted; a named use case with no version is named in a printed line |
+| `fetch_registered` | the version, found as `open_version` finds it, copied to a new local folder and every file checked, where its reports open |
 
 **`register`** returns the record it published. Scoring takes a version's identity, `product`
 and `activity` from `registration.json`, and `open_version` checks that record against the

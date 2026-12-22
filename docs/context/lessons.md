@@ -191,13 +191,24 @@ harness, an environment adapter and explicit invariants. Legacy file references 
   session fixture whose EDA had read the model input, and Training refuses artifacts read from
   other data. File order had hidden it. Tests that read one data definition from different
   sources get a data root each, and the full run includes the slow tests once per major step.
-- **A template comment is test input.** A comment in `TEMPLATE.yml` written as a placeholder
-  (`<name>`) fails the filled-template test, so whoever edits the template runs
-  `tests/test_config_schema.py`.
+- **A template comment is test input.** A comment in either template written as a placeholder
+  (`<name>`) fails the filled-template tests, so whoever edits a template runs
+  `tests/test_templates.py` and `tests/test_config_schema.py` (which reads
+  `TEMPLATE_reference.yml`).
 - **Simplifications the codebase review tried and dropped** (2026-11-10), so nobody retries them:
   fitting a categorical's fold encodings once per feature (needs a parameter with no caller); one
   dotted-path walk shared by `levels.py` and `replay.py` (an import cycle); a refusal on the
   look-ahead buffer (it could never fire); persisting the joined panel (measured: slower).
+- **What a person types is checked where they type it, and the message carries the way back.**
+  The LDS's first audit-log entry, a `set` with a placeholder for a column name, was accepted;
+  every later stage then failed naming the setting but neither the entry nor the undo, and the
+  log was deleted by hand. Every name a person enters is now checked at entry and each recorded
+  decision prints its undo (D-125); a new free-text field gets the same check or a list to
+  pick from.
+- **A plan's claim about what stops working is run, not reasoned.** The pre-move round's plan
+  said runs trained by 0.7.0 would stop loading under 0.8.0; they were still evaluated, and
+  only `register` refused them at the end. The whole-diff audit found it; one run of the
+  example through every stage on the old artifacts would have found it sooner.
 - **A stage's working notes close with the stage.** Each answer is recorded verbatim before the
   chat is compacted, and the record is deleted when the EDS closes the stage. The docs must then
   stand without the Q-numbers they cite (`CLAUDE.md` §8, References); the questions worth keeping

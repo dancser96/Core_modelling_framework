@@ -20,7 +20,6 @@ from core_modelling.config.identities import (
 from core_modelling.config.replay import set_at
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "tests/conf/cc_acquisition.yml"
-ENTITY = "entity_a"
 # The example's digests under HASH_VERSION 1 (re-pinned 2026-10-28 when the unit of analysis
 # became `time.period`, the `time` fields and `data.keys.period` were renamed and `task` joined
 # both hashes); test_golden_hashes_of_the_example says what a change means.
@@ -57,11 +56,11 @@ def _variant(cfg: UseCaseConfig, path: str, value: object) -> UseCaseConfig:
 
 
 def _all_hashes(cfg: UseCaseConfig) -> dict[str, str]:
-    """The four identities of one config on the example entity."""
+    """The four identities of one config."""
     return {
         "config": config_hash(cfg),
-        "data_definition": data_definition_hash(cfg, ENTITY),
-        "target_spec": target_spec_hash(cfg, ENTITY),
+        "data_definition": data_definition_hash(cfg),
+        "target_spec": target_spec_hash(cfg),
         "resolved_input": resolved_input_hash(cfg),
     }
 
@@ -86,8 +85,8 @@ def test_golden_hashes_of_the_example(cfg: UseCaseConfig) -> None:
     the December pre-release nothing is kept inside the bank, so re-pin the digests; from then on,
     bump `HASH_VERSION` and decide how artifacts written under the old one are read (D-088)."""
     assert HASH_VERSION == 1
-    assert data_definition_hash(cfg, ENTITY) == GOLDEN["data_definition"]
-    assert target_spec_hash(cfg, ENTITY) == GOLDEN["target_spec"]
+    assert data_definition_hash(cfg) == GOLDEN["data_definition"]
+    assert target_spec_hash(cfg) == GOLDEN["target_spec"]
 
 
 def test_validation_period_moves_only_the_config_and_resolved_input(cfg: UseCaseConfig) -> None:
@@ -118,12 +117,12 @@ def test_candidate_pattern_moves_the_data_definition_not_the_target_spec(
     assert _changed(cfg, narrowed) == {"config", "data_definition", "resolved_input"}
 
 
-def test_entity_name_is_in_the_data_definition_hash(cfg: UseCaseConfig) -> None:
-    """Two entities with identical sources need their own EDA artifacts (D-034)."""
-    entities = cfg.model_dump()["entities"]
-    both = _variant(cfg, "entities", {**entities, "entity_b": entities[ENTITY]})
-    assert data_definition_hash(both, "entity_a") != data_definition_hash(both, "entity_b")
-    assert target_spec_hash(both, "entity_a") == target_spec_hash(both, "entity_b")
+def test_entity_is_in_the_data_definition_hash(cfg: UseCaseConfig) -> None:
+    """Two configs that differ only in `entity` need their own EDA artifacts (D-034); the label
+    column's identity does not name the entity."""
+    other = _variant(cfg, "entity", "entity_b")
+    assert data_definition_hash(other) != data_definition_hash(cfg)
+    assert target_spec_hash(other) == target_spec_hash(cfg)
 
 
 def test_training_budget_moves_only_the_config_and_resolved_input(cfg: UseCaseConfig) -> None:
@@ -154,14 +153,6 @@ def test_housekeeping_changes_nothing(cfg: UseCaseConfig) -> None:
     assert _changed(cfg, stamped) == set()
 
 
-def test_unknown_entity_fails_naming_the_listed_ones(cfg: UseCaseConfig) -> None:
-    """Both entity-keyed hashes refuse an entity the config doesn't list."""
-    with pytest.raises(ValueError, match=r"'entity_z'.*\['entity_a'\]"):
-        data_definition_hash(cfg, "entity_z")
-    with pytest.raises(ValueError, match=r"'entity_z'.*\['entity_a'\]"):
-        target_spec_hash(cfg, "entity_z")
-
-
 def test_short_gives_twelve_characters(cfg: UseCaseConfig) -> None:
     """The prefix used in paths and `run_id` is the digest's first 12 characters."""
     digest = config_hash(cfg)
@@ -174,12 +165,12 @@ def test_plain_source_names_dump_as_before_and_own_keys_move_both_hashes(
     """Plain source names stay strings in the dump, so the example on its mart alone keeps the
     digest pinned before per-source keys existed; a target source with its own key columns is
     another data definition and another label."""
-    plain = _variant(cfg, f"entities.{ENTITY}.sources.features", ["retail_mart"])
-    sources = plain.entities[ENTITY].sources.model_dump(mode="json")
+    plain = _variant(cfg, "data.sources.features", ["retail_mart"])
+    sources = plain.data.sources.model_dump(mode="json")
     assert sources == {"features": ["retail_mart"], "targets": "retail_holdings"}
-    assert data_definition_hash(plain, ENTITY) == PLAIN_DATA_DEFINITION
+    assert data_definition_hash(plain) == PLAIN_DATA_DEFINITION
     own = {"source": "retail_holdings", "keys": {"unit_id": "customer_no"}}
-    keyed = _variant(plain, f"entities.{ENTITY}.sources.targets", own)
+    keyed = _variant(plain, "data.sources.targets", own)
     assert _changed(plain, keyed) == {"config", "data_definition", "target_spec", "resolved_input"}
 
 

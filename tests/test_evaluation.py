@@ -20,7 +20,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import ENTITY
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
@@ -75,6 +74,7 @@ COLUMNS = {"metrics": METRIC_COLUMNS, "slices": SLICE_COLUMNS, "strata": STRATA_
            "drift_scores": SCORE_COLUMNS,
            "drift_edges": ["feature", "position", "edge"]}  # fmt: skip
 WARNING_CODES = {
+    "decision_changed_after_training",
     "newer_runs_passed_over",
     "nulls_not_in_train",
     "explanation_cut_not_at_decision_slice",
@@ -145,8 +145,8 @@ def test_evaluation_writes_every_table_and_its_identity(
     assert headline[0] == cfg.decision.metric
     names = {f"{part}_{name}" for part in PARTS for name in headline}
     assert names <= set(meta["summary"]) and meta["summary"][f"test_{headline[-1]}"] is not None
-    assert list_runs(cfg, ENTITY, trained_env).set_index("run").loc[run_id, "evaluated"]
-    assert "evaluated: True" in show_run(cfg, ENTITY, trained_env, run_id)
+    assert list_runs(cfg, trained_env).set_index("run").loc[run_id, "evaluated"]
+    assert "evaluated: True" in show_run(cfg, trained_env, run_id)
 
 
 def test_the_metric_rows_hold_the_parts_and_periods_scored_and_their_counts(
@@ -246,7 +246,7 @@ def test_the_run_entry_names_the_run_and_the_validation_period(
     """The audit log gains one `run` entry of stage `evaluation` with the run and the label of
     the validation period it scored."""
     cfg = evaluated.config
-    entries = read_entries(audit_log_dir(trained_env, cfg, ENTITY))
+    entries = read_entries(audit_log_dir(trained_env, cfg))
     runs = [entry for entry in entries if entry.stage == "evaluation"]
     expected = [("run", evaluated.meta["run_id"], _validation_label(cfg))]
     assert [(entry.op, entry.run_id, entry.validation_period) for entry in runs] == expected
@@ -261,11 +261,11 @@ def test_a_run_of_another_data_definition_is_refused(
 ) -> None:
     """The card config naming the regression variant's run is refused, naming both data
     definitions, and nothing is written."""
-    log = audit_log_dir(trained_env, card_quick, ENTITY)
+    log = audit_log_dir(trained_env, card_quick)
     before = read_entries(log)
     run_id = trained_regression.meta["run_id"]
     with pytest.raises(ValueError, match="was trained for data definition") as refused:
-        run_evaluation(card_quick, ENTITY, trained_env, spark, run_id)
+        run_evaluation(card_quick, trained_env, spark, run_id)
     for meta in (trained_card.meta, trained_regression.meta):
         assert short(meta["data_definition_hash"]) in str(refused.value)
     assert read_entries(log) == before
@@ -315,7 +315,7 @@ def env(
 def second_card(spark: SparkSession, env: EnvironmentConfig, card_quick: UseCaseConfig) -> str:
     """A second card run trained in this module's copy, after the evaluated ones: the latest
     run of the card's data definition. Returns its run number."""
-    return run_training(card_quick, ENTITY, env, spark).meta["run_id"]
+    return run_training(card_quick, env, spark).meta["run_id"]
 
 
 def test_a_failure_after_scoring_leaves_no_staged_scores(
@@ -331,7 +331,7 @@ def test_a_failure_after_scoring_leaves_no_staged_scores(
     run_id = evaluated_card.meta["run_id"]
     folder = Path(models_dir(env, card_quick, run_id))
     before = (folder / "evaluation" / "evaluation.json").read_bytes()
-    entries = read_entries(audit_log_dir(env, card_quick, ENTITY))
+    entries = read_entries(audit_log_dir(env, card_quick))
 
     def fail(*args: object) -> dict:
         """Stand in for the card, failing once the scores are staged (asserted, so the test
@@ -341,17 +341,17 @@ def test_a_failure_after_scoring_leaves_no_staged_scores(
 
     monkeypatch.setattr("core_modelling.evaluation.run.build_card", fail)
     with pytest.raises(RuntimeError, match="the card failed"):
-        run_evaluation(card_quick, ENTITY, env, spark, run_id)
+        run_evaluation(card_quick, env, spark, run_id)
     assert not list(folder.glob("evaluation.*"))
     assert (folder / "evaluation" / "evaluation.json").read_bytes() == before
-    assert read_entries(audit_log_dir(env, card_quick, ENTITY)) == entries
+    assert read_entries(audit_log_dir(env, card_quick)) == entries
 
 
 def test_the_latest_run_is_evaluated_by_default(
     spark: SparkSession, env: EnvironmentConfig, card_quick: UseCaseConfig, second_card: str
 ) -> None:
     """Without a run named, Evaluation evaluates the latest trained run of the data definition."""
-    assert run_evaluation(card_quick, ENTITY, env, spark).meta["run_id"] == second_card
+    assert run_evaluation(card_quick, env, spark).meta["run_id"] == second_card
 
 
 def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
@@ -370,12 +370,12 @@ def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
     before = _digests(folder)
     planted = folder / "evaluation" / "planted.txt"
     planted.write_text("from an earlier run")
-    entries = read_entries(audit_log_dir(env, card_quick, ENTITY))
-    result = run_evaluation(card_quick, ENTITY, env, spark, older)
+    entries = read_entries(audit_log_dir(env, card_quick))
+    result = run_evaluation(card_quick, env, spark, older)
     assert result.meta["run_id"] == older and older != second_card
     assert _digests(folder) == before and not planted.exists()
     assert (folder / "evaluation" / "evaluation.json").is_file()
-    assert read_entries(audit_log_dir(env, card_quick, ENTITY)) == entries
+    assert read_entries(audit_log_dir(env, card_quick)) == entries
     earlier = [entry for entry in entries if entry.stage == "evaluation" and entry.op == "run"]
     assert earlier
     assert [item["seq"] for item in result.meta["earlier_validations"]] == [

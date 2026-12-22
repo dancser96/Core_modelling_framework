@@ -46,7 +46,11 @@ PAGE_WARNINGS = 5  # the considerations the page lists; the card holds every one
 PAGE_SLICES = 4  # the configured slices the page lists; the card holds every one
 TRAIN_OUT_OF_FOLD = "train (out-of-fold)"  # the page's train column: Training's out-of-fold value
 NOT_AVAILABLE = "not available"
-NOT_REGISTERED = "not registered"  # a registered field of a card in a run folder
+SAMPLED_RATE = "at train's sampled rate, unlike test"  # why a declared metric has no train value
+UNDEFINED_OUT_OF_FOLD = "undefined out of fold"  # Training's number is None
+NOT_REGISTERED = "not registered"  # the version and registration of a card in a run folder
+# A run folder's card: its sign-off and lifecycle are empty by design (D-142 (d))
+ON_REGISTERED_COPY = "The sign-off and the lifecycle are filled on the registered copy."
 NOT_SET = "not set"  # a product or activity the config leaves empty
 # What the audit log does to a signed final feature after the sign-off, by the item's `state`
 LATER_DECISION = {"excluded": "excludes {feature}", "held": "holds {feature} on an open flag"}
@@ -56,8 +60,9 @@ def render_card(card: dict) -> str:
     """The card as one small self-contained page, tables only: per section in `CARD_SECTIONS`
     order a table of its single facts (a nested key dotted) and one table per list of records;
     the schema version opens the details, and a filled sign-off's `later_decisions` follow it as
-    lines (`_later_decision_lines`). The title (`_title`) names no run. A card of another
-    `schema_version` is refused."""
+    lines (`_later_decision_lines`); an empty sign-off or lifecycle (a run folder's card) reads
+    `ON_REGISTERED_COPY`. The title (`_title`) names no run. A card of another `schema_version`
+    is refused."""
     _check_version(card)
     sign_off = dict(card["sign_off"])
     later = sign_off.pop("later_decisions") if sign_off else []
@@ -65,6 +70,9 @@ def render_card(card: dict) -> str:
                 "sign_off": sign_off}  # fmt: skip
     blocks = {name: _section_blocks(contents[name]) for name in CARD_SECTIONS}
     blocks["sign_off"] += _later_decision_lines(later)
+    for name in ("sign_off", "lifecycle"):
+        if not card[name]:
+            blocks[name] = [paragraph(ON_REGISTERED_COPY)]
     sections = [(name.replace("_", " ").capitalize(), blocks[name]) for name in CARD_SECTIONS]
     return render_report(_title(card["details"]), sections, plotly=False)
 
@@ -152,22 +160,20 @@ def _records_table(records: list[dict], caption: str | None) -> Styler:
 def render_card_page(card: dict) -> str:
     """The one-page card: the seven blocks of `PAGE_HEADINGS` as tables and text for one A4
     sheet printed from the browser, no chart and no script, from the card's record alone;
-    "not registered" where the sign-off and the lifecycle are empty. A card of another
+    `NOT_REGISTERED` for the version and the registration and `ON_REGISTERED_COPY` for the
+    sign-off where the lifecycle and the sign-off are empty. A card of another
     `schema_version`, or one written before the page's keys, is refused."""
     _check_version(card)
     check_page_keys(card)
     details, intended_use, performance = card["details"], card["intended_use"], card["performance"]
-    train = card["training"]["train_metrics"]
     keep_fraction = card["data"]["sampling"].get("keep_fraction")
-    sampled = keep_fraction is not None and keep_fraction < 1
+    train = train_out_of_fold(card["training"]["train_metrics"], details["task"], keep_fraction)
     blocks = {
         "header": [_page_header(details, card["lifecycle"])],
         "predicts": _page_predicts(intended_use),
         "data": _page_data(card["data"]),
         "performance": [
-            _page_performance(
-                performance, intended_use["decision"], train, details["task"], sampled
-            ),
+            _page_performance(performance, intended_use["decision"], train),
             *_page_slices(performance["slices"], details["task"]),
         ],
         "features": _page_features(card["features"]),
@@ -279,14 +285,12 @@ def _page_data(data: dict) -> list:
     return [paragraph(text), style_table(rows, {"rows": COUNT, "events": COUNT}, caption=caption)]
 
 
-def _page_performance(
-    performance: dict, decision: dict, train: dict, task: str, sampled: bool
-) -> Styler:
+def _page_performance(performance: dict, decision: dict, train: dict[str, float | str]) -> Styler:
     """The headline metrics (the declared metric, then the task's first order metric) on train
-    out of fold (the model's row only: `_train_cells`), then on each part with their intervals,
-    a row per scorer: the model and each declared baseline."""
+    out of fold (the model's row only, from `train_out_of_fold`'s `train`), then on each part
+    with their intervals, a row per scorer: the model and each declared baseline."""
     headline = performance["headline"]
-    cells = {"model": _train_cells(headline, train, task, sampled)}
+    cells = {"model": _train_cells(headline, train)}
     for row in performance["baselines"]:
         if row["metric"] in headline:
             column = f"{row['metric']} on {row['part']}"
@@ -300,19 +304,35 @@ def _page_performance(
     return style_table(table.rename_axis("scorer").reset_index(), caption=caption)
 
 
-def _train_cells(headline: list[str], train: dict, task: str, sampled: bool) -> dict[str, str]:
-    """The model's train cell per headline metric, from Training's `train_metrics`: the task's
-    first order metric's out-of-fold concordance (the same measure: the AUC for a binary target,
-    the concordance for an amount), and the declared metric's out-of-fold value unless the train
-    split was `sampled` (a keep fraction below 1), which leaves it at the sampled rate, unlike
-    test. `not available` for a headline metric without a like-for-like value or with None;
-    never an in-sample number."""
+def train_out_of_fold(
+    train: dict, task: str, keep_fraction: float | None
+) -> dict[str, float | str]:
+    """Training's out-of-fold number per metric it holds, by the metric's name, from its
+    `train_metrics` (the card's `training.train_metrics`): the task's first order metric's
+    out-of-fold concordance (the same measure: the AUC for a binary target, the concordance for
+    an amount) and the declared metric's out-of-fold value. In place of a number, the reason
+    there is none like test's: `SAMPLED_RATE` for the declared metric when the train split was
+    sampled (`keep_fraction` below 1), `UNDEFINED_OUT_OF_FOLD` where Training's number is None.
+    Never an in-sample number. The one-page card and the report's baselines table both read it.
+    """
     order = TASK_SPECS[task]["order_metrics"][0]
+    sampled = keep_fraction is not None and keep_fraction < 1
     values = {order: train["out_of_fold_concordance"]}
-    if not sampled or train["metric"] == order:
-        values[train["metric"]] = train["out_of_fold"]
-    return {f"{metric} on {TRAIN_OUT_OF_FOLD}": NOT_AVAILABLE if values.get(metric) is None
-            else plain_number(values[metric]) for metric in headline}  # fmt: skip
+    values[train["metric"]] = (SAMPLED_RATE if sampled and train["metric"] != order
+                               else train["out_of_fold"])  # fmt: skip
+    return {metric: UNDEFINED_OUT_OF_FOLD if value is None else value
+            for metric, value in values.items()}  # fmt: skip
+
+
+def _train_cells(headline: list[str], train: dict[str, float | str]) -> dict[str, str]:
+    """The model's train cell per headline metric, from `train_out_of_fold`'s `train`: its
+    number, or `not available` for a headline metric with a reason in its place or none."""
+    cells = {}
+    for metric in headline:
+        value = train.get(metric)
+        shown = NOT_AVAILABLE if value is None or isinstance(value, str) else plain_number(value)
+        cells[f"{metric} on {TRAIN_OUT_OF_FOLD}"] = shown
+    return cells
 
 
 def _estimate(row: dict) -> str:
@@ -365,8 +385,8 @@ def _page_features(features: dict) -> list:
 
 def _page_to_know(considerations: list[dict], sign_off: dict) -> list:
     """The first `PAGE_WARNINGS` considerations by stage and sentence (`text`, as a sentence),
-    how many more the card holds, who signed off and when (`NOT_REGISTERED` while the sign-off
-    is empty) and what the audit log decided on the signed features after it."""
+    how many more the card holds, who signed off and when (`ON_REGISTERED_COPY` while the
+    sign-off is empty) and what the audit log decided on the signed features after it."""
     shown = [{"stage": item["stage"], "warning": f"{item['text'][:1].upper()}{item['text'][1:]}."}
              for item in considerations[:PAGE_WARNINGS]]  # fmt: skip
     blocks = [style_table(pd.DataFrame(shown), caption="Warnings") if shown
@@ -374,7 +394,7 @@ def _page_to_know(considerations: list[dict], sign_off: dict) -> list:
     if len(considerations) > PAGE_WARNINGS:
         blocks.append(paragraph(f"{len(considerations) - PAGE_WARNINGS} more in the model card."))
     if not sign_off:
-        return [*blocks, paragraph(f"Signed off: {NOT_REGISTERED}.")]
+        return [*blocks, paragraph(ON_REGISTERED_COPY)]
     signed = (f"Signed off by {sign_off['signed_by']} on {sign_off['signed_at'][:10]} "
               f"(audit-log entry {sign_off['entry']}): {sign_off['reason']}")  # fmt: skip
     return [*blocks, paragraph(signed), *_later_decision_lines(sign_off["later_decisions"])]

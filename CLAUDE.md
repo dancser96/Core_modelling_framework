@@ -216,8 +216,8 @@ release 1.0 the procedure below applies in full (D-007 (c)).
   bake binary or single-period assumptions into
   data contracts, artifact schemas or output tables (an output column is `score`, not `propensity`).
 - **Domain- and entity-agnostic.** Domains (retail, SME, corporate) and entities (subsidiaries) are
-  configuration, never names in code. Data is never merged across entities, and a use case lists the
-  entities it applies to (D-034).
+  configuration, never names in code. Data is never merged across entities: a config names its one
+  entity, and so does the environment file (D-034).
 - **Standalone stages.** Target Factory, EDA, Feature Checks, Training, Evaluation, register /
   promote / deploy, Inference and Monitoring each run on their own from a config and write their own
   artifacts; EDA, Feature Checks, Evaluation and Monitoring also write a report (D-036). A stage
@@ -356,7 +356,7 @@ Each fact has **one owner doc**; every other doc links to it instead of repeatin
 | `docs/components/<c>.md` | One component or versioned artifact, in three levels: summary (≈ 4%), how it fits together (with the summary ≈ 20%), details; template in `docs/components/README.md` | committed | Working on it |
 | `docs/context/lessons.md` | Traps (T-nn) and lessons | committed | Before related code |
 | `docs/context/environment.md` | Versions and bank behaviour | committed | IO / dependencies |
-| `docs/guides/*.md` | How-tos: setup, a new user's first use case (`getting_started.md`), the move of a zip into the bank (`bank_move.md`), Claude Code workflow, skills & agents; a stage's questions and answers (`eda_fc_faq.md`, `modelling_faq.md`, `bank_build_faq.md`) | committed | As needed |
+| `docs/guides/*.md` | How-tos: setup, a new user's first use case (`getting_started.md`), the move of a zip into the bank (`bank_move.md`), the hashes and what a change reruns (`identities.md`, the one doc with diagrams), Claude Code workflow, skills & agents; a stage's questions and answers (`eda_fc_faq.md`, `modelling_faq.md`, `bank_build_faq.md`) | committed | As needed |
 | `worknotes/sync.md` | Sync page for the EDS and the Lead DS: what to review, open questions for both, recent developments | committed | Before each sync; `/brief` |
 | `worknotes/log.md` | Verbose trail behind the sync page | committed | When detail is needed |
 | `worknotes/handovers/<topic>.md` | One chat handover per topic (several in parallel) | committed | Only via `/resume <topic>` |
@@ -368,7 +368,7 @@ Each fact has **one owner doc**; every other doc links to it instead of repeatin
 | A turn that settled something or produced a finding | Append to `worknotes/log.md`, clear and short. The log keeps the last 7 working days; `/brief` deletes older entries (git keeps them) |
 | `/brief`, or the EDS asks | Refresh `worknotes/sync.md` (rules: `worknotes/README.md` → "Writing `sync.md` for the LDS"); never otherwise (D-072 (h)) |
 | A component's behaviour, interface or design changes | `docs/components/<component>.md` (Status, requirements, Interface, Open questions) |
-| A config field is added, changed or removed | `docs/components/config.md` + example in `conf/base/`; §2 procedure if breaking |
+| A config field is added, changed or removed | `docs/components/config.md` + both templates in `conf/base/` (the short one and the reference, in the same change, D-043 (e)) + the examples there; §2 procedure if breaking |
 | An artifact format changes (card, manifest, scores, ledger, registry, monitoring tables) | The owning component doc + the §2 procedure; run compat-guardian |
 | A public function is added or changed | `docs/architecture.md` → Public API |
 | A decision is made (pattern, dependency, lifecycle, naming) | `docs/decisions.md`: extend the set row it is heavily adjacent to, else a new row in the high-impact or the low-impact table; a superseding decision replaces the original row in place (same ID; no superseded rows are kept); the log holds every active decision in as few rows as reasonable. `docs/architecture.md` if structure changes |
@@ -426,7 +426,8 @@ and who reviewed what go to one place, the weekly log of `docs/UPDATES.md`; git 
 - `/trim-docs` reviews the loaded docs against this at each stage's close.
 
 **Style.** Verdict first, concise, integrated: edit text in place, don't append "update" sections.
-Flag anything unverified. No flowcharts or ASCII diagrams: they don't wrap on small screens. Use a
+Flag anything unverified. No flowcharts or ASCII diagrams: they don't wrap on small screens (the
+one exception is the guide to the hashes, D-072 (aa)). Use a
 numbered list for a flow, nested bullets for a tree and a narrow table for a mapping (D-072). No people's names (roles only) and no bank identifiers, including in
 `worknotes/`. Run the **doc-sync** skill at the end of every task; it scales with the task's size
 (§1 → Task sizes).

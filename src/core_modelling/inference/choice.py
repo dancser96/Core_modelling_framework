@@ -30,7 +30,6 @@ class Call:
     (`20261217T010203Z`) and `started` the UTC time the call started."""
 
     period: date
-    entity: str
     sources: dict[str, Source]
     from_batch: str | None
     started: datetime
@@ -81,7 +80,7 @@ def choose_versions(
             refusals.append(f"{use_case} {version}: {error}")
             continue
         item = Chosen(use_case, version, how, record, stored, f"{call.time}-{version}")
-        refusals += [f"{use_case} {version}: {reason}" for reason in _refusals(item, call)]
+        refusals += [f"{use_case} {version}: {reason}" for reason in _refusals(item, env)]
         chosen.append(item)
     refusals += _unknown_overrides(chosen, call)
     if refusals:
@@ -183,13 +182,16 @@ def _unknown_overrides(chosen: list[Chosen], call: Call) -> list[str]:
     ]
 
 
-def _refusals(chosen: Chosen, call: Call) -> list[str]:
-    """Why the chosen version cannot score this call: it is another entity's, a framework
-    version of another major or minor number registered it (patch versions are one), or, for a
-    reinference, another model than the stored batch's now sits under its name."""
+def _refusals(chosen: Chosen, env: EnvironmentConfig) -> list[str]:
+    """Why the chosen version cannot score this call: it is another entity's than the
+    environment file's, a framework version of another major or minor number registered it
+    (patch versions are one), or, for a reinference, another model than the stored batch's now
+    sits under its name."""
     record, reasons = chosen.record, []
-    if record["entity"] != call.entity:
-        reasons.append(f"it is entity {record['entity']}'s, the call scores {call.entity}")
+    if record["entity"] != env.entity:
+        reasons.append(
+            f"it is entity {record['entity']}'s, the environment file is entity {env.entity}'s"
+        )
     registered_with = record["framework_version"]
     if registered_with.split(".")[:2] != __version__.split(".")[:2]:
         reasons.append(
@@ -213,7 +215,7 @@ def print_choice(env: EnvironmentConfig, chosen: list[Chosen], call: Call) -> No
     lies for it."""
     origin = f", reinferred from call {call.from_batch}" if call.from_batch else ""
     print(
-        f"To score: period {call.period} for {call.entity}, call {call.time}{origin}; Python "
+        f"To score: period {call.period} for {env.entity}, call {call.time}{origin}; Python "
         f"steps on the {env.spark.python_on}"
     )
     for name, source in call.sources.items():

@@ -199,7 +199,7 @@ through it, as does `register`'s gate; Monitoring will when it is built. The con
    the entries of deleted, unregistered runs, so their numbers are free again: delete r001 to
    r006, tidy, and the next run of an empty use case is r001. A crashed run that wrote no entry
    and whose folder was deleted by hand leaves no trace, so its number may be given again too.
-   Inside the bank one data root is one entity, so the numbers run per use case and entity. The
+   A data root is one entity's area, so the numbers run per use case. The
    audit logs are read leniently for this (`audit_log.read_run_ids`: only each entry's
    `run_id`), so an entry a newer framework version wrote stops no Training; a file that is not
    JSON, or a `run_id` that is no run number, still fails, since a number in use must never be
@@ -251,7 +251,7 @@ Evaluation's `summary`, the states (`trained`, `evaluated`, `signed_off`), `regi
 version the run became, from the audit log's latest `register` entry of the run, empty when
 none; `show_run` prints it among the states), then `unreadable`,
 why this version cannot read the folder's `run.json`, or a trained run's bundle or manifest,
-empty when it can. Such a folder is listed for every entity and never breaks the listing. A
+empty when it can. Such a folder is listed all the same and never breaks the listing. A
 trained run's bundle is read by `_readable_bundle`, which recomputes the feature signature
 from `bundle.json`; it gives a reason, and the run is not signed off, for a bundle json that
 cannot be read, a manifest of another `manifest_schema_version` (naming `RECORD_FIX`), a
@@ -474,17 +474,17 @@ score_frame(bundle, frame, threads=None) -> pd.DataFrame         # public: margi
 score_rows(env, spark, folder, rows, keep, group=None) -> tuple[DataFrame, pd.DataFrame]  # scores, counts
 
 models_dir(env, cfg, *parts) -> str
-create_run(env, resolved, entity, analysis) -> str               # analysis: the EDA and Feature Checks run tokens
+create_run(env, resolved, analysis) -> str                       # analysis: the EDA and Feature Checks run tokens
 read_run(env, cfg, run) -> dict
 read_run_record(folder) -> dict                                  # fails with why and RECORD_FIX
-find_run(env, resolved, entity, run=None) -> tuple[str, list[str]]  # the run, the runs passed over
-list_runs(cfg, entity, env) -> pd.DataFrame                      # public; last column `unreadable`
-show_run(cfg, entity, env, run) -> str                           # public
-sign_off(cfg, entity, env, run, reason) -> Entry                 # public
-signing_entry(cfg, entity, env, run) -> Entry | None             # the sign-off covering the run
-register_entry(cfg, entity, env, run) -> Entry | None            # the run's latest register entry
-tidy_log(cfg, entity, env) -> list[Entry]                        # public; the kept entries
-record_sign_off(cfg, entity, env, *, run_id, signed_features, reason) -> Entry  # config/audit_log.py
+find_run(env, resolved, run=None) -> tuple[str, list[str]]       # the run, the runs passed over
+list_runs(cfg, env) -> pd.DataFrame                              # public; last column `unreadable`
+show_run(cfg, env, run) -> str                                   # public
+sign_off(cfg, env, run, reason) -> Entry                         # public
+signing_entry(cfg, env, run) -> Entry | None                     # the sign-off covering the run
+register_entry(cfg, env, run) -> Entry | None                    # the run's latest register entry
+tidy_log(cfg, env) -> list[Entry]                                # public; the kept entries
+record_sign_off(cfg, env, *, run_id, signed_features, reason) -> Entry  # config/audit_log.py
 
 open_run_folder(run_folder) -> RunFolder                         # run_artifacts.py: the contract
 read_training_tables(read, names) -> dict[str, pd.DataFrame]     # read: the RunFolder

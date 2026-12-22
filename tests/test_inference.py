@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from conftest import ENTITY, Registered, copy_version_as
+from conftest import Registered, copy_version_as
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -54,7 +54,7 @@ def _eligible_rows(
 ) -> tuple[int, int]:
     """The validation period's eligible rows of the run's panel, and those of them without a
     known label (Evaluation scores the labelled ones only)."""
-    panel, _, _ = build_panel(of.cfg, ENTITY, trained_env, spark)
+    panel, _, _ = build_panel(of.cfg, trained_env, spark)
     period = F.col("period") == of.cfg.time.validation_period
     counts = panel.where(period & (F.col("eligible") == 1)).agg(
         F.count(F.lit(1)).alias("rows"), F.count("target").alias("labelled")
@@ -144,7 +144,7 @@ def test_reinference_on_the_executors_gives_the_same_scores(
     on_executors = env.spark.model_copy(update={"python_on": "executors"})
     period = registered_card.cfg.time.validation_period
     again = run_inference(
-        env.model_copy(update={"spark": on_executors}), spark, period, ENTITY, from_batch=batch_id
+        env.model_copy(update={"spark": on_executors}), spark, period, from_batch=batch_id
     )
     assert list(again["use_case"]) == list(first["use_case"])
     assert list(again["version"]) == list(first["version"])
@@ -190,7 +190,7 @@ def test_a_failing_use_case_leaves_the_others_published_and_the_call_raising(
     env = registered_card.env.model_copy(update={"roots": roots})
     period = registered_card.cfg.time.validation_period
     with pytest.raises(ExceptionGroup, match=f"failed for {damaged} .published: {card}") as raised:
-        run_inference(env, spark, period, ENTITY, [card, damaged])
+        run_inference(env, spark, period, [card, damaged])
     assert len(raised.value.exceptions) == 1
     assert read_scores(env, spark, [card], period).count() > 0
     assert not (shared / damaged / "07_model_output").exists()
@@ -201,26 +201,28 @@ def test_choosing_the_versions_refuses_before_anything_is_scored(
     registered_card: Registered,
     scored_batch: tuple[EnvironmentConfig, pd.DataFrame],
 ) -> None:
-    """A run number where a version is expected, another entity, a source none of the versions
-    was trained on, a period that is no plain date, no use case named (None or empty), an
-    unknown or empty version, `versions` naming a use case the call does not score,
-    `from_batch` beside `use_cases`, a version that is no text, a use case named twice in two
-    cases and one with nothing registered stop the call; several refusals are named in one
-    error; and no batch is added."""
+    """A run number where a version is expected, another entity's environment file, a source
+    none of the versions was trained on, a period that is no plain date, no use case named
+    (None or empty), an unknown or empty version, `versions` naming a use case the call does
+    not score, `from_batch` beside `use_cases`, a version that is no text, a use case named
+    twice in two cases and one with nothing registered stop the call; several refusals are
+    named in one error; and no batch is added."""
     env, outcome = scored_batch
     card = registered_card.record["use_case"]
     period = registered_card.cfg.time.validation_period
     shared = Path(env.roots.shared.removeprefix("file://"))
     before = sorted(path.name for path in shared.rglob("scoring_batch_id=*"))
     with pytest.raises(ValueError, match="'r001' is a run number"):
-        run_inference(env, spark, period, ENTITY, [card], versions={card: "r001"})
-    with pytest.raises(ValueError, match="it is entity entity_a's, the call scores entity_b"):
-        run_inference(env, spark, period, "entity_b", [card])
+        run_inference(env, spark, period, [card], versions={card: "r001"})
+    other_entity = env.model_copy(update={"entity": "entity_b"})
+    other_file = "it is entity entity_a's, the environment file is entity entity_b's"
+    with pytest.raises(ValueError, match=other_file):
+        run_inference(other_entity, spark, period, [card])
     other = {"mistyped": {"format": "table", "table": "anything"}}
     with pytest.raises(ValueError, match="`sources` names mistyped"):
-        run_inference(env, spark, period, ENTITY, [card], sources=other)
+        run_inference(env, spark, period, [card], sources=other)
     with pytest.raises(TypeError, match="period is a date"):
-        run_inference(env, spark, pd.Timestamp(period), ENTITY, [card])
+        run_inference(env, spark, pd.Timestamp(period), [card])
     refused = [
         ({"use_cases": None}, "`use_cases` is None: name the use cases to score"),
         ({"use_cases": []}, r"`use_cases` is \[\]: name the use cases to score"),
@@ -234,9 +236,9 @@ def test_choosing_the_versions_refuses_before_anything_is_scored(
     ]
     for arguments, message in refused:
         with pytest.raises(ValueError, match=message):
-            run_inference(env, spark, period, ENTITY, **{"use_cases": [card], **arguments})
+            run_inference(env, spark, period, **{"use_cases": [card], **arguments})
     with pytest.raises(ValueError, match="'r001' is a run number") as raised:
-        run_inference(env, spark, period, ENTITY, [card, "cc_nothing"], versions={card: "r001"})
+        run_inference(env, spark, period, [card, "cc_nothing"], versions={card: "r001"})
     assert "cc_nothing has nothing registered" in str(raised.value)
     assert sorted(path.name for path in shared.rglob("scoring_batch_id=*")) == before
 
@@ -259,8 +261,8 @@ def test_an_unreadable_version_blocks_only_a_call_that_chooses_it(
     (models / "v002" / RECORD_FILE).write_text(json.dumps({**record, "added_later": None}))
     period = registered_card.cfg.time.validation_period
     with pytest.raises(ValueError, match=r"v002/registration.json.*carries \['added_later'\]"):
-        run_inference(env, spark, period, ENTITY, [card])
-    outcome = run_inference(env, spark, period, ENTITY, [card], versions={card: "v001"})
+        run_inference(env, spark, period, [card])
+    outcome = run_inference(env, spark, period, [card], versions={card: "v001"})
     assert list(outcome["version"]) == ["v001"] and list(outcome["outcome"]) == ["published"]
 
 
@@ -282,7 +284,7 @@ def test_a_reinference_whose_model_is_gone_is_refused(
     gone, now = "f" * 12, short(registered_card.record["model_hash"])
     period = registered_card.cfg.time.validation_period
     with pytest.raises(ValueError, match=f"by model {gone} and v001 is now model {now}"):
-        run_inference(env, spark, period, ENTITY, from_batch=batch_id)
+        run_inference(env, spark, period, from_batch=batch_id)
 
 
 def test_an_override_scores_and_is_recorded(
@@ -297,11 +299,11 @@ def test_an_override_scores_and_is_recorded(
     card = registered_card.record["use_case"]
     env = _copy_use_case(scored_batch[0], card, tmp_path)
     view = "spine_as_table"
-    read_source(spark, env, ENTITY, SPINE).createOrReplaceTempView(view)
+    read_source(spark, env, SPINE).createOrReplaceTempView(view)
     period = registered_card.cfg.time.validation_period
     try:
         outcome = run_inference(
-            env, spark, period, ENTITY, [card], sources={SPINE: {"format": "table", "table": view}}
+            env, spark, period, [card], sources={SPINE: {"format": "table", "table": view}}
         )
     finally:
         spark.catalog.dropTempView(view)
@@ -315,7 +317,7 @@ def test_an_override_scores_and_is_recorded(
 def test_the_cli_refuses_a_name_given_twice() -> None:
     """`infer` refuses a use case named twice in `--version`, and a source twice in `--source`,
     ignoring case, before anything is read: a dict would keep the last one without a word."""
-    call = ["infer", "cc", "--period", "2026-11-30", "--entity", ENTITY]
+    call = ["infer", "cc", "--period", "2026-11-30"]
     with pytest.raises(ValueError, match=r"--version names \['cc'\] more than once"):
         main([*call, "--version", "cc=v001", "--version", "CC=v002"])
     with pytest.raises(ValueError, match=r"--source names \['feed'\] more than once"):

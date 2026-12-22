@@ -53,6 +53,14 @@ COLUMN_INDEXED_PARAMETERS = (
     "forcedbins_filename", "ignored_features", "feature_weights", "first_feature_use_penalties",
     "per_object_feature_penalties", "per_float_feature_quantization",
 )  # fmt: skip
+# The model results report's views in its order, one row each in `evaluation/views/report.py`'s
+# `VIEWS`; the summary always renders, so `evaluation.skip_views` takes the others.
+REPORT_VIEWS = (
+    "summary", "metrics", "curves", "capture", "reliability", "score_distribution", "strata",
+    "importance", "beeswarm", "effects", "waterfalls", "sign_off", "search", "thresholds",
+    "effects_all", "pdp_ice", "validation_test_clients",
+)  # fmt: skip
+ALWAYS_VIEW = "summary"
 # The per-task modelling choices, plain data (D-050): the allowed values and the default of each.
 # `tasks.TASK_SPECS` carries them too; they live here because `tasks.py` imports pyspark and the
 # config package, so the schema cannot import it. Metric names are FLAML's where it has one (T9:
@@ -87,6 +95,17 @@ TASK_CHOICES: dict[str, dict] = {
         "calibration_default": "none",
     },
 }  # fmt: skip
+
+
+def check_entity_name(value: str) -> str:
+    """An entity's name, under the use case's name rule (`USE_CASE_PATTERN`); the config and the
+    environment file both check theirs with it."""
+    if not re.fullmatch(USE_CASE_PATTERN, value):
+        raise ValueError(
+            f"entity {value!r} may hold only letters, digits, underscores and hyphens, a "
+            "letter or digit first, e.g. 'entity_a'"
+        )
+    return value
 
 
 class StrictModel(BaseModel):
@@ -184,7 +203,7 @@ class SourceEntry(StrictModel):
 
 
 class Sources(StrictModel):
-    """An entity's logical sources, each a name or `{source, keys}`: the first feature source
+    """The use case's logical sources, each a name or `{source, keys}`: the first feature source
     is the governing spine, keyed by `data.keys`. A plain name stays a string in the dump, so
     the hashes of a config without own keys are unchanged."""
 
@@ -214,12 +233,6 @@ class Sources(StrictModel):
                 "the target against the features"
             )
         return self
-
-
-class Entity(StrictModel):
-    """One entity the use case applies to (D-034)."""
-
-    sources: Sources
 
 
 class Keys(StrictModel):
@@ -285,8 +298,10 @@ class RateBand(StrictModel):
 
 
 class Data(StrictModel):
-    """Keys, eligibility, target, split, rate band and the saved model input."""
+    """The logical sources, keys, eligibility, target, split, rate band and the saved model
+    input."""
 
+    sources: Sources
     keys: Keys
     eligibility: Eligibility = Eligibility()
     target: Target
@@ -781,6 +796,24 @@ class Training(StrictModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_search_space_names(self) -> "Training":
+        """Each name in a family's space is one the family's `fit` takes, the list Training's
+        `check_spaces` reads too (`model.families`), so a misspelt one fails at load, not after
+        EDA and Feature Checks. Run after the checks above, whose messages say more.
+
+        A non-empty `search_space` therefore imports the model libraries (lightgbm, xgboost,
+        catboost; about 2 s) at config load: the lists come from their `get_params()`. The import
+        sits inside the validator so a config without a space never loads them, and so the
+        config package imports no model code at module load."""
+        if not self.search_space:
+            return self
+        from core_modelling.model.families import check_params
+
+        for family, space in self.search_space.items():
+            check_params(family, space)
+        return self
+
 
 class Slices(StrictModel):
     """Metric slices at the top of the score ranking; either list may be empty."""
@@ -797,12 +830,30 @@ class Intervals(StrictModel):
 
 
 class Evaluation(StrictModel):
-    """Metric slices, the report's views to leave out and the intervals."""
+    """Metric slices, the report's views to leave out (any but the summary) and the intervals."""
 
     slices: Slices
-    # Any name for now: the view names are Evaluation's, which checks them when it is built.
     skip_views: list[str] = []
     intervals: Intervals = Intervals()
+
+    @field_validator("skip_views")
+    @classmethod
+    def _check_skip_views(cls, skip_views: list[str]) -> list[str]:
+        """The skipped views checked at load (`check_view_names`), not after a Training fit."""
+        return check_view_names(skip_views)
+
+
+def check_view_names(skip_views: list[str]) -> list[str]:
+    """Refuse an `evaluation.skip_views` name that is no view of the report (`REPORT_VIEWS`),
+    and the summary, which always renders; the message lists the names that can be skipped."""
+    valid = [name for name in REPORT_VIEWS if name != ALWAYS_VIEW]
+    wrong = [name for name in skip_views if name not in valid]
+    if wrong:
+        raise ValueError(
+            f"evaluation.skip_views names {wrong}, which cannot be skipped (the summary always "
+            f"renders); the views are {valid}"
+        )
+    return skip_views
 
 
 class Drift(StrictModel):
@@ -833,11 +884,11 @@ class UseCaseConfig(StrictModel):
     task: Literal["binary", "regression"]
     use_case: str
     domain: str
+    entity: str  # the one entity the config applies to; a second entity is a second config (D-034)
     product: str | None = None  # labels for the scores' consumers, outside the data definition
     activity: str | None = None
     automation_level: Literal["autonomous", "assisted"]
     decision: Decision
-    entities: dict[str, Entity] = Field(min_length=1)
     data: Data
     time: Time
     features: Features = Features()
@@ -857,6 +908,18 @@ class UseCaseConfig(StrictModel):
             raise ValueError(
                 "the inference section is gone: the version that scores is an argument of the "
                 "scoring call, never the config (D-143); delete the section"
+            )
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_entities(cls, data: object) -> object:
+        """Refuse the removed `entities` block by name: one config names one entity (D-034)."""
+        if isinstance(data, dict) and "entities" in data:
+            raise ValueError(
+                "the entities block is gone (0.8.0): a config names one entity, as `entity: "
+                "<name>` at the top beside use_case and domain, and its sources move to "
+                "data.sources; a use case on two entities is two config files (D-034)"
             )
         return data
 
@@ -966,6 +1029,13 @@ class UseCaseConfig(StrictModel):
                 "'fx-activation'"
             )
         return value
+
+    @field_validator("entity")
+    @classmethod
+    def _check_entity_name(cls, value: str) -> str:
+        """The use case's name rule: letters, digits, underscores and hyphens, a letter or digit
+        first."""
+        return check_entity_name(value)
 
 
 def _fill_task_nulls(cfg: UseCaseConfig) -> dict[str, object]:

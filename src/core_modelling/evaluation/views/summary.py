@@ -23,12 +23,14 @@ from core_modelling.evaluation.metrics.tables import (
     pooled_metrics,
 )
 from core_modelling.evaluation.views.core import (
+    METRIC_NAMES,
     few_events,
     interval_text,
     interval_texts,
     labelled_metrics,
 )
 from core_modelling.reporting.blocks import choices_block, headline, identity_values, warnings_block
+from core_modelling.reporting.card import NOT_AVAILABLE, TRAIN_OUT_OF_FOLD, train_out_of_fold
 from core_modelling.reporting.explain_charts import MIN_GROUP_ROWS
 from core_modelling.reporting.formats import plain_number
 from core_modelling.reporting.html import paragraph, style_table
@@ -38,6 +40,7 @@ from core_modelling.tasks import TASK_SPECS
 CHOICE_ROWS = ["automation_level", "task", "decision", "metric", "validation_period", "slices",
                "strata", "min_events", "replayed_to", "config_hash",
                "data_definition_hash"]  # fmt: skip
+NOT_REFITTED = f"{NOT_AVAILABLE}: no out-of-fold number for a baseline"  # a baseline's train cells
 
 
 def _baseline_text(baseline: Baseline) -> str:
@@ -142,10 +145,12 @@ def how_to_read(meta: dict, resolved: UseCaseConfig) -> list[str]:
 
 def _limits(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> str:
     """The limits of these numbers, one line each, as a list (evaluation.md "What the report
-    states"): Training's out-of-fold metric, train against test (a regression's train
-    concordance read on test's score cells, `in_sample_concordance_cells`), the test labels
-    people's feature decisions saw (D-030), the validation periods earlier runs scored when
-    there are any, the pooling note when it applies and the task's own statement
+    states"): why the baselines table's train (out-of-fold) numbers are optimistic (chosen by
+    Training's metric on the same folds; a regression's order metric is on rows there and on
+    score cells on test), with train's in-sample order metric, optimistic too, beside test's
+    (a regression's read on test's score cells, `in_sample_concordance_cells`), the test
+    labels people's feature decisions saw (D-030), the validation periods earlier runs scored
+    when there are any, the pooling note when it applies and the task's own statement
     (`summary_statement`) when it has one."""
     training, on_cells = meta["training"], meta["in_sample_concordance_cells"]
     order = TASK_SPECS[resolved.task]["order_metrics"][0]
@@ -154,11 +159,15 @@ def _limits(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig
     differs = tables["pooling"].loc[tables["pooling"]["differs"].astype(bool)]
     train = training["in_sample_concordance"] if on_cells is None else on_cells
     items = [
-        f"Training's out-of-fold {training['metric']}, {plain_number(training['out_of_fold'])}, "
-        "is optimistic: the features and the configuration were chosen on the same folds.",
-        f"Train {order} {plain_number(train)}, on the rows the model was fitted on"
-        + (" read on test's score cells" if on_cells is not None else "")
-        + f", against test {plain_number(pooled[('test', order)])}.",
+        f"The {TRAIN_OUT_OF_FOLD} numbers are optimistic: the features and the configuration were "
+        f"chosen on the same folds, by Training's {training['metric']}, where any calibration was "
+        "fitted too"
+        + (f"; their {order} is the mean of the folds on rows, where test's is read on score cells"
+           if on_cells is not None else "")
+        + f". Train's in-sample {order}, {plain_number(train)} on the rows the model was fitted on"
+        + (", read on test's score cells" if on_cells is not None else "")
+        + ", is optimistic too: the model has seen those rows; test's is "
+        f"{plain_number(pooled[('test', order)])}.",
         "People's feature decisions in EDA and Feature Checks saw test labels; the validation "
         "period is the one part they never saw." + _pooled_validation(pooled, order),
     ]  # fmt: skip
@@ -205,17 +214,33 @@ def _headline_numbers(metrics: pd.DataFrame, meta: dict, resolved: UseCaseConfig
     return numbers
 
 
-def baseline_table(baselines: pd.DataFrame) -> pd.DataFrame:
+def baseline_table(baselines: pd.DataFrame, train: dict[str, float | str]) -> pd.DataFrame:
     """The baselines comparison (one row per scorer, part and metric) as one row per scorer and
     one column per part and metric, in the table's order: the value with its interval, or the
-    reason a scorer cannot fill the cell."""
+    reason a scorer cannot fill the cell. Before the parts, one `TRAIN_OUT_OF_FOLD` column per
+    metric of `train` (`train_out_of_fold`, keyed by the names `baselines` carry) the table
+    holds (`_train_rows`)."""
     reasons = baselines["unavailable"].fillna("")
     cells = [r or t for r, t in zip(reasons, interval_texts(baselines, "value"), strict=True)]
-    long = baselines.assign(cell=cells, column=baselines["part"] + " " + baselines["metric"])
+    long = pd.concat([_train_rows(baselines, train), baselines.assign(cell=cells)])
+    long = long.assign(column=long["part"] + " " + long["metric"])
     wide = long.pivot(index="scorer", columns="column", values="cell")
-    wide = wide.reindex(index=list(dict.fromkeys(long["scorer"])),
+    wide = wide.reindex(index=list(dict.fromkeys(baselines["scorer"])),
                         columns=list(dict.fromkeys(long["column"])))  # fmt: skip
     return wide.rename_axis(index=None, columns=None).reset_index(names="scorer")
+
+
+def _train_rows(baselines: pd.DataFrame, train: dict[str, float | str]) -> pd.DataFrame:
+    """The train cells as rows of the comparison (part `TRAIN_OUT_OF_FOLD`, a `cell` each), for
+    every scorer and metric of `train` that test's rows hold: the model's number, or `not
+    available: ` and the reason `train` gives in its place; a baseline's `NOT_REFITTED`."""
+    rows = baselines.loc[baselines["part"].eq(PARTS[0]) & baselines["metric"].isin(train)]
+    cells = []
+    for scorer, metric in zip(rows["scorer"], rows["metric"], strict=True):
+        value = train[metric]
+        model = f"{NOT_AVAILABLE}: {value}" if isinstance(value, str) else plain_number(value)
+        cells.append(model if scorer == "model" else NOT_REFITTED)
+    return rows.assign(part=TRAIN_OUT_OF_FOLD, cell=cells)
 
 
 def _warnings_blocks(meta: dict) -> list:
@@ -227,11 +252,14 @@ def _warnings_blocks(meta: dict) -> list:
 
 def summary_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 1: what was evaluated and chosen (D-032), the headline numbers with their intervals,
-    the model beside each baseline, the limits of these numbers and the warnings: Evaluation's
-    and Training's."""
+    the model beside each baseline (with the one-page card's train out-of-fold numbers,
+    `train_out_of_fold`), the limits of these numbers and the warnings: Evaluation's and
+    Training's."""
     numbers = _headline_numbers(tables["metrics"], meta, resolved)
+    train = train_out_of_fold(meta["training"], resolved.task, meta["training_keep_fraction"])
+    named = {METRIC_NAMES.get(metric, metric): value for metric, value in train.items()}
     comparison = style_table(
-        baseline_table(labelled_metrics(tables["baselines"], meta["row_loss"])),
+        baseline_table(labelled_metrics(tables["baselines"], meta["row_loss"]), named),
         caption="The model beside each baseline, each value with its interval; no pass or fail",
     )
     return [

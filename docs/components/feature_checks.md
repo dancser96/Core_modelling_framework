@@ -33,7 +33,7 @@ zeros; null concordance ≥ 0.55; PSI from 0.10 to below 0.25; new levels ≥ 1%
 ≥ 0.90. No check skips a feature for low support: a finding's detail says when its value is not
 significant at its support.
 
-**Run it:** `run_feature_checks(cfg, entity, env, spark)`, `python -m core_modelling run <config>
+**Run it:** `run_feature_checks(cfg, env, spark)`, `python -m core_modelling run <config>
 --stages eda feature_checks` or notebook `03_feature_checks.ipynb`; settle flags with
 `record_decision(..., keep=[...], findings=[...])` or `decide --keep … --findings …`.
 
@@ -68,7 +68,8 @@ significant at its support.
 
 ### How one run flows
 1. Resolve the config: the config plus the audit log replayed (D-125); an unknown
-   `feature_checks` parameter fails at load.
+   `feature_checks` parameter fails at load. Check the column names it holds against the known
+   candidates ([config](config.md#phase-2-requirements), requirement 7).
 2. Read `eda/` and the ledger for the data-definition hash; refuse, naming EDA, on a missing
    artifact, a settings-digest mismatch or a ledger from another EDA run.
 3. Gather the steps' inputs (`check_inputs`): the read candidates, EDA's tables, the compared
@@ -134,7 +135,7 @@ is the commit marker, D-136).
    excludes it." Testable: `resolve_features` returns candidates − lineage − unsupported −
    excluded − held, and a held feature is still a ledger row and a candidate.
 5. **Thresholds are the same at both levels** (D-132); every threshold is a loggable leaf with its
-   default explained in `TEMPLATE.yml`; an unknown parameter fails at load.
+   default explained in `TEMPLATE_reference.yml`; an unknown parameter fails at load.
 6. **Population** (`CLAUDE.md` §4.4, D-030): every eligible client of the window, labels included,
    before the client split; the person's decisions here have therefore seen test labels, which
    the model results report states. **Nothing reads the validation period**: it is never a
@@ -233,8 +234,8 @@ refused. What a step cannot compute is decided before computing (D-035) and goes
 `tables/unavailable` (`feature, finding, reason`): "not available: …" when no value can exist;
 it is not a finding. "Window" means the window periods' cells pooled (the `*_window` ledger
 columns). A concordance per period or lagged is taken in the window's direction
-(`raw_sign_window`), so a flip reads below 0.5. Every default below is also a template leaf
-(D-137). How each statistic is computed: [EDA](eda.md).
+(`raw_sign_window`), so a flip reads below 0.5. Every default below is also a leaf of the reference
+template (D-137). How each statistic is computed: [EDA](eda.md).
 
 **Support never skips a check** (the EDS's Q540). Every check computes on the support there is;
 only a value that cannot exist (no labelled row on a side, no events, one target value) is "not
@@ -576,9 +577,9 @@ Feature Checks relies on:
   `decisions.proposed_decisions`): one row per open flag finding, in table order, with its features
   (sorted), this run's value of each (none where this run did not raise it: open from an earlier run
   or a skipped step), the threshold, the finding's text and two call texts to copy, the verb left to
-  the person (no suggested verb): `record_decision(CONFIG, entity="…", keep=[…],
+  the person (no suggested verb): `record_decision(CONFIG, keep=[…],
   findings=["<step>.<finding>"], reason="<why>", env_path=ENVIRONMENT)` and `record_decision(CONFIG,
-  entity="…", exclude=[…], reason="<why>", evidence=["feature_checks: <step>.<finding>"],
+  exclude=[…], reason="<why>", evidence=["feature_checks: <step>.<finding>"],
   env_path=ENVIRONMENT)`. Both list every feature of the finding, and each call takes any subset of
   them (keep some, exclude others, leave the rest held), as the calls' header comment says. A keep
   names its finding in `findings`, which scopes it; an exclude is unconditional, so its evidence
@@ -749,7 +750,7 @@ against the ground truth"); in short:
   - `decisions.py`: from findings to the log and the review.
     - `flag_entries(findings: pd.DataFrame, entries: list[Entry], steps: list[str]) ->
       list[dict]`: the `flag` entries this run writes (changed sets only; empty sets close).
-    - `proposed_decisions(findings: pd.DataFrame, open_flags: dict[str, list[str]], entity: str)
+    - `proposed_decisions(findings: pd.DataFrame, open_flags: dict[str, list[str]])
       -> pd.DataFrame` (`REVIEW_COLUMNS`).
     - `held_summary(ledger: pd.DataFrame, open_flags: dict[str, list[str]], findings:
       pd.DataFrame) -> pd.DataFrame` (`HELD_COLUMNS`: `feature, kind, findings, flag_values,
@@ -757,7 +758,7 @@ against the ground truth"); in short:
   - `report.py`: `build_views(tables, concordance_per_period, meta, resolved, ledger, held,
     decisions) -> dict` (`concordance_per_period` EDA's table),
     `report_sections(views) -> list[tuple[str, list]]`.
-  - `run.py`: `run_feature_checks(cfg, entity, env, spark) -> StageResult`.
+  - `run.py`: `run_feature_checks(cfg, env, spark) -> StageResult`.
 - `core_modelling/config/replay.py`: `open_flags(entries: list[Entry]) -> dict[str, list[str]]`,
   `held_features(entries: list[Entry]) -> list[str]`.
 - `core_modelling/ledger.py`: `resolve_features(ledger: pd.DataFrame, resolved: UseCaseConfig) ->
@@ -785,14 +786,14 @@ the hold-out being the stage's correctness core; then `decisions.py`; then `find
 `report.py`.
 
 ### Interface
-- **Public:** `run_feature_checks(cfg, entity, env, spark) -> StageResult` (D-137; resolves the
+- **Public:** `run_feature_checks(cfg, env, spark) -> StageResult` (D-137; resolves the
   config itself; `spark` is kept only because every stage function in `STAGES` has the one shape
   `run` loops over, Q422, and is never used); `StageResult(tables, ledger, log, meta, paths, views,
   frame, config)`, `frame` is `None` here (nothing is collected). Listed in
   [architecture](../architecture.md#public-api).
 - **CLI:** `python -m core_modelling run <configs> --stages eda feature_checks` (over every
   config; the asked stages run in `STAGES` order whatever order they are given in); `python -m
-  core_modelling decide <config> --entity … --keep f1 f2 --findings leakage.too_strong --reason
+  core_modelling decide <config> --keep f1 f2 --findings leakage.too_strong --reason
   "…"`.
 - **Config** (`feature_checks:`, a mapping with one typed model per step; every leaf loggable at
   stage `feature_checks`; [config](config.md) owns the schema):

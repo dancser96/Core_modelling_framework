@@ -37,7 +37,6 @@ from core_modelling.sources import KEYS, feature_source_names
 
 def build_scoring_rows(
     resolved: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
     period: date,
@@ -63,23 +62,23 @@ def build_scoring_rows(
       (`tagged_1`) count each modelling filter alone;
     - `eligible_rows`: the rows of the period every filter passes (all the spine's rows of the
       period when no filter is declared)."""
-    spec = _check_entity_and_period(resolved, entity, period)
+    spec = _check_period(resolved, period)
     overrides = sources or {}
-    read_env = _environment_for_call(env, entity, overrides)
-    panel, joined = join_feature_sources(resolved, entity, read_env, spark)
+    read_env = _environment_for_call(env, overrides)
+    panel, joined = join_feature_sources(resolved, read_env, spark)
     _check_period_held(joined, period, spec)
     panel = panel.where(F.col("period") == period)
     rows, matched_share = _join_counts(panel, joined)
     panel = panel.drop(*[source.marker for source in joined if source.marker])
-    features = feature_source_names(resolved, entity)
+    features = feature_source_names(resolved)
     # the read side's target fields as the panel's meta records them, so the drops are the same
-    targets = {resolved.use_case: read_side_target(resolved, entity)}
+    targets = {resolved.use_case: read_side_target(resolved)}
     panel, _, read, _ = apply_read_side(panel, targets, resolved.use_case, features)
     panel, eligibility_log = apply_eligibility(panel, resolved.data.eligibility, spec)
     steps = _eligibility_steps(panel, eligibility_log, modelling_tags(resolved))
     _check_eligible_rows(steps, period, spec)
     log = {
-        "sources": _sources_log(read_env, entity, joined, overrides),
+        "sources": _sources_log(read_env, joined, overrides),
         "rows": rows,
         "matched_share": matched_share,
         "eligibility": steps,
@@ -89,14 +88,10 @@ def build_scoring_rows(
     return panel.where(F.col("eligible") == 1).select(*columns), log
 
 
-def _check_entity_and_period(resolved: UseCaseConfig, entity: str, period: date) -> Period:
-    """The config's period spec, once the config lists `entity` and `period` is a period's last
+def _check_period(resolved: UseCaseConfig, period: date) -> Period:
+    """The config's period spec, once `period` is a period's last
     day as a `datetime.date` (the form the framework holds a period in), else the error names
     the right value or type."""
-    if entity not in resolved.entities:
-        raise ValueError(
-            f"unknown entity {entity!r}: the version's config has {sorted(resolved.entities)}"
-        )
     if type(period) is not date:  # a datetime passes the last-day check, then matches no period
         raise TypeError(
             f"period must be a datetime.date, not {type(period).__name__} ({period!r}): a "
@@ -111,16 +106,16 @@ def _check_entity_and_period(resolved: UseCaseConfig, entity: str, period: date)
     return spec
 
 
-def _environment_for_call(env: EnvironmentConfig, entity: str, sources: dict) -> EnvironmentConfig:
+def _environment_for_call(env: EnvironmentConfig, sources: dict) -> EnvironmentConfig:
     """`env` with each of `sources` (`{logical name: physical entry}`) in place of the
-    environment file's entry for `entity`, for this call alone: an entry is validated as a
-    `Source`, and a logical name the file lacks for `entity` is refused naming the known ones
+    environment file's entry, for this call alone: an entry is validated as a
+    `Source`, and a logical name the file lacks is refused naming the known ones
     (`find_source`)."""
     if not sources:
         return env
     replaced = {}
     for name, entry in sources.items():
-        find_source(env, entity, name)  # an unknown entity or name fails naming the known ones
+        find_source(env, name)  # an unknown name fails naming the known ones
         try:
             replaced[name] = Source.model_validate(entry)
         except ValidationError as error:
@@ -128,8 +123,7 @@ def _environment_for_call(env: EnvironmentConfig, entity: str, sources: dict) ->
                 f"sources[{name!r}] is not a physical source ({{format: table, table: <name>}} "
                 f"or {{format: parquet, path: <path>}}): {error}"
             ) from error
-    entries = {**env.sources[entity], **replaced}
-    return env.model_copy(update={"sources": {**env.sources, entity: entries}})
+    return env.model_copy(update={"sources": {**env.sources, **replaced}})
 
 
 def _check_period_held(joined: list[JoinedSource], period: date, spec: Period) -> None:
@@ -166,7 +160,7 @@ def _join_counts(
 
 
 def _sources_log(
-    env: EnvironmentConfig, entity: str, joined: list[JoinedSource], overrides: dict
+    env: EnvironmentConfig, joined: list[JoinedSource], overrides: dict
 ) -> dict[str, dict]:
     """Per feature source, in the join's order: its physical entry as read (`Source`'s fields),
     `overridden` (whether the call's `sources` named it) and its read log's `period_tag` and
@@ -175,7 +169,7 @@ def _sources_log(
     for source in joined:
         name = source.log["source"]
         entries[name] = {
-            **find_source(env, entity, name).model_dump(mode="json"),
+            **find_source(env, name).model_dump(mode="json"),
             "overridden": name in overrides,
             "period_tag": source.log["period_tag"],
             "id_type": source.log["id_type"],

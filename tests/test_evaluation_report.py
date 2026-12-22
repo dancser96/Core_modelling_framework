@@ -3,6 +3,7 @@ tables, the skip-views check on a config, and the rendered page of the card run 
 regression variant (Spark, through the session's `evaluated_card` and `evaluated_regression`).
 """
 
+import re
 from collections.abc import Callable
 from html import escape
 
@@ -15,9 +16,11 @@ from pandas.io.formats.style import Styler
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import COLUMNS
+from core_modelling.config.schema import ALWAYS_VIEW
 from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS, slice_wording
 from core_modelling.evaluation.metrics.tables import headline_names, metric_key, pooled_metrics
 from core_modelling.evaluation.views.core import (
+    METRIC_NAMES,
     _period_rows,
     _strata_columns_note,
     capture_view,
@@ -29,20 +32,21 @@ from core_modelling.evaluation.views.core import (
     wide_metrics,
 )
 from core_modelling.evaluation.views.report import (
-    ALWAYS,
     NO_CLASSES,
     VIEWS,
-    check_skip_views,
     render_views,
     report_views,
 )
 from core_modelling.evaluation.views.summary import (
+    NOT_REFITTED,
+    _limits,
     _pooled_validation,
     _warnings_blocks,
     baseline_table,
     how_to_read,
 )
 from core_modelling.reporting.blocks import warnings_block
+from core_modelling.reporting.card import SAMPLED_RATE, TRAIN_OUT_OF_FOLD, train_out_of_fold
 from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.theme import THEME
 from core_modelling.statistics.score_cells import PARTS
@@ -88,7 +92,7 @@ def test_a_displayed_header_spells_out_an_abbreviated_metric() -> None:
     rows = pd.DataFrame({"scorer": ["model"] * 2, "part": ["test", "validation"],
                          "metric": ["ap", "ap"], "value": [0.5, 0.4], "low": [0.4, 0.3],
                          "high": [0.6, 0.5], "unavailable": ["", ""]})  # fmt: skip
-    assert list(baseline_table(labelled_metrics(rows, None)).columns) == [
+    assert list(baseline_table(labelled_metrics(rows, None), {}).columns) == [
         "scorer", "test average precision", "validation average precision",
     ]  # fmt: skip
     assert rows["metric"].tolist() == ["ap", "ap"]
@@ -179,11 +183,68 @@ def test_baseline_table_shows_a_reason_where_a_baseline_cannot_fill_a_cell() -> 
         "high": [0.9, 0.8, float("nan"), float("nan")],
         "unavailable": ["", "", reason, reason],
     })  # fmt: skip
-    table = baseline_table(baselines)
+    table = baseline_table(baselines, {})
     assert table["scorer"].tolist() == ["model", "population_base_rate"]
     assert list(table.columns) == ["scorer", "test roc_auc", "validation roc_auc"]
     assert table.loc[0, "test roc_auc"] == "0.8 (0.7 to 0.9)"
     assert table.loc[1, "validation roc_auc"] == reason
+
+
+def _comparison(scorers: list[str], metrics: list[str]) -> pd.DataFrame:
+    """Baselines comparison rows, every scorer on every part and metric at 0.5 (0.4 to 0.6)."""
+    rows = [(s, p, m) for s in scorers for p in PARTS for m in metrics]
+    return pd.DataFrame(rows, columns=["scorer", "part", "metric"]).assign(
+        value=0.5, low=0.4, high=0.6, unavailable=""
+    )
+
+
+@pytest.mark.parametrize(
+    ("task", "metrics", "keep_fraction", "declared"),
+    [("binary", ["log_loss", "roc_auc", "ap"], None, "0.25"),
+     ("binary", ["log_loss", "roc_auc", "ap"], 0.2, f"not available: {SAMPLED_RATE}"),
+     ("regression", ["rmse", "concordance"], None, "0.25")],
+)  # fmt: skip
+def test_the_baseline_tables_train_columns_hold_the_cards_out_of_fold_numbers(
+    task: str, metrics: list[str], keep_fraction: float | None, declared: str
+) -> None:
+    """One train (out-of-fold) column per metric Training holds, before the parts, with the
+    one-page card's numbers on the model's row (the declared metric's reason in its place when
+    the train split was sampled) and every baseline's cell a reason; no column for a metric
+    Training holds no number of (average precision), and never the in-sample number."""
+    trained = {"metric": metrics[0], "out_of_fold": 0.25, "out_of_fold_concordance": 0.875,
+               "in_sample_concordance": 0.9375}  # fmt: skip
+    rows = _comparison(["model", "single_feature"], metrics)
+    named = labelled_metrics(rows, None)
+    train = train_out_of_fold(trained, task, keep_fraction)
+    table = baseline_table(named, {METRIC_NAMES.get(m, m): v for m, v in train.items()})
+    names = list(dict.fromkeys(named["metric"]))
+    trains = [f"{TRAIN_OUT_OF_FOLD} {name}" for name in names[:2]]
+    parts = [f"{part} {name}" for part in PARTS for name in names]
+    assert list(table.columns) == ["scorer", *trains, *parts]
+    model, baseline = table.iloc[0], table.iloc[1]
+    assert model[f"{TRAIN_OUT_OF_FOLD} {names[0]}"] == declared
+    assert model[f"{TRAIN_OUT_OF_FOLD} {names[1]}"] == "0.875"
+    assert baseline[f"{TRAIN_OUT_OF_FOLD} {names[0]}"] == NOT_REFITTED
+    assert "0.9375" not in table.to_string()
+
+
+def test_the_limits_give_the_out_of_fold_optimism_and_the_in_sample_number_in_one_line(
+    cc_config: UseCaseConfig,
+) -> None:
+    """The first line says the train (out-of-fold) numbers are optimistic and gives train's
+    in-sample order metric beside test's; the decisions line and the task's statement follow."""
+    metrics = _metric_rows([(part, "pooled", "roc_auc", value, 0.6, 0.8, 80.0, False)
+                            for part, value in (("test", 0.75), ("validation", 0.7))])  # fmt: skip
+    tables = {"metrics": metrics, "pooling": pd.DataFrame(columns=["part", "metric", "differs"])}
+    training = {"metric": "log_loss", "out_of_fold": 0.25, "in_sample_concordance": 0.9375}
+    meta = {"training": training, "in_sample_concordance_cells": None,
+            "earlier_validations": [], "validation_period": "2025-09"}  # fmt: skip
+    items = re.findall(r"<li>(.*?)</li>", _limits(tables, meta, cc_config))
+    assert len(items) == 3
+    assert TRAIN_OUT_OF_FOLD in items[0] and "optimistic" in items[0]
+    assert "Training&#x27;s log_loss" in items[0] and "score cells" not in items[0]
+    assert "in-sample roc_auc, 0.9375" in items[0] and "test&#x27;s is 0.75" in items[0]
+    assert items[1].startswith("People&#x27;s feature decisions")
 
 
 def test_threshold_rows_take_the_first_bin_reaching_each_depth_once() -> None:
@@ -193,18 +254,6 @@ def test_threshold_rows_take_the_first_bin_reaching_each_depth_once() -> None:
                            "threshold": [0.9, 0.5, 0.2, 0.0]})  # fmt: skip
     picked = threshold_rows(curves, (0.01, 0.05, 0.1, 0.5))
     assert picked["depth"].tolist() == [0.05, 0.2, 0.6]
-
-
-@pytest.mark.parametrize("name", ["no_such_view", ALWAYS])
-def test_check_skip_views_refuses_an_unknown_name_and_the_summary(
-    cc_config: UseCaseConfig, name: str
-) -> None:
-    """A name that is no view, and the summary, are refused with the names that can be
-    skipped."""
-    with pytest.raises(ValueError, match="the views are") as refused:
-        check_skip_views(with_evaluation(cc_config, skip_views=[name]))
-    assert "metrics" in str(refused.value)
-    check_skip_views(with_evaluation(cc_config, skip_views=["metrics", "pdp_ice"]))
 
 
 def test_period_rows_put_test_periods_then_validation_then_pooled_then_the_mean() -> None:
@@ -298,7 +347,7 @@ def test_a_new_view_is_one_row_of_the_views(
     row = {"title": "A new view", "section": "extended", "view": lambda *_: []}
     monkeypatch.setitem(VIEWS, "new_view", row)
     meta = SMALL_META
-    views = {ALWAYS: [paragraph("the summary")], "new_view": [paragraph("shown")]}
+    views = {ALWAYS_VIEW: [paragraph("the summary")], "new_view": [paragraph("shown")]}
     log = [{"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}]
     page = render_views(views, meta, cc_config, log, NO_DECISIONS)
     assert page.index(">Extended</h") < page.index(">A new view</h") < page.index(">Appendix</h")
@@ -310,7 +359,7 @@ def test_the_page_ends_with_the_appendix(cc_config: UseCaseConfig) -> None:
     meta = SMALL_META
     collect = {"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}
     log = [{"step": "join", "source": "spine"}, collect]
-    views = {ALWAYS: [paragraph("the summary")]}
+    views = {ALWAYS_VIEW: [paragraph("the summary")]}
     page = render_views(views, meta, cc_config, log, NO_DECISIONS)
     for heading in ("Appendix", "How to read", "Resolved config", "Audit log", "Collected frames",
                     "Timings"):  # fmt: skip

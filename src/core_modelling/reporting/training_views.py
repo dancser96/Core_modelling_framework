@@ -384,7 +384,7 @@ def training_views(
     final = run_ledger.loc[run_ledger["selected"], "feature"].tolist()
     sample = tables["explanation_sample"]
     contributions = sample_contributions(sample, final)
-    entity, trained = resolved.housekeeping["entity"], manifest["written_at"][:10]
+    entity, trained = resolved.entity, manifest["written_at"][:10]
     model = f"Model {short(manifest['model_hash'])} of {resolved.use_case} on {entity}"
     return {
         "opening": paragraph(

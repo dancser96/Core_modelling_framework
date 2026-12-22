@@ -5,7 +5,7 @@ Everything in this folder except this README is ignored by git, and no zip carri
   `conf/base/environment.example.yml` and filled in with that example's keys: the Spark
   settings and where scoring's Python steps run, the roots (`roots.data`, the workspace's disk;
   `roots.shared`, where registered versions and scores go), the physical table or path of each
-  logical source per entity, the collect budget, the model libraries' threads and the scores'
+  logical source of its one entity, the collect budget, the model libraries' threads and the scores'
   names. Every key: `docs/components/environment.md`;
 - **a user's own use-case configs**, such as a copy of an example to try a change without
   editing it (`conf/base/README.md`).

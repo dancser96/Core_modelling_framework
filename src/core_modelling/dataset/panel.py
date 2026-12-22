@@ -2,7 +2,7 @@
 one use case (D-129, D-131).
 
 `load_panel` takes configs sharing one data definition (the same feature sources, keys, model
-input and period). It reads every source of the entity through `read_keyed_source`, left-joins
+input and period). It reads every feature source through `read_keyed_source`, left-joins
 the other feature sources to the spine on the keys, then each config's targets (`load_targets`,
 built over the whole target source, never a window of it) as `target_<use_case>`, and keeps the
 periods from the earliest observation window's first to the spine's last. That panel, the
@@ -29,7 +29,12 @@ from pyspark.sql import functions as F
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import HASH_VERSION, data_definition_hash, target_spec_hash
 from core_modelling.dataset.contract import check_contract
-from core_modelling.dataset.eligibility import apply_eligibility, modelling_tags, resolve_candidates
+from core_modelling.dataset.eligibility import (
+    apply_eligibility,
+    check_patterns_match,
+    modelling_tags,
+    resolve_candidates,
+)
 from core_modelling.dataset.split import assign_split
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.periods import Period, label_by_period, period_spec
@@ -64,19 +69,19 @@ def target_column(use_case: str) -> str:
     return f"target_{use_case.lower()}"
 
 
-def join_definition(cfg: UseCaseConfig, entity: str) -> dict:
+def join_definition(cfg: UseCaseConfig) -> dict:
     """The definition a panel is joined from, as the model input's sidecar records it: the
     feature sources, the keys, the period. The configs of one model input share it, and a reader
     of the saved table must have it too."""
     return {
-        "sources": {"features": feature_sources_dump(cfg, entity)},
+        "sources": {"features": feature_sources_dump(cfg)},
         "keys": cfg.data.keys.model_dump(),
         "period": cfg.time.period,
     }
 
 
 def load_panel(
-    cfgs: list[UseCaseConfig], entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, list[dict], dict]:
     """Three results:
     - the panel, a lazy Spark frame with one row per spine row (`unit_id, period`) from the
@@ -87,10 +92,10 @@ def load_panel(
       use case (`targets`) its target's column, spec hash, lineage, source, windows and null
       share.
     """
-    _check_shared_definition(cfgs, entity)
+    _check_shared_definition(cfgs)
     spec = period_spec(cfgs[0])
-    panel, joined = _join_sources(cfgs, entity, env, spark)
-    panel, joined, targets = _join_targets(panel, joined, cfgs, entity, env, spark)
+    panel, joined = _join_sources(cfgs, env, spark)
+    panel, joined, targets = _join_targets(panel, joined, cfgs, env, spark)
     first = min(cfg.time.observation_window.first for cfg in cfgs)
     last = joined[0].log["periods"][-1]
     panel = panel.where(F.col("period").between(first, last))
@@ -99,7 +104,7 @@ def load_panel(
         targets[use_case]["null_in_window_share"] = share
     meta = {
         "hash_version": HASH_VERSION,
-        **join_definition(cfgs[0], entity),
+        **join_definition(cfgs[0]),
         "periods": {"first": spec.label(first), "last": spec.label(last)},
         "targets": targets,
     }
@@ -108,9 +113,9 @@ def load_panel(
     return panel.drop(*transient), entries, meta
 
 
-def _check_shared_definition(cfgs: list[UseCaseConfig], entity: str) -> None:
-    """The use cases are distinct ignoring case and every config lists `entity` and declares the
-    same join definition (`join_definition`) and model input, else the two use cases and the
+def _check_shared_definition(cfgs: list[UseCaseConfig]) -> None:
+    """The use cases are distinct ignoring case and every config is of one entity and declares
+    the same join definition (`join_definition`) and model input, else the use cases and the
     field are named."""
     if not cfgs:
         raise ValueError("load_panel needs at least one config")
@@ -122,21 +127,21 @@ def _check_shared_definition(cfgs: list[UseCaseConfig], entity: str) -> None:
             "case-insensitive, so target_X and target_x would collide); repeated: "
             f"{repeated}"
         )
-    for cfg in cfgs:
-        if entity not in cfg.entities:
-            raise ValueError(
-                f"unknown entity {entity!r}: the config {cfg.use_case!r} has {sorted(cfg.entities)}"
-            )
+    entities = {cfg.use_case: cfg.entity for cfg in cfgs}
+    if len(set(entities.values())) > 1:
+        raise ValueError(
+            f"the configs are of different entities, {entities}; one model input holds one entity"
+        )
     first = cfgs[0]
-    shared = {**join_definition(first, entity), "model_input": first.data.model_input}
+    shared = {**join_definition(first), "model_input": first.data.model_input}
     paths = {  # where a person changes each field: the config's path, not the sidecar's key
-        "sources": f"entities.{entity}.sources.features",
+        "sources": "data.sources.features",
         "keys": "data.keys",
         "period": "time.period",
         "model_input": "data.model_input",
     }
     for cfg in cfgs[1:]:
-        mine = {**join_definition(cfg, entity), "model_input": cfg.data.model_input}
+        mine = {**join_definition(cfg), "model_input": cfg.data.model_input}
         for field, value in shared.items():
             if mine[field] != value:
                 raise ValueError(
@@ -147,20 +152,20 @@ def _check_shared_definition(cfgs: list[UseCaseConfig], entity: str) -> None:
 
 
 def join_feature_sources(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, list[JoinedSource]]:
-    """`entity`'s feature sources joined, lazily, as the panel and the scoring rows both join
+    """The feature sources joined, lazily, as the panel and the scoring rows both join
     them: one row per spine row (`unit_id, period`, every period the spine holds), the spine's
     columns, then each other feature source left-joined on the keys with its `_from_<source>`
     marker column (True where it matched). Every source is read through `read_keyed_source`.
     Also the joined sources in order, the spine first. A column two feature sources share fails
     loud."""
-    entries = cfg.entities[entity].sources.features
-    panel, spine_log = read_keyed_source(cfg, entity, entries[0], env, spark)
+    entries = cfg.data.sources.features
+    panel, spine_log = read_keyed_source(cfg, entries[0], env, spark)
     joined = [JoinedSource(spine_log, None, "spine")]
     for entry in entries[1:]:
         name = source_name(entry)
-        source, log = read_keyed_source(cfg, entity, entry, env, spark)
+        source, log = read_keyed_source(cfg, entry, env, spark)
         _check_no_shared_column(panel, source, name)
         marker = f"_from_{name}"
         panel = panel.join(source.withColumn(marker, F.lit(True)), KEYS, "left")
@@ -169,13 +174,13 @@ def join_feature_sources(
 
 
 def _join_sources(
-    cfgs: list[UseCaseConfig], entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, list[JoinedSource]]:
     """The first config's feature sources joined (`join_feature_sources`), with the spine
     checked to cover the earliest window's first period to the latest of the configs' last
     labelled periods (`last_labelled_period`) and each other source's missing periods in that
     range noted (`_note_missing_periods`)."""
-    panel, joined = join_feature_sources(cfgs[0], entity, env, spark)
+    panel, joined = join_feature_sources(cfgs[0], env, spark)
     # A gap would drop a period of rows quietly; a validation period must exist to be scored.
     first = min(c.time.observation_window.first for c in cfgs)
     last, field = max((last_labelled_period(c) for c in cfgs), key=lambda reach: reach[0])
@@ -202,7 +207,6 @@ def _join_targets(
     panel: DataFrame,
     joined: list[JoinedSource],
     cfgs: list[UseCaseConfig],
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
 ) -> tuple[DataFrame, list[JoinedSource], dict]:
@@ -220,7 +224,7 @@ def _join_targets(
                 f"the target column {column!r} of use case {cfg.use_case!r} is a column of the "
                 "sources; rename it upstream"
             )
-        built, log = load_targets(cfg, entity, env, spark)
+        built, log = load_targets(cfg, env, spark)
         _check_lineage_names(cfg, [*feature_columns, *log["columns"]])
         marker = f"_from_{column}"
         built = built.select(
@@ -228,7 +232,7 @@ def _join_targets(
         )
         panel = panel.join(built.withColumn(marker, F.lit(True)), KEYS, "left")
         joined.append(JoinedSource(log, marker, "targets", cfg.use_case))
-        targets[cfg.use_case] = _target_meta(cfg, entity, log)
+        targets[cfg.use_case] = _target_meta(cfg, log)
     return panel, joined, targets
 
 
@@ -247,11 +251,11 @@ def _check_lineage_names(cfg: UseCaseConfig, columns: list[str]) -> None:
         )
 
 
-def read_side_target(cfg: UseCaseConfig, entity: str) -> dict:
+def read_side_target(cfg: UseCaseConfig) -> dict:
     """The fields of a use case's target the read side reads (`read_side_columns`), as the
     panel's meta and the scoring rows both record them: its panel column, lineage, source and
     whether it is upstream."""
-    sources = cfg.entities[entity].sources
+    sources = cfg.data.sources
     # the source `target_factory` reads the target from: the spine when `targets` is omitted
     entry = sources.features[0] if sources.targets is None else sources.targets
     return {
@@ -262,17 +266,17 @@ def read_side_target(cfg: UseCaseConfig, entity: str) -> dict:
     }
 
 
-def _target_meta(cfg: UseCaseConfig, entity: str, target_log: dict) -> dict:
+def _target_meta(cfg: UseCaseConfig, target_log: dict) -> dict:
     """One use case's target as the meta records it: what `prepare_panel` and the model input's
     checks need (the read side's fields from `read_side_target`); dates as the period's labels
     (the validation period null in an EDA-only config), but the target source's last period as
     an ISO date, which a reader turns back into a date to check its own last labelled period
     against."""
     spec, window, v = period_spec(cfg), cfg.time.observation_window, cfg.time.validation_period
-    read_side = read_side_target(cfg, entity)
+    read_side = read_side_target(cfg)
     return {  # the keys in the order the model input's sidecar writes them
         "column": read_side["column"],
-        "target_spec_hash": target_spec_hash(cfg, entity),
+        "target_spec_hash": target_spec_hash(cfg),
         "lineage": read_side["lineage"],
         "source": read_side["source"],
         "target_last": target_log["periods"][-1].isoformat(),
@@ -452,7 +456,7 @@ def read_side_columns(
     """The panel's columns the use case's read drops, with why (`_columns_to_drop`); the
     renames, in order: a remaining column named like one the dataset adds (`HELPER_COLUMNS`) as
     `source_<name>`, then the own target column as `target`; the columns as read; the own
-    target's lineage under its read names. `features` are the entity's feature sources."""
+    target's lineage under its read names. `features` are the feature sources."""
     planned = _columns_to_drop(targets, use_case, features)
     dropped = {column: reason for column, reason in planned.items() if column in columns}
     remaining = [column for column in columns if column not in dropped]
@@ -466,7 +470,7 @@ def read_side_columns(
 
 
 def prepare_panel(
-    panel: DataFrame, cfg: UseCaseConfig, entity: str, targets: dict
+    panel: DataFrame, cfg: UseCaseConfig, targets: dict
 ) -> tuple[DataFrame, list[dict], dict]:
     """The panel of `load_panel` (or the saved model input) prepared for `cfg`, lazily: the
     read-side drops and renames (`read_side_columns`), eligibility applied (the analysis filters
@@ -480,7 +484,8 @@ def prepare_panel(
             f"{sorted(targets)}"
         )
     own = targets[cfg.use_case]
-    features = feature_source_names(cfg, entity)
+    features = feature_source_names(cfg)
+    check_patterns_match(panel.columns, cfg)
     panel, read_log, read, lineage = apply_read_side(panel, targets, cfg.use_case, features)
     _check_named_features(panel, cfg)
     panel, eligibility_log = apply_eligibility(panel, cfg.data.eligibility, period_spec(cfg))
@@ -492,8 +497,8 @@ def prepare_panel(
     panel = assign_split(panel, cfg)
     columns = [*KEYS, *candidates, *tags, "eligible", "target", "split"]
     meta = {
-        "data_definition_hash": data_definition_hash(cfg, entity),
-        "target_spec_hash": target_spec_hash(cfg, entity),
+        "data_definition_hash": data_definition_hash(cfg),
+        "target_spec_hash": target_spec_hash(cfg),
         "hash_version": HASH_VERSION,
         "lineage": lineage,
         "candidates": candidates,
@@ -509,7 +514,7 @@ def apply_read_side(
     both read it: the columns `read_side_columns` plans to drop dropped and its renames applied
     in order (`source_target` before `target_<use_case>`, a rename of a column the panel lacks
     is a no-op). Also the read side's log (`_read_side_log`, printed), the columns as read and
-    the own target's lineage under its read names. `features` are the entity's feature
+    the own target's lineage under its read names. `features` are the feature
     sources."""
     dropped, renames, read, lineage = read_side_columns(panel.columns, targets, use_case, features)
     panel = panel.drop(*dropped)
@@ -535,11 +540,11 @@ def _read_side_log(dropped: dict[str, str], renamed: dict[str, str]) -> list[dic
 
 
 def build_panel(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, list[dict], dict]:
     """The panel built in memory for one config: `load_panel` of the one config, then
     `prepare_panel`; the prepared panel with the join log followed by the preparation's log,
     and the preparation's meta."""
-    panel, log, meta = load_panel([cfg], entity, env, spark)
-    panel, prepared_log, prepared_meta = prepare_panel(panel, cfg, entity, meta["targets"])
+    panel, log, meta = load_panel([cfg], env, spark)
+    panel, prepared_log, prepared_meta = prepare_panel(panel, cfg, meta["targets"])
     return panel, [*log, *prepared_log], prepared_meta

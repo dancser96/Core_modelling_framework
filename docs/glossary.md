@@ -8,15 +8,15 @@ old names are in [Retired names](#retired-names).
 
 ## Organisation
 
-- **Entity:** a legal entity (subsidiary). Data is never merged across entities, and models are
-  built per entity.
+- **Entity:** a legal entity (subsidiary). A config and an environment file each name one
+  (`entity`). Data is never merged across entities, and models are built per entity (D-034).
 - **Domain:** a business line (retail, SME, corporate). It is configuration, never a name in code.
 - **Segment:** a client group *within* a population (e.g. a value tier), used for stratified metrics
   and segment comparisons. Not a domain.
 - **Source:** an input dataset (table and schema) that a use case reads, named in the config by a
-  logical name that the environment file maps to a physical table or path per entity (D-130). A
+  logical name that the environment file maps to a physical table or path (D-130). A
   domain has several, and different use cases often read different sources.
-- **Governing spine:** the first of a use case's ordered feature sources per entity. Its rows are
+- **Governing spine:** the first of a use case's ordered feature sources. Its rows are
   the population; the other feature sources and the target source are left-joined to it on the
   keys (D-129).
 - **Feature mart:** a source with one row per unit per month, holding the unit's description,
@@ -36,8 +36,8 @@ old names are in [Retired names](#retired-names).
 - **Product / activity:** what a use case scores (e.g. Forex) and the behaviour it predicts (e.g.
   activation), carried by the master layer; explicit optional config fields, added when the
   master layer first needs them, never parsed from the use case's name (D-128).
-- **Instance:** a use case applied to one entity. A use case lists the entities it applies to (often
-  just one), and each gets its own models.
+- **Instance:** a use case applied to one entity: one config file, with its own models. A use
+  case on two entities is two config files.
 - **Model key:** `(entity, domain, use case, split)`, which identifies a model across entities
   and domains. Versions are numbered per use case, since a shared root holds one entity
   (`docs/components/lifecycle.md`). `split` is `all` in Phase 2. It is reserved so per-segment models can be added later without
@@ -134,8 +134,8 @@ old names are in [Retired names](#retired-names).
   Feature Checks' tables, named per task: positive events for a binary target (see positive rows
   vs positive events), units with a non-zero target for an amount (`docs/components/eda.md`). In
   Evaluation, `events` are positive rows, not events (`docs/components/evaluation.md`).
-- **Data definition / data-definition hash:** the task, entity, sources (by logical name),
-  eligibility, target spec, the period, the observation window, the target window and the
+- **Data definition / data-definition hash:** the task, entity, sources (by logical name), the
+  keys, eligibility, target spec, the period, the observation window, the target window and the
   candidates (D-088). Its hash keys the EDA and Feature Checks artifacts that training requires;
   the validation period and the sources' physical locations sit outside it
   (`docs/components/config.md`, "Identities").
@@ -248,7 +248,7 @@ old names are in [Retired names](#retired-names).
   when it was resolved, the environment values used and the identities. The config hash
   excludes it (`docs/components/config.md` req. 2, D-088).
 - **Environment file:** `conf/local/environment.yml` (gitignored), the one file of environment
-  facts, such as Spark settings, roots, the physical sources per entity and the collect budget.
+  facts, such as Spark settings, roots, the entity, its physical sources and the collect budget.
   It is loaded beside the config, never merged into it, and sits outside every hash (D-130;
   `docs/components/environment.md`). `conf/base/` holds the committed use-case configs, the
   template and the environment file's example.
@@ -392,7 +392,7 @@ old names are in [Retired names](#retired-names).
   (`docs/components/evaluation.md`).
 - **Resolved-input hash / `hash_version`:** the resolved-input hash is the hash of a run's config
   plus its audit-log entries, resolved (D-125). Every hash is computed on the migrated canonical
-  form and stored with a `hash_version`, so a migration doesn't orphan old artifacts (D-088).
+  form and stored with a `hash_version` (D-088; `docs/components/config.md`, "Across releases").
   **Model hash:** one SHA-256 over the model file and `bundle.json`, which every loader
   recomputes (D-094, D-139; `docs/components/model_bundle.md`, "The hashes").
 - **Recipe / `recipe_hash` (recipe hash):** what a model is a fit of: the task, family,

@@ -75,7 +75,7 @@ to latest:
   - months 18–21 are free to test scoring plus monitoring with matured labels.
 
 ## Frames (D-030, D-131, D-135)
-`Frames(snapshot, rows, train, log, meta)`, built by `build_frames(cfg, entity,
+`Frames(snapshot, rows, train, log, meta)`, built by `build_frames(cfg,
 env, spark, stage, features, carry)` for `stage` `eda`, `training` or `evaluation`, which builds only
 the parts the stage gets (`STAGE_PARTS`: `eda` the snapshot and `rows`, `training` train,
 `evaluation` `rows`; Feature Checks is no frame stage: it reads EDA's artifacts only, [feature
@@ -317,9 +317,10 @@ test asserts that no label outside the window and no validation-period row reach
 and that `eda.bins: null` gives the exact values.
 
 ## Sources and joins (D-129)
-- `entities.<e>.sources.features` is an ordered list; the first source is the **governing spine**
-  and the others are left-joined to it on the keys. `sources.targets` is one source, left-joined,
-  contributing only the target; when it is omitted the target is a column of a feature source.
+- `data.sources.features` is an ordered list; the first source is the **governing spine**
+  and the others are left-joined to it on the keys. `data.sources.targets` is one source,
+  left-joined, contributing only the target; when it is omitted the target is a column of a
+  feature source.
   A source listed twice is refused.
 - **Key names.** The spine's key columns are named by `data.keys`. Another source (a joined
   feature source or the target source) whose keys are named otherwise is listed as
@@ -382,9 +383,9 @@ and that `eda.bins: null` gives the exact values.
 
 ## Model input (D-131)
 One saved table per name (`data.model_input`, a logical name the environment file maps to a path
-or table), for one or several use cases that share the entity's feature sources, `data.keys` and
-`time.period`; their names must differ ignoring case (Spark compares column names that way), and
-a target column uses the name's lower-case form, `target_cc_acquisition`. A source column named
+or table), for one or several use cases of one entity that share the feature sources,
+`data.keys` and `time.period`; their names must differ ignoring case (Spark compares column
+names that way), and a target column uses the name's lower-case form, `target_cc_acquisition`. A source column named
 like one the framework adds is matched ignoring case too (`Target` is read as `source_Target`).
 The examples: `cc_acquisition` and `td_acquisition` share `retail_acquisition_input`, and the
 Target Factory notebook saves both in one table. It holds the **sources joined plus one target column per use case, nothing
@@ -412,8 +413,9 @@ both the build's check that the configs share it and the reader's check compare 
 The path may carry a scheme (`hdfs://`, `file://`): Spark reads and writes the table through
 `spark_path`, and the sidecar is written and read through the transport, never `pathlib` (T2,
 D-144; [environment](environment.md#the-contract-of-m24-keys-paths-transport)). The sidecar is
-therefore read through a Spark session also where no table is read: recording a feature decision
-on a config that names a model input starts or reuses one (`saved_candidates`), saved or not.
+therefore read through a Spark session also where no table is read: recording a feature decision,
+or a `set` on a field that holds column names, on a config that names a model input starts or
+reuses one (`saved_candidates`), saved or not.
 - `save_model_input(cfgs)` writes it, for one config or a list, from the Target Factory notebook
   or `run a.yml b.yml --stages target_factory`. Saving freezes each config's data part (sources,
   keys, period, target spec, target window; D-125). The folder is rewritten whole, so a save
@@ -427,7 +429,7 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
      `target`'s and it is the label, so it is never a candidate and no eligibility condition can
      name it. An upstream label (own or another's) is dropped only when its target source is
      one of the feature sources, so the label itself is in the panel; with a separate
-     `sources.targets`, a spine column of the same name is an ordinary column (still kept out
+     `data.sources.targets`, a spine column of the same name is an ordinary column (still kept out
      of the candidates by the lineage, by name). The drops are printed and logged as one
      `drop` entry, each column with its reason;
   3. reads any remaining source column named `target`, `split`, `eligible`, `part` or `cv_fold` as
@@ -448,7 +450,9 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
   `data.target.lineage` entry that names no column of the feature sources or the target source
   is refused too (`panel._check_lineage_names`, ignoring case).
 - A reader is refused, naming `save_model_input`, on: no table or
-  sidecar; another schema or hash version; other feature sources, keys or period; a use case the
+  sidecar; another schema or hash version; another entity than the config's (also refused
+  before a save overwrites the table: two entities never share a model input, D-034); other
+  feature sources, keys or period; a use case the
   table lacks; another target-spec hash for its use case; periods that don't cover
   `observation_window.first … validation_period`; a `validation_period + target_window` that
   reaches beyond the saved target source's last period (`target_last`), since a later
@@ -457,8 +461,9 @@ on a config that names a model input starts or reuses one (`saved_candidates`), 
   point, the table outlives those choices, and a new config with one of them changed reruns EDA
   onwards on the same table. Two configs on one table get independent client splits, each from
   its own `data.split`; nothing downstream assumes they match. Without the field the same
-  frames are built in memory, with the same logs. The audit log's feature decisions check a
-  name against its candidate list once it is saved ([config](config.md)).
+  frames are built in memory, with the same logs. Once it is saved, its candidate list is what
+  the names a person types are checked against ([config](config.md#phase-2-requirements),
+  requirement 7).
 - No separate targets table: the model input carries the targets. Labels for scored periods
   (M4) build their own.
 - Another use case's label is dropped on read only when that use case shares the model input.
@@ -693,8 +698,9 @@ the contract checks' task-specific functions sit in the per-task spec (`tasks.py
 dataset writes no artifact under `roots.data`: the model input goes where the environment's
 source entry for `data.model_input` points, and EDA writes the counts tables under
 `<roots.data>/<use_case>/04_feature/<ddh>/eda/tables/`, with no entity segment, since the root
-is one entity's area and the data-definition hash carries the entity (D-136; [EDA](eda.md)).
-- `build_frames(cfg, entity, env, spark, stage: str, features: list[str] | None = None, carry:
+is the environment file's entity's area and the data-definition hash carries the entity
+(D-136; [EDA](eda.md)).
+- `build_frames(cfg, env, spark, stage: str, features: list[str] | None = None, carry:
   list[str] | None = None) -> Frames` (public, D-024; `carry` is `evaluation`'s only and any
   other stage with it fails): `stage` is `eda` (`snapshot` collected, `rows` left in Spark), `training`
   (train, with its folds, collected) or `evaluation` (`rows`: test and validation, left in Spark;
@@ -754,7 +760,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   candidates, the tags, `column_sources` (column → source, every stage), the kinds, for `eda`
   the unsupported columns and the snapshot period, for `eda` and `training` the population counts
   ([Frames](#frames-d-030-d-131-d-135)), the sampling record and the collect entries.
-- `save_model_input(cfgs: UseCaseConfig | list[UseCaseConfig], entity, env, spark) -> str`
+- `save_model_input(cfgs: UseCaseConfig | list[UseCaseConfig], env, spark) -> str`
   (public, `model_input.py`): one config is the one-element list, an empty list is refused;
   the panel of `load_panel` (the sources joined plus the target columns) written to the path
   the environment file maps for `data.model_input` (a parquet source; the path may carry a
@@ -779,7 +785,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   `renamed`, and leaves the `HELPER_COLUMNS` as they are ([target
   factory](target_factory.md)).
 - `panel.py`: `target_column(use_case) -> str` (`target_<use_case>`).
-  `join_definition(cfg, entity) -> dict`, the definition the panel is joined from as the sidecar
+  `join_definition(cfg) -> dict`, the definition the panel is joined from as the sidecar
   records it (`sources` with the feature sources, `keys`, `period`).
   `read_side_columns(columns, targets, use_case, features) -> tuple[dict[str, str], dict[str, str],
   list[str], list[str]]`, pure, the read-side plan ([model input](#model-input-d-131)): the columns
@@ -789,22 +795,23 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   then `target_<use_case>` → `target`), the columns as read and the own lineage under its read
   names.
   Four functions the modelling panel shares with the scoring rows:
-  `join_feature_sources(cfg, entity, env, spark) -> tuple[DataFrame, list[JoinedSource]]`, the
-  entity's feature sources joined lazily, one row per spine row over every period the spine
+  `join_feature_sources(cfg, env, spark) -> tuple[DataFrame, list[JoinedSource]]`, the
+  config's feature sources joined lazily, one row per spine row over every period the spine
   holds: the spine's columns, then each other feature source left-joined on the keys with its
   `_from_<source>` marker column (True where it matched), every source through
   `read_keyed_source`, and the joined sources in order, the spine first; a non-key column in two
   feature sources fails loud. `apply_read_side(panel, targets, use_case, features) ->
   tuple[DataFrame, list[dict], list[str], list[str]]`, the read-side plan applied lazily: the
   drops, the renames in order, the `drop` and `rename` log entries (printed), the columns as read
-  and the own lineage under its read names. `read_side_target(cfg, entity) -> dict`, the fields
+  and the own lineage under its read names. `read_side_target(cfg) -> dict`, the fields
   of a use case's target the read side reads (`column`, `lineage`, `source`, `upstream`), which
   the panel's meta records and the scoring rows' read side uses, so both drop the same columns.
   `check_sources_matched(joined, all_rows)
   -> None`, the refusal of a joined feature source that matches no spine row, naming both raw
   id types.
-  `load_panel(cfgs: list[UseCaseConfig], entity, env, spark) -> tuple[DataFrame, list[dict], dict]`,
-  the build side: the use cases must be distinct and every config declare the same `join_definition`
+  `load_panel(cfgs: list[UseCaseConfig], env, spark) -> tuple[DataFrame, list[dict], dict]`,
+  the build side: the use cases must be distinct and of one entity (else a `ValueError`
+  naming each use case and its entity), and every config must declare the same `join_definition`
   and `data.model_input` (else a `ValueError` naming the two use cases and the config field: the feature
   `sources`, `data.keys`, `time.period` or `data.model_input`); the spine from the first config, checked to cover the earliest
   `observation_window.first` to the latest of the configs' last labelled periods
@@ -821,9 +828,10 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   covered (first and last, as labels) and per use case its column, target-spec hash, lineage,
   source, `upstream`, observation window, target window, validation period, `target_last` and
   `null_in_window_share`.
-  `prepare_panel(panel, cfg, entity, targets: dict) -> tuple[DataFrame, list[dict], dict]`, the read
+  `prepare_panel(panel, cfg, targets: dict) -> tuple[DataFrame, list[dict], dict]`, the read
   side: applies `read_side_columns` through `apply_read_side` (a `cfg.use_case` missing from
-  `targets` fails naming the saved use cases), the drops and the `source_<name>` renames printed
+  `targets` fails naming the saved use cases), `check_patterns_match` on the columns before the
+  read side, the drops and the `source_<name>` renames printed
   and logged as one `drop` and one `rename` entry (each only when non-empty), then the named-feature check (a name in
   `features.excluded`, `kept` or `held` that is not a read column, or is a key or helper name, fails
   loud), `apply_eligibility`, `resolve_candidates` over the columns as read with the lineage from
@@ -831,7 +839,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   `assign_split`, and the select `[*KEYS, *candidates, *tags, "eligible", "target", "split"]`; the
   meta's keys are `data_definition_hash`, `target_spec_hash`, `hash_version`, `lineage` under the
   read names, `candidates`, `tags`.
-  `build_panel(cfg, entity, env, spark) -> tuple[DataFrame, list[dict], dict]` =
+  `build_panel(cfg, env, spark) -> tuple[DataFrame, list[dict], dict]` =
   `load_panel([cfg], …)` then `prepare_panel`: the in-memory one-config path, its return shape
   unchanged.
 - `eligibility.py`, who is in: `apply_eligibility(panel, eligibility: Eligibility, spec: Period) ->
@@ -856,7 +864,13 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   at the end); `modelling_tags(cfg)` (one tag per modelling filter, named after the step);
   `step_names(cfg)` (both lists' names); `resolve_candidates(columns, cfg, lineage) -> list[str]`
   (`fnmatch` include then exclude, minus the keys, the `HELPER_COLUMNS`, the lineage,
-  matched ignoring case, and both lists' step names; none left fails loud).
+  matched ignoring case, and both lists' step names; none left fails loud);
+  `check_patterns_match(columns, cfg) -> None` refuses, in one error, every include or exclude
+  pattern of `features.candidates` that matches no column, each with the closest names. It
+  matches case-sensitively against the columns as read, before the read side drops and renames
+  any, so excluding another use case's target column in a shared model input is fine.
+  `prepare_panel` and `saved_candidates` run it: a pattern that matches nothing would leave a
+  column it meant to exclude a candidate without a word.
 - `split.py`: `hash_uniform(columns, salt, seed) -> Column` (the folds draw with it too), a number in [0, 1) that is a fixed
   function of the columns, the salt and the seed, `pmod(xxhash64(salt, columns…, seed), 10⁶) /
   10⁶`, the same on every machine, rerun and partition (the pinned draw: unit id `'12345'`,
@@ -929,7 +943,7 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   pd.DataFrame` (the D-088 counts per compared period; the labelled counts inside the window only);
   `estimate_cells(rows, kinds, window_periods) -> int` (both passes, `eda.bins: null`). Each returns
   a result table, never rows.
-- `model_input.py`: `read_model_input_metadata(cfg, entity, env, spark) -> dict` (the
+- `model_input.py`: `read_model_input_metadata(cfg, env, spark) -> dict` (the
   sidecar read through the transport on `spark`; refuses, in order
   and each naming `save_model_input`: no table or sidecar; another `schema_version`, naming the
   framework version that wrote it (a model input is shared, so a use case on an older pin is
@@ -937,19 +951,19 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
   sidecar's `targets` lacks; another `target_spec_hash` for it; a `validation_period +
   target_window` beyond the use case's saved `target_last`; `periods` not covering
   `observation_window.first … validation_period`; never a changed eligibility, window, split or candidate
-  list); `read_model_input(cfg, entity, env, spark) -> tuple[DataFrame, list[dict],
+  list); `read_model_input(cfg, env, spark) -> tuple[DataFrame, list[dict],
   dict]` (the saved table's `period` cast to a date on read, so a session without Spark's
   partition type inference gives the same frames; the saved columns selected; then
   `prepare_panel` with the sidecar's `targets`: returns the prepared panel, the join log plus
-  the preparation's log, and the preparation's meta); `saved_candidates(cfg, entity, env) ->
-  list[str] | None` for the audit log's feature decisions (`resolve_candidates` over the
-  sidecar's columns and lineage as `read_side_columns` reads them, so the names match the
+  the preparation's log, and the preparation's meta); `saved_candidates(cfg, env) ->
+  list[str] | None` for the name checks (`config/names.py`'s `known_columns`; `check_patterns_match`
+  then `resolve_candidates` over the sidecar's columns and lineage as `read_side_columns` reads them, so the names match the
   frames'; no Spark job, the sidecar read through the transport on `get_spark_session(env)`, so
   it starts or reuses a session; `None` when
   the config names no model input or none is saved yet; a mapping the environment lacks fails
   loud).
 - `scoring_rows.py`, for Inference ([inference](inference.md)): `build_scoring_rows(resolved,
-  entity, env, spark, period, sources=None) -> tuple[DataFrame, dict]`, a registered version's
+  env, spark, period, sources=None) -> tuple[DataFrame, dict]`, a registered version's
   eligible rows at `period` (a `datetime.date`, the period's last day), from its resolved config,
   read from the sources, never the model input. It joins the feature sources
   (`join_feature_sources`), keeps the period, applies the read side (`apply_read_side`, the
@@ -968,10 +982,11 @@ is one entity's area and the data-definition hash carries the entity (D-136; [ED
     cumulative;
   - `eligible_rows`: the rows every filter passes.
 
-  Refused, naming the source, the step or the right value: an entity the config lacks, a period
-  that is not a `date` or not a period's last day, a `sources` name the environment file lacks
-  for the entity (`find_source`), a `sources` entry that is not a physical source, a feature
-  source with no row at the period, duplicate keys in a source (`read_keyed_source`), a joined
+  Refused, naming the source, the step or the right value: a config of another entity than the
+  environment file's (`check_entity`, through `read_keyed_source`), a period that is not a
+  `date` or not a period's last day, a `sources` name the environment file lacks
+  (`find_source`), a `sources` entry that is not a physical source, a feature source with no
+  row at the period, duplicate keys in a source (`read_keyed_source`), a joined
   source matching no spine row at it (`check_sources_matched`), and a period with no eligible
   row.
 - Tested on the unit preset end to end (the snapshot with the holders tagged and the lineage

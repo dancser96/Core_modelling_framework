@@ -65,37 +65,37 @@ class Analysis:
     reports: dict[str, bytes]
 
 
-def read_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> Analysis:
+def read_analysis(resolved: UseCaseConfig, env: EnvironmentConfig) -> Analysis:
     """EDA's and Feature Checks' artifacts of the resolved config's data definition. A stage
     that has not run is refused naming `run`; a stale one (other settings, other sources, another
     data definition) by `read_upstream`; a ledger from other runs than the two folders by
     `read_ledger`; a table without the columns the run's copy keeps by `check_analysis_columns`;
     a stage folder without its `report.html` by `_read_reports`."""
-    missing = missing_analysis(resolved, entity, env)
+    missing = missing_analysis(resolved, env)
     if missing:
         raise FileNotFoundError(
             f"Training needs the artifacts of {' and '.join(missing)} for this data definition "
-            f"and {feature_dir(env, resolved, entity)} holds none (no model without data "
+            f"and {feature_dir(env, resolved)} holds none (no model without data "
             f"knowledge): run the stages in order with `run --stages {' '.join(STAGES)} "
             "training`, or notebooks 02 and 03 first"
         )
-    eda_meta, eda_tables = read_upstream(env, resolved, entity, "eda")
-    feature_checks_meta, _ = read_upstream(env, resolved, entity, "feature_checks")
+    eda_meta, eda_tables = read_upstream(env, resolved, "eda")
+    feature_checks_meta, _ = read_upstream(env, resolved, "feature_checks")
     tokens = {"eda": eda_meta["run_token"], "feature_checks": feature_checks_meta["run_token"]}
     ddh = resolved.housekeeping["data_definition_hash"]
-    ledger = read_ledger(feature_dir(env, resolved, entity), ddh, tokens)
-    reports = _read_reports(resolved, entity, env)
+    ledger = read_ledger(feature_dir(env, resolved), ddh, tokens)
+    reports = _read_reports(resolved, env)
     analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, ledger, tokens, reports)
     check_analysis_columns(analysis)
     return analysis
 
 
-def _read_reports(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> dict[str, bytes]:
+def _read_reports(resolved: UseCaseConfig, env: EnvironmentConfig) -> dict[str, bytes]:
     """EDA's and Feature Checks' `report.html` bytes by stage, from their folders of the data
     definition; a folder without its report (an unfinished write) fails naming the rerun."""
     reports = {}
     for stage in ANALYSIS_REPORTS:
-        path = local_path(feature_dir(env, resolved, entity, stage)) / "report.html"
+        path = local_path(feature_dir(env, resolved, stage)) / "report.html"
         if not path.is_file():
             raise FileNotFoundError(f"{path} is missing: rerun {stage} with this config")
         reports[stage] = path.read_bytes()
@@ -167,6 +167,11 @@ def feature_set(
         "released": released,
     }
     warnings = _protected_out_warnings(decided, features, protected_features(resolved))
+    for setting, names in (
+        ("training.monotone", resolved.training.monotone),
+        ("features.order", resolved.features.order),
+    ):
+        warnings += _setting_out_warnings(setting, decided, features, list(names))
     if released:
         warnings.append(build_warning(
             "held_features_in_training",
@@ -180,23 +185,63 @@ def feature_set(
     return features, entry, warnings
 
 
+def _out_of_force(
+    decided: pd.DataFrame, features: list[str], named: list[str]
+) -> tuple[dict[str, str], str]:
+    """`(verdict by feature, the same as one line)` of the `named` features outside the feature
+    set in force (`features`); `decided` is `render_decisions`' rows by feature."""
+    out = {name: str(decided.loc[name, "verdict"]) for name in named if name not in features}
+    return out, "; ".join(f"{name}: {verdict}" for name, verdict in out.items())
+
+
+def _way_back(setting: str) -> str:
+    """The action of a warning on features a `setting` names outside the feature set in force,
+    per `render_decisions` verdict: a `keep` does nothing on an excluded or an automatically
+    excluded feature, so each verdict gets its own way out."""
+    return (
+        "per verdict: held, decide its open flag with a `keep` or an `exclude` in the audit log; "
+        "excluded, an `include` in the audit log brings it back, or leave it out; auto_excluded "
+        f"(a lineage or unsupported column), remove the name from {setting}"
+    )
+
+
 def _protected_out_warnings(
     decided: pd.DataFrame, features: list[str], protected: list[str]
 ) -> list[dict]:
     """The warning for protected features (`protected`) outside the feature set in force
     (`features`), each with its verdict in `decided` (`render_decisions`' rows by feature)."""
-    out = {name: str(decided.loc[name, "verdict"]) for name in protected if name not in features}
+    out, listed = _out_of_force(decided, features, protected)
     if not out:
         return []
-    listed = "; ".join(f"{name}: {verdict}" for name, verdict in out.items())
     return [build_warning(
         "protected_feature_not_in_force",
         f"the protected features {listed} are not in the feature set in force, so they stay "
         "out of training",
         "a `keep` or training.selection.protect holds a feature against selection's rules "
         "only, never against an open flag, an exclude or an automatic exclusion",
-        "decide each held feature's open flag with a `keep` or an `exclude` in the audit log, "
-        "or remove the name from training.selection.protect",
+        _way_back("training.selection.protect"),
+        verdicts=out,
+    )]  # fmt: skip
+
+
+def _setting_out_warnings(
+    setting: str, decided: pd.DataFrame, features: list[str], named: list[str]
+) -> list[dict]:
+    """The warning for the features a `setting` (`training.monotone` or `features.order`) names
+    that are outside the feature set in force (`features`), each with its verdict in
+    `decided`: the setting is not applied to them, and no refusal, since a decision may bring
+    the feature back."""
+    out, listed = _out_of_force(decided, features, named)
+    if not out:
+        return []
+    return [build_warning(
+        "setting_feature_not_in_force",
+        f"{setting} names the features {listed}, which are not in the feature set in force, "
+        "so the setting is not applied to them",
+        "a feature held, excluded or unsupported stays out of training, and a setting on it "
+        "does nothing while it is out",
+        _way_back(setting),
+        setting=setting,
         verdicts=out,
     )]  # fmt: skip
 

@@ -7,7 +7,7 @@ that owns the detail; when the two disagree, the owner is right.
 **Related:** [eda](../components/eda.md) · [feature checks](../components/feature_checks.md) ·
 [dataset](../components/dataset.md) (the counts table) · [feature ledger](../components/feature_ledger.md) ·
 [config](../components/config.md) · [environment](../components/environment.md) ·
-`notebooks/00_eda_fc_helper.ipynb` (where each number comes from, step by step)
+`notebooks/review/00_eda_fc_helper.ipynb` (where each number comes from, step by step)
 
 ## Folders, configs and reruns
 

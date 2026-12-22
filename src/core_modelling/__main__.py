@@ -1,19 +1,19 @@
-"""The CLI (D-024): `python -m core_modelling run <config>… [--stages …] [--entity …]` runs the
-stages, and `run <config> --stages evaluation --run r007` evaluates a named run; `decide
-<config> --entity E --reason R …` appends one decision to the audit log (D-125), e.g. `--keep
-F… --findings S…`, or the feature sign-off with `--sign-off --run r007`, `--update-reason N`
-rewrites the reason of decision N in place, and `decide <config> --entity E --tidy` cuts the
-log down to its entries in force after saving it whole; `runs <config> --entity E` lists the use
-case's runs and `show-run <config> --entity E --run r007` shows one (D-139); `register <config>
---entity E --run r007 [--note TEXT]` publishes a signed-off run as the next registered version
-and `registered [use_case…]` lists the versions on the shared root; `infer use_case… --period
-2026-11-30 --entity E` scores registered versions on one period and publishes a batch per use
-case (D-143), and `infer --from-batch 20261217T010203Z …` scores a stored call's use cases
-again; `check [--install]` runs the environment check and exits non-zero when a check failed
-(D-144); `init <folder> --config NAME [--entity E]` starts a use case's folder. Parsing only;
-the logic is `run`, `record_decision`, `update_reason`, `sign_off`, `tidy_log`, `list_runs`,
-`show_run`, `register`, `list_registered`, `run_inference`, `check_environment` and
-`init_use_case`.
+"""The CLI (D-024): `python -m core_modelling run <config>… [--stages …]` runs the stages, and
+`run <config> --stages evaluation --run r007` evaluates a named run; `decide <config> --reason
+R …` appends one decision to the audit log (D-125), e.g. `--keep F… --findings S…`, or the
+feature sign-off with `--sign-off --run r007`, `--update-reason N` rewrites the reason of
+decision N in place, and `decide <config> --tidy` cuts the log down to its entries in force
+after saving it whole; `runs <config>` lists the use case's runs and `show-run <config> --run
+r007` shows one (D-139); `register <config> --run r007 [--note TEXT]` publishes a signed-off run
+as the next registered version and `registered [use_case…]` lists the versions on the shared
+root; `infer use_case… --period 2026-11-30` scores registered versions on one period and
+publishes a batch per use case (D-143), and `infer --from-batch 20261217T010203Z …` scores a
+stored call's use cases again; `check [--install]` runs the environment check and exits
+non-zero when a check failed (D-144); `init <folder> --config NAME [--entity E]` starts a use
+case's folder. The entity is the config's and the environment file's, never a flag but in
+`init`. Parsing only; the logic is `run`, `record_decision`, `update_reason`, `sign_off`,
+`tidy_log`, `list_runs`, `show_run`, `register`, `list_registered`, `run_inference`,
+`check_environment` and `init_use_case`.
 """
 
 import argparse
@@ -54,7 +54,6 @@ def _add_decide(commands: argparse._SubParsersAction) -> None:
         "decide", help="append one decision to the audit log, or tidy the log (--tidy)"
     )
     decide.add_argument("config", help="the use-case config file")
-    decide.add_argument("--entity", required=True)
     decide.add_argument("--reason", help="why; needed by every decide but --tidy")
     decide.add_argument("--exclude", nargs="+", metavar="FEATURE")
     decide.add_argument("--include", nargs="+", metavar="FEATURE")
@@ -85,7 +84,7 @@ def _add_init(commands: argparse._SubParsersAction) -> None:
     init = commands.add_parser("init", help="copy the guided notebooks and the config template")
     init.add_argument("folder", help="the use case's folder (created when absent)")
     init.add_argument("--config", required=True, help="the config's name: <folder>/<config>.yml")
-    init.add_argument("--entity", help="the entity set in the config and the notebooks")
+    init.add_argument("--entity", help="the entity the config's `entity:` line names")
 
 
 def _add_register(commands: argparse._SubParsersAction) -> None:
@@ -93,7 +92,6 @@ def _add_register(commands: argparse._SubParsersAction) -> None:
     and the registered versions listed."""
     publish = commands.add_parser("register", help="publish a signed-off run as a version")
     publish.add_argument("config", help="the use-case config file")
-    publish.add_argument("--entity", required=True)
     publish.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
     publish.add_argument("--note", help="one line of text the version's record keeps")
     publish.add_argument("--env", help=ENV_HELP)
@@ -122,7 +120,6 @@ def _add_infer(commands: argparse._SubParsersAction) -> None:
         "--period", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
         help="the period's last day",
     )  # fmt: skip
-    infer.add_argument("--entity", required=True)
     infer.add_argument(
         "--version", action="append", default=[], type=_parse_pair, metavar="USE_CASE=VERSION",
         help="the version that scores a use case, e.g. v002 (default: its latest); repeatable",
@@ -148,7 +145,6 @@ def _build_parser() -> argparse.ArgumentParser:
     runner.add_argument(
         "--stages", nargs="+", choices=list(STAGES), help=f"default: {' '.join(DEFAULT_STAGES)}"
     )
-    runner.add_argument("--entity", help="default: every entity the config lists")
     runner.add_argument(
         "--run", metavar="RUN", help="with --stages evaluation: e.g. r007 (default: the latest)"
     )
@@ -158,7 +154,6 @@ def _build_parser() -> argparse.ArgumentParser:
     show = commands.add_parser("show-run", help="show one run's record")
     for command in (runs, show):
         command.add_argument("config", help="the use-case config file")
-        command.add_argument("--entity", required=True)
         command.add_argument("--env", help=ENV_HELP)
     show.add_argument("--run", required=True, metavar="RUN", help="e.g. r007")
     _add_register(commands)
@@ -207,26 +202,24 @@ def _check_decide(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
 
 def _decide(args: argparse.Namespace) -> None:
     """Record the sign-off or the decision, or rewrite a decision's reason, the entry's number
-    printed; or tidy the log, which `tidy_log` prints."""
+    printed (a decision's by `record_decision`, with the call that undoes it); or tidy the log,
+    which `tidy_log` prints."""
     if args.tidy:
-        tidy_log(load_config(args.config), args.entity, load_environment(args.env))
+        tidy_log(load_config(args.config), load_environment(args.env))
         return
     if args.update_reason is not None:
-        entry = update_reason(
-            args.config, args.entity, args.update_reason, args.reason, env_path=args.env
-        )
+        entry = update_reason(args.config, args.update_reason, args.reason, env_path=args.env)
         print(f"entry {entry.seq}: the reason of its {entry.op} by {entry.by.id} is updated")
         return
     if args.sign_off:
         cfg, env = load_config(args.config), load_environment(args.env)
-        entry = sign_off(cfg, args.entity, env, args.run, args.reason)
+        entry = sign_off(cfg, env, args.run, args.reason)
         print(f"signed off {entry.run_id}: {len(entry.features)} features, signature "
               f"{short(entry.signature)}: {', '.join(entry.features)}")  # fmt: skip
         print(f"entry {entry.seq}: sign_off of {entry.run_id} by {entry.by.id}")
         return
-    entry = record_decision(
+    record_decision(  # prints the entry and the call that undoes it
         args.config,
-        args.entity,
         exclude=args.exclude,
         include=args.include,
         keep=args.keep,
@@ -238,26 +231,22 @@ def _decide(args: argparse.Namespace) -> None:
         stage=args.stage,
         env_path=args.env,
     )
-    print(f"entry {entry.seq}: {entry.op} by {entry.by.id}")
 
 
 def _register(args: argparse.Namespace) -> None:
     """Register the run; `register` prints the version and where it is."""
     cfg, env = load_config(args.config), load_environment(args.env)
-    register(cfg, args.entity, env, get_spark_session(env), args.run, args.note)
+    register(cfg, env, get_spark_session(env), args.run, args.note)
 
 
 def _registered(args: argparse.Namespace) -> None:
     """Print the registered versions of the named use cases, or of every one on the shared root."""
     env = load_environment(args.env)
     table = list_registered(env, get_spark_session(env), args.use_case or None)
-    asked = f" of {', '.join(args.use_case)}" if args.use_case else ""
-    root = env.roots.shared or env.roots.data
-    print(
-        table.to_string(index=False)
-        if len(table)
-        else f"no registered versions{asked} under {root}"
-    )
+    if len(table):
+        print(table.to_string(index=False))
+    elif not args.use_case:  # for named use cases `list_registered` says which have none
+        print(f"no registered versions under {env.roots.shared or env.roots.data}")
 
 
 def _infer(args: argparse.Namespace) -> None:
@@ -272,7 +261,6 @@ def _infer(args: argparse.Namespace) -> None:
         env,
         get_spark_session(env),
         args.period,
-        args.entity,
         use_cases=args.use_case or None,
         versions=versions or None,
         sources=sources or None,
@@ -307,11 +295,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":
-        out = run(
-            args.config, env_path=args.env, stages=args.stages, entity=args.entity, run=args.run
-        )
-        for entity, stages in out.items():
-            print(f"{entity}: ran {', '.join(stages)}")
+        out = run(args.config, env_path=args.env, stages=args.stages, run=args.run)
+        print(f"ran {', '.join(out)}")
     elif args.command == "decide":
         _check_decide(parser, args)
         _decide(args)
@@ -332,9 +317,9 @@ def main(argv: list[str] | None = None) -> None:
     else:
         cfg, env = load_config(args.config), load_environment(args.env)
         if args.command == "show-run":
-            print(show_run(cfg, args.entity, env, args.run))
+            print(show_run(cfg, env, args.run))
             return
-        table = list_runs(cfg, args.entity, env)
+        table = list_runs(cfg, env)
         print(table.to_string(index=False) if len(table) else f"no runs at {models_dir(env, cfg)}")
 
 

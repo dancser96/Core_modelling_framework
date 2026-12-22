@@ -15,7 +15,8 @@ signature covers it (`signed_features`), so its signature is recomputed from the
 tidy keeps (`runs.tidy_log`) and a registered version's `decisions.json` holds: every decision and
 revert, and of what stages wrote only what is still needed. `check_resolved` refuses a config that
 was only loaded where the resolved one is needed, and `dump_resolved` is the resolved config's one
-YAML form.
+YAML form. `STAGE_NAMES` are the stages a person's entry may name, and `REVERT_HINT` and
+`NAME_FIX` close every refusal of a name a person wrote.
 Storage, writing and the public functions live in `audit_log.py`.
 """
 
@@ -43,7 +44,7 @@ Op = Literal[
 ]  # fmt: skip
 FEATURE_OPS = {"exclude", "include", "keep", "flag"}  # the ones that change the input
 Finding = Annotated[str, Field(pattern=r"^[a-z_]+\.[a-z_]+$")]  # `<step>.<finding>`
-RUN_NUMBER = r"^r\d{3,}$"  # `r007`: a run's number, never given twice in a use case (D-088)
+RUN_NUMBER = r"^r\d{3,}$"  # `r007`: a run's number, one per run on disk or in a log (D-088)
 VERSION_NUMBER = r"^v\d{3,}$"  # `v003`: a registered version's number, never reused
 MODEL_HASH = r"^[0-9a-f]{64}$"  # the bundle's model hash, a full SHA-256
 # A `run` entry's operands by its stage: Feature Checks' lists the periods it compared (D-088),
@@ -121,6 +122,22 @@ LOGGABLE_SETTINGS: dict[str, str] = {
     "evaluation.intervals.replicates": "evaluation",
     "evaluation.intervals.level": "evaluation",
 }
+# The stages a person's entry may name: `run.STAGES`' keys and the lifecycle's gates.
+STAGE_NAMES = ("target_factory", "eda", "feature_checks", "training", "evaluation", "sign_off",
+               "register", "promote")  # fmt: skip
+# How a wrong name a person wrote is undone: entries are never edited, so through a revert.
+REVERT_HINT = (
+    "an audit-log entry is never edited: one that wrote a wrong name is undone with "
+    'record_decision(<config>, revert_to=<the entry before it>, reason="...") or `python -m '
+    'core_modelling decide <config> --revert-to N --reason "..."`, and show_decisions(cfg, env) '
+    "lists the entries"
+)
+# When a column the sources gained becomes a name a person may write.
+GAINED_HINT = (
+    "a column the sources gained is known once the model input is saved again "
+    "(save_model_input) or, without one, once EDA is rerun"
+)
+NAME_FIX = f"A name in the config file is corrected there; {GAINED_HINT}; {REVERT_HINT}."
 
 
 class By(StrictModel):

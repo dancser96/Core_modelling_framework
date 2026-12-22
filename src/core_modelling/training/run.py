@@ -1,7 +1,8 @@
-"""`run_training`: the Training stage for one entity, in the order of
+"""`run_training`: the Training stage, in the order of
 docs/components/training.md "How one run flows".
 
-1. Resolve the config (the audit log replayed, D-125), check the search's spaces and budget,
+1. Resolve the config (the audit log replayed, D-125), check its column names (`config.names`),
+   the search's spaces and budget,
    and pass the gate (`gate.py`): EDA and Feature Checks of the same data definition, the
    feature set in force, the train frame collected with its folds, the panel's counts and kinds
    against EDA's, a target the objective can take, the encoder fitted on train (a constraint on
@@ -49,6 +50,7 @@ from core_modelling.artifacts import StageResult, lap, stage_identity, write_sta
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import load_entries, record_stage_entry, resolve_config
 from core_modelling.config.identities import short
+from core_modelling.config.names import check_known_names
 from core_modelling.config.replay import Entry, signed_off
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
@@ -146,10 +148,8 @@ class OutOfFold:
     judged: dict
 
 
-def run_training(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
-) -> StageResult:
-    """Train one run for one entity: the bundle, the per-run ledger, the `analysis/` copies and
+def run_training(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> StageResult:
+    """Train one run: the bundle, the per-run ledger, the `analysis/` copies and
     `training/` under the next run number of `<use_case>/06_models/`, then the audit log's `run`
     entry. The result's `ledger` is the per-run ledger and its meta is `training.json`.
 
@@ -161,7 +161,7 @@ def run_training(
     clock = time.perf_counter()
     # A run setting: no model depends on it, no hash holds it
     threads = env.threads or os.cpu_count() or 1
-    opened = _open_run(cfg, entity, env, spark)
+    opened = _open_run(cfg, env, spark)
     seconds["frames"], clock = lap(clock)
     data, entry, notes = finish_selection(
         opened.frames.train, opened.encoder, opened.screened, opened.resolved, threads
@@ -202,24 +202,23 @@ def run_training(
     result.meta["timings"] = {"seconds": seconds}
     # Up to the write: `training/` cannot hold the time it takes to write itself
     result.meta["summary"]["seconds"] = round(sum(seconds.values()), 1)
-    _write(result, cfg, entity, env, opened, search.logs)
+    _write(result, cfg, env, opened, search.logs)
     return result
 
 
-def _open_run(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
-) -> Opened:
-    """Steps 1 to 3: the config resolved, the search's spaces checked, the gate
-    passed, the train frame collected, the panel's counts and kinds checked against EDA's, the
-    encoder fitted, the frame encoded and screened (the floor, then the cluster rule, which fit
-    no model and refuse when they leave no feature), and only then the run number reserved: every
-    refusal that needs no model comes before it."""
-    resolved = resolve_config(cfg, entity, env)
+def _open_run(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> Opened:
+    """Steps 1 to 3: the config resolved, its column names and the search's spaces checked,
+    the gate passed, the train frame collected, the panel's counts and kinds checked against
+    EDA's, the encoder fitted, the frame encoded and screened (the floor, then the cluster
+    rule, which fit no model and refuse when they leave no feature), and only then the run
+    number reserved: every refusal that needs no model comes before it."""
+    resolved = resolve_config(cfg, env)
+    check_known_names(resolved, env)
     check_spaces(resolved)
-    entries = load_entries(resolved, entity, env)
-    analysis = read_analysis(resolved, entity, env)
+    entries = load_entries(resolved, env)
+    analysis = read_analysis(resolved, env)
     features, opening, warnings = feature_set(analysis, resolved, entries)
-    frames = build_frames(resolved, entity, env, spark, "training", features=features)
+    frames = build_frames(resolved, env, spark, "training", features=features)
     check_panel(
         frames.meta["population"], analysis.eda_meta["population"], analysis.ledger,
         frames.meta["kinds"],
@@ -231,10 +230,10 @@ def _open_run(
     warnings += _time_budget_warning(resolved)
     warnings += raised_trials_warning(resolved)
     warnings += _few_events_warning(frames.train)
-    run = create_run(env, resolved, entity, analysis.tokens)
+    run = create_run(env, resolved, analysis.tokens)
     print(
-        f"training {run} of {resolved.use_case} on {entity}: {len(features)} features in force "
-        f"({len(opening['held'])} held, which for Training are excluded without a final "
+        f"training {run} of {resolved.use_case} on {resolved.entity}: {len(features)} features "
+        f"in force ({len(opening['held'])} held, which for Training are excluded without a final "
         f"decision; {len(opening['excluded'])} excluded; {len(opening['kept'])} kept; Feature "
         f"Checks' run held {opening['held_by_feature_checks']}); {len(frames.train):,} train rows"
     )
@@ -490,7 +489,6 @@ def _stage_meta(
 def _write(
     result: StageResult,
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     opened: Opened,
     logs: dict[str, str],
@@ -504,7 +502,7 @@ def _write(
     result.paths = write_stage(result, folder, "training", texts=logs)
     housekeeping = resolved.housekeeping
     record_stage_entry(
-        cfg, entity, env, stage="training", op="run", reason=RUN_REASON, run_id=run,
+        cfg, env, stage="training", op="run", reason=RUN_REASON, run_id=run,
         replayed_to=housekeeping["replayed_to"],
         resolved_input_hash=housekeeping["resolved_input_hash"],
     )  # fmt: skip

@@ -7,8 +7,8 @@ loggable training and evaluation settings built in M2.3 major step 1 (2026-11-13
 for the EDS's review; Evaluation (major step 3) added no field and one load refusal, a baseline
 form named twice; `product` and `activity`, the `inference` section's refusal, the rule
 `flag_goes_down`, `definition.json`, the `register` entry, the pinned draws and the wider
-sign-off signature built 2026-12-15 (M2.4 step 2), for the EDS's review;
-`schema_version` stays 1 (no bumps in 0.x until user testing, D-136 extending D-007 (c)) ·
+sign-off signature built 2026-12-15 (M2.4 step 2), for the EDS's review; the one top-level
+`entity`, `data.sources`, the name check on entry and the two templates built 2026-12-21, for the EDS's review; `schema_version` stays 1 (no bumps in 0.x until user testing, D-136 extending D-007 (c)) ·
 **Legacy:** `configs/_schema.py`, `configs/_TEMPLATE.yaml`
 **Related:** [dataset](dataset.md) (time model, frames, the model input) · [feature ledger](feature_ledger.md) ·
 [model bundle](model_bundle.md) (the run folder, `run.json`, the run's hashes) · [training](training.md) ·
@@ -35,7 +35,7 @@ template are built in M2.1: every section is validated from the start with the l
 defaults, and fields of stages not built yet are read once their stage is built. Field names may
 still be refined as each stage is built (D-129).
 
-**Sections.** Every stage reads the **shared sections** (`task`, `decision`, `entities`, `data`,
+**Sections.** Every stage reads the **shared sections** (`task`, `entity`, `decision`, `data`,
 `time`, `features`), which together are the data definition, so EDA, Feature Checks, Training and
 Evaluation can never look at different populations. Each stage also reads **its own section**,
 which holds that stage's knobs and nothing else. A section left out takes the automation level's
@@ -44,8 +44,7 @@ defaults, so a first run needs only the shared sections.
 | Section | Read by | Holds |
 |---|---|---|
 | `decision` | Training, Evaluation (EDA: `type`, `n`) | How the scores are used; the metric and the baselines, derived from it or overridden, all declared before any result (`CLAUDE.md` §4.3) |
-| `entities` | every stage | Which entities the use case applies to; their logical sources |
-| `data` | every stage | Keys, eligibility, target, the client split, the contract band, the saved model input |
+| `data` | every stage | The logical sources, keys, eligibility, target, the client split, the contract band, the saved model input |
 | `time` | every stage | The unit of analysis (`period`), the observation window, `w`, the validation period (may be null: an EDA-only config) |
 | `features` | every stage | The candidates (patterns), the kind overrides and the declared level orders |
 | `strata` | EDA, Evaluation, Monitoring | The stratification variables, level cap, minimum events (D-038) |
@@ -56,13 +55,13 @@ defaults, so a first run needs only the shared sections.
 | `monitoring` | Monitoring | Drift thresholds, the outcome join, the retrain policy |
 
 **The layout**, with the walking skeleton's `cc_acquisition` values (`conf/base/cc_acquisition.yml`;
-the template with every option's when-to-use is `conf/base/TEMPLATE.yml`). A second example,
+every option with its when-to-use is in `conf/base/TEMPLATE_reference.yml`). A second example,
 `conf/base/td_acquisition.yml` (term deposit), shares its model input: same sources, keys,
 period and `model_input`, its own target and eligibility. A `null` on a level
-path (`levels.py`) takes the level default; any other `null` is off or derived (the template's
+path (`levels.py`) takes the level default; any other `null` is off or derived (the reference template's
 reading key). `features.kinds`, `eda` and `feature_checks` show the M2.2 defaults and
 `decision.metric`, `decision.baselines`, `features.order`, `training` and `evaluation` the M2.3
-defaults ([the modelling fields](#the-modelling-fields)), as the template does; the two examples write `{}` for each Feature Checks step (its
+defaults ([the modelling fields](#the-modelling-fields)), as the reference template does; the two examples write `{}` for each Feature Checks step (its
 defaults, `stability`'s PSI flag at 0.25 being Monitoring's drift threshold).
 
 ```yaml
@@ -70,6 +69,7 @@ schema_version: 1
 task: binary
 use_case: cc_acquisition                 # letters, digits, _ and -; compared ignoring case (D-128)
 domain: retail
+entity: entity_a                         # the one entity; another entity is another config (D-034)
 product: null                            # optional label for the scores' consumers: what is sold, e.g. credit_card (D-128)
 activity: null                           # optional label: what the business does with the score; no retrain when set later
 automation_level: assisted               # autonomous | assisted (D-023)
@@ -80,17 +80,14 @@ decision:                                # declared before any result; never cha
   metric: null                           # null = log_loss (probability, threshold), roc_auc (ranking, top_n); regression rmse
   baselines: [population_base_rate, single_feature]   # + {previous_model: <column>}, {historic_predicted_rate: <number or column>}
 
-entities:                                # only the entities this use case applies to; data never merged (D-034)
-  entity_a:
-    sources:
-      features:                          # ordered: the first is the governing spine, the rest left-join to it
-        - retail_mart                    # a plain name: keys named as in data.keys
-        - {source: retail_fs_extract, keys: {unit_id: customer_no, period: as_of_date}}   # own key names
-      # features: [feature_store]                   # the feature-store settings ship commented out (D-021)
-      # features: [feature_store, retail_mart]
-      targets: retail_holdings           # left-joins to the spine; omit when the target is a feature-source column
-
 data:
+  sources:                               # logical names; the environment file maps them (D-130)
+    features:                            # ordered: the first is the governing spine, the rest left-join to it
+      - retail_mart                      # a plain name: keys named as in data.keys
+      - {source: retail_fs_extract, keys: {unit_id: customer_no, period: as_of_date}}   # own key names
+    # features: [feature_store]                   # the feature-store settings ship commented out (D-021)
+    # features: [feature_store, retail_mart]
+    targets: retail_holdings             # left-joins to the spine; omit when the target is a feature-source column
   keys: {unit_id: client_id, period: snapshot_month}   # the spine's key names (and any source's without its own); renamed to unit_id, period at load; the id cast to string
   model_input: retail_acquisition_input  # optional: the saved model input's logical name, shared with td_acquisition (D-131); omit = build in memory
                                          # one table may serve several use cases (run a.yml b.yml --stages target_factory)
@@ -201,7 +198,7 @@ monitoring:
 **Model input.** `data.model_input` names, by logical name, the one saved table every stage after
 Target Factory works from; the environment file maps the name to a parquet path, which may carry
 a scheme (`hdfs://`, `file://`). One table may
-serve several use cases that share the entity's feature sources, `data.keys` and `time.period`
+serve several use cases of one entity that share the feature sources, `data.keys` and `time.period`
 (`run a.yml b.yml --stages target_factory`): it holds the sources joined plus one target column
 per use case, and eligibility, the candidates, the contract checks and the client split are
 derived on read from each reader's config. Without the field the same frames are built in memory.
@@ -254,12 +251,12 @@ resolved config always states the value in force and a `set` on `training.object
 | `fold_repeats` | `1` | Further dealings of the folds; every trial is judged on all of them. For few events (below 100 converting clients or 200 events): `3` | yes (Training) |
 | `objective` | `null`: `log_loss` for binary, `squared_error` for regression | How the booster learns. Regression allows `squared_error`, `tweedie`, `poisson`, `absolute_error`, `huber`; binary `log_loss` only. For an amount with many zeros and a long tail: `tweedie`, with `decision.metric: tweedie_deviance`. `absolute_error` together with `monotone` is refused at load (T43): use `huber` | yes (Training) |
 | `tweedie_variance_power` | `null`: 1.5 under `tweedie` | The objective's variance power, between 1 and 2. Refused with another objective | yes (Training) |
-| `monotone` | `{}` | `{feature: increasing \| decreasing}`, on numeric features and ordered categoricals; applied to every fit of the run. A constraint on an unordered categorical is refused when Training starts | yes (Training) |
+| `monotone` | `{}` | `{feature: increasing \| decreasing}`, on numeric features and ordered categoricals; applied to every fit of the run. A name that is no candidate is refused as it is entered ([requirement 7](#phase-2-requirements)); one outside the feature set in force warns (`setting_feature_not_in_force`); a constraint on an unordered categorical is refused when Training starts | yes (Training) |
 | `search_space` | `{}`: the bounded ranges of [training](training.md) | `{family: {parameter: leaf}}`; a leaf is `{low, high, log, integer, start}` (a range, `start` optional) or `{value}` (a constant). An entry replaces one leaf of the family's default space | yes (Training) |
 | `selection.cluster` | `true` | The cluster rule, the second rule: one representative per redundancy cluster among the features the floor left (the strongest member; a protected member stays beside it) | yes (Training) |
 | `selection.floor_z` | `2.0` | The floor, the first rule: a feature is dropped below a train concordance of 0.5 + z · SE. `null` switches it off. Below about 300 converting train clients use 1 or `null` (`training.md` → the floor) | yes (Training) |
 | `selection.prune` | `true` | Importance pruning, the third rule: in each of ten draws LightGBM's fold models are fitted beside five noise columns, and a feature is dropped unless its contribution share beats the best noise column's in at least seven draws. It also runs the `unused` rule, which has no switch of its own: after the search, the features the final model never splits on are dropped and the model is fitted again. A protected feature is never dropped ([training](training.md#selection), items 4 and 5) | yes (Training) |
-| `selection.protect` | `[]` | Features every rule measures and none drops, as a `keep` in the audit log does: for a feature the user or the business prefers in the model, without an audit-log entry. It never overrides an open flag, an `exclude` or an automatic exclusion: a name outside the feature set in force warns (`protected_feature_not_in_force`), and a name that is no candidate is refused when Training starts | yes (Training) |
+| `selection.protect` | `[]` | Features every rule measures and none drops, as a `keep` in the audit log does: for a feature the user or the business prefers in the model, without an audit-log entry. It never overrides an open flag, an `exclude` or an automatic exclusion: a name outside the feature set in force warns (`protected_feature_not_in_force`), and a name that is no candidate is refused as it is entered ([requirement 7](#phase-2-requirements)) | yes (Training) |
 | `categoricals.min_level_client_count` | `50` | A level seen in fewer distinct train clients joins `__other__` | yes (Training) |
 | `categoricals.unordered` | `native` | `native`: unordered categoricals are declared to the library; `codes`: the same integers passed as numbers | yes (Training) |
 | `calibration.method` | `null`: binary `platt` for a `probability` decision, else `none`; regression `mean` for `tweedie` and `poisson`, else `none` | `platt`, `beta` or `none` for binary; `mean` or `none` for regression. The prior-shift offset applies under every method whenever sampling happened (`CLAUDE.md` §4.7) | yes (Training) |
@@ -271,7 +268,7 @@ resolved config always states the value in force and a `set` on `training.object
 |---|---|---|---|
 | `slices.top_pct` | by level: `[0.01, 0.1]` autonomous, `[0.01, 0.05, 0.1]` assisted | Shares of the ranking, each in (0, 1], at which the metrics are cut; the slices are cut inside each period. The order matters: when the decision names no slice (any decision but `top_n`), the strata's list and the explanation's cut row use the first configured slice (the first `top_pct`, else the first `top_n`) | yes (EDA, which shows the decision slices) |
 | `slices.top_n` | `[]` | A `top_n` is a share of one period's eligible population | yes (EDA) |
-| `skip_views` | `[]` | The report's views to leave out, by name (the list below). Every view renders by default and the summary always. Change it to leave out views you do not need. A name that is no view, or `summary`, is refused when Evaluation starts, before anything is scored, with the list of valid names | yes (Evaluation) |
+| `skip_views` | `[]` | The report's views to leave out, by name (the list below). Every view renders by default and the summary always. Change it to leave out views you do not need. A name that is no view, or `summary`, is refused at load, with the list of valid names | yes (Evaluation) |
 | `intervals.replicates` | `200` | The client bootstrap's replicates, at least 20 (fewer give no usable percentile interval). More steady the bounds' last digit and cost time; fewer speed a draft run | yes (Evaluation) |
 | `intervals.level` | `0.95` | The interval's coverage, strictly between 0 and 1 | yes (Evaluation) |
 
@@ -293,9 +290,10 @@ section (no gates, D-032; the section returns when M2.4 gives it content);
 read it); `training.categoricals.min_level_count` (replaced by `min_level_client_count`);
 `evaluation.views` (replaced by `skip_views`); `training.sampling.seed` (the draw uses
 `training.seed`). The `inference` section is refused by name, also when empty: the version that
-scores is an argument of the scoring call, never the config (D-143). The calibration method `isotonic` is refused as a
-method the task does not allow. The `skip_views` name `permutation_importance` is refused when
-Evaluation starts: `importance` draws it now.
+scores is an argument of the scoring call, never the config (D-143). The `entities` block is
+refused by name, pointing to `entity` and `data.sources` (D-034). The calibration method `isotonic` is refused as a
+method the task does not allow. The `skip_views` name `permutation_importance` is refused at
+load as no view: `importance` draws it now.
 
 **Refused at load,** each naming the field:
 - a `decision.metric`, a `training.objective` or a `calibration.method` the task does not allow;
@@ -306,8 +304,10 @@ Evaluation starts: `importance` draws it now.
 - a class-weight parameter in `training.search_space` (`scale_pos_weight`, `is_unbalance`,
   `class_weight`, `class_weights`, `auto_class_weights`, in any case): it changes the class
   balance without the calibration knowing, so the message points to
-  `sampling: negative_downsampling`. A library alias of one of them is caught when Training
-  starts, where every parameter name is checked against the family's allowed set;
+  `sampling: negative_downsampling`. A library alias of one of them is caught by the next check;
+- a parameter name in `training.search_space` that the family's `fit` does not take
+  (`model.families.check_params`), so a non-empty `search_space` imports the model libraries at
+  load;
 - a name the framework owns in `training.search_space`: the objective, the seed, the thread
   count, the constraints and the categorical declarations (`objective`, `loss_function`,
   `random_state`, `n_jobs`, `monotone_constraints`, `categorical_feature`, `missing` and their
@@ -320,7 +320,9 @@ Evaluation starts: `importance` draws it now.
 - LightGBM's `monotone_constraints_method: advanced` (it broke the constraint when measured),
   and `intermediate` together with `colsample_bynode` (LightGBM would fall back to `basic` with
   only a warning);
-- a `features.order` list that is empty or repeats a level.
+- a `features.order` list that is empty or repeats a level;
+- an `evaluation.skip_views` name that is no view of the report, or the summary, which always
+  renders (`schema.check_view_names` against `REPORT_VIEWS`).
 
 **Who reads what, for the stage digests** (`artifacts.SETTINGS_PATHS_BY_STAGE`; a stage's stored
 artifacts are stale when a value under its paths changed):
@@ -339,7 +341,7 @@ and evaluated under another would be scored on its own train clients.
 
 ## Phase 2 requirements
 1. Every config has `schema_version` and `task` (`binary` or `regression`; any other value is
-   refused at load). From release 1.0, a field that gains a new accepted form (as `sources.features`
+   refused at load). From release 1.0, a field that gains a new accepted form (as `data.sources.features`
    accepting `{source, keys}`) also bumps `schema_version`, so an older framework refuses the config
    by its version, not with a type error.
 2. Load = the config file, migrated, the level defaults applied, validated with Pydantic v2
@@ -354,7 +356,7 @@ and evaluated under another would be scored on its own train clients.
    - the framework version (`framework_version`) and when it was resolved (`resolved_at`);
    - the environment values the run used (`environment`: the physical sources, roots, Spark
      settings and the collect budget), since they sit outside every hash (D-130);
-   - the identities: the entity, the config, data-definition and resolved-input hashes with
+   - the identities: the config, data-definition and resolved-input hashes with
      `hash_version`, the last entry replayed (`replayed_to`) and the fields the level filled
      (`level_filled`); the nulls the task filled are recorded as `task_filled` (path → value). The
      hashes exclude this block, so they don't depend on themselves.
@@ -379,18 +381,21 @@ and evaluated under another would be scored on its own train clients.
    FLAML's (T9), and never through the audit log; no gate is built on it: the report and the card
    show the model against each declared baseline (D-032; [the modelling
    fields](#the-modelling-fields)).
-5. **Entities and sources:** a use case lists the entities it applies to (often one), each with
-   its logical sources. Sources differ by domain and often by use case. Nothing runs or compares
-   across entities by default (D-034). Per entity, `sources.features` is an **ordered list**: the
+5. **Entity and sources:** a config names one entity, `entity: <name>` at the top beside
+   `use_case` and `domain` (the same name rule), and its logical sources in `data.sources`.
+   Sources differ by domain and often by use case. Data is never merged across entities: a use
+   case on two entities is two configs, and a config that still has an `entities` block is
+   refused at load, naming the replacement (D-034). `data.sources.features` is an **ordered list**: the
    first source is the **governing spine**, and the others are left-joined to it on the keys;
-   `sources.targets` is one source, left-joined to the spine and contributing only the target,
+   `data.sources.targets` is one source, left-joined to the spine and contributing only the target,
    omitted when the target is a column of a feature source (D-129; the join rules:
    [dataset](dataset.md#sources-and-joins-d-129)). Each entry is a logical name, or
    `{source, keys}` for a source whose key columns are named unlike the spine's `data.keys`; a key
    left out falls back to `data.keys`, and the spine is always a plain name. The feature store is one more logical source, alone or
    next to a mart; the release example shows all three settings, two of them commented out, and a
    `feature_store` source is refused until OD-26 is designed (D-021). Physical names never appear
-   in the config: the environment file maps each logical name per entity (D-130).
+   in the config: the environment file of the same entity maps each logical name (D-130;
+   [environment](environment.md#requirements-and-design-constraints), requirement 5).
 6. **Stepwise sections:** eligibility steps are ordered and named, and each produces a log entry
    (rows in → out, reason); Feature Checks' five steps run in a fixed order (quality, leakage,
    time alignment, stability, redundancy), one typed entry each in the `feature_checks` mapping,
@@ -413,12 +418,32 @@ and evaluated under another would be scored on its own train clients.
    own column is refused with that hint); `data.target.column` alone names an upstream target
    as the source does, `target` included, never a key name
    ([dataset](dataset.md#sources-and-joins-d-129)).
-7. **Features:** candidates are explicit lists or patterns; `features.kinds` overrides a column's
-   kind (`numeric` or `categorical`; the default comes from the Spark schema, [eda](eda.md)), and
-   an override naming a column that is not a candidate fails loud; `features.order` declares an
-   ordered categorical's levels, lowest first ([the modelling
-   fields](#the-modelling-fields)). Human decisions go both ways:
-   `exclude` (out of every later run), `include` (reverses an exclude) and `keep` (settles the open
+7. **Features:** candidates are explicit lists or patterns, and a pattern that matches no column
+   is refused ([dataset](dataset.md), `check_patterns_match`); `features.kinds` overrides a
+   column's kind (`numeric` or `categorical`; the default comes from the Spark schema, [eda](eda.md));
+   `features.order` declares an ordered categorical's levels, lowest first ([the modelling
+   fields](#the-modelling-fields)). **Names are checked where they are entered**
+   (`config/names.py`). `known_columns(cfg, env)` gives a data definition's candidate columns,
+   each with whether its type is supported, without a Spark job: the saved model input's sidecar
+   ([dataset](dataset.md#model-input-d-131); it holds no kinds, so every candidate counts as
+   supported), else the feature ledger EDA wrote, else `None`.
+   `check_names(resolved, known)` refuses, in one error, every unknown name in the seven fields
+   that hold column names (`features.kinds`, `features.order`, `strata.variables`,
+   `eda.key_features.include`, `training.monotone`, `training.selection.protect` and the columns
+   of `decision.baselines`), each with its closest known names; `strata.variables` and
+   `eda.key_features.include` must name supported candidates. The error ends with how a name is
+   corrected: in the config file, or an audit-log entry undone with `revert_to`; a column the
+   sources gained is known once the model input is saved again or, without one, once EDA is
+   rerun. It runs:
+   - in every stage right after the config is resolved, before its first Spark job; EDA checks
+     against the saved model input only, never the ledger it refreshes;
+   - in the audit log when a `set` on one of these fields is recorded ([the audit log's
+     operations](#allowed-decisions-a-closed-list-of-operations)).
+
+   When neither the sidecar nor the ledger exists the check is skipped, and the late checks in
+   the frames, EDA and Training's gate remain the last line.
+
+   Human decisions go both ways: `exclude` (out of every later run), `include` (reverses an exclude) and `keep` (settles the open
    flags it names and protects from automated pruning, as `training.selection.protect` does
    without an entry; D-134). They are entries in the decision
    audit log, one per group with one required reason, never edits to the config (D-043, D-125).
@@ -479,12 +504,21 @@ and evaluated under another would be scored on its own train clients.
 13. **Metric slices:** `top_pct` and `top_n` lists; either may be empty. EDA reads them too:
     each key feature alone at the slices, a view and never a baseline, with `decision.n` as the
     first slice for a `top_n` decision ([EDA](eda.md) "At the decision's slices").
-14. **Templates guide:** the base template lists every option with a one-line when-to-use, and
-    validation errors say how to fix the problem. Its header key says how to read a line
-    (`# required`; a plain value is the default; `null · level:` names both levels' values) and
-    where a comment sits: a short comment on the line it explains, a longer one right above its
-    key, and a level line always names both levels' values inline. A test checks every schema
-    field against the template, so an omitted value's default is always on display.
+14. **Templates guide:** two templates, kept in step in the same change (D-043 (e)), and
+    validation errors say how to fix the problem.
+    - `conf/base/TEMPLATE.yml` is the short one a person copies (`init` copies it): about 85
+      lines, an inline comment each, every value filled with its default; the few fields that
+      stay `null` say what `null` becomes. `feature_checks`, `training.search_space` and
+      `monitoring` are left out, with a pointer to the reference.
+    - `conf/base/TEMPLATE_reference.yml` explains every field and every option with a one-line
+      when-to-use. Its header key says how to read a line (`# required`; a plain value is the
+      default; `null · level:` names both levels' values) and where a comment sits: a short
+      comment on the line it explains, a longer one right above its key, and a level line always
+      names both levels' values inline.
+
+    `tests/test_config_schema.py` checks every schema field against the reference, so an omitted
+    value's default is always on display; `tests/test_templates.py` fails when a field of the
+    short one is missing from the reference or the two disagree.
 15. **Migrations:** small functions `migrate_vN_to_vN+1(dict) -> dict`, applied automatically with a
     deprecation warning.
 
@@ -499,7 +533,7 @@ candidates) changes only by a new config, which reruns EDA onwards but keeps the
 (D-125, D-131). Every later decision, by a person or a rule, is an entry in the decision audit
 log. Replaying the config plus its entries, in the order of their numbers, gives a run's one
 input, the **resolved config**, validated by the same Pydantic schema. The log never changes the
-data definition (entity, sources, eligibility, target spec, period, window, candidates):
+data definition (`task`, entity, sources, keys, eligibility, target spec, period, window, candidates):
 changing it means a new config, with fresh EDA and Feature Checks. Entries are never changed or
 renumbered; a reversal is a new entry, feature by feature (`include`) or back to an earlier
 state as a whole (`revert`). Two exceptions: a person's reason, which is documentation, is
@@ -522,7 +556,7 @@ any extension-point entry.
 | person | `keep`: settles the open flags it names (`findings`), each open on every feature it names; by default the features' open flags, which must then be the same on each (else one keep per finding set); also protects from automated pruning | changes the input |
 | person | `set`: change one listed setting (next section) | changes the input |
 | person | `revert`: go back to the state after an earlier entry (`to_seq`; 0 is the config as written) | changes the input: replay takes that stored state |
-| person | `sign_off`: approve a run's final feature list (D-031). It holds the run number (`run_id`), the final list (`features`), each final feature as the signature covers it (`signed_features`: its name, kind, declared level order and monotone direction) and the feature signature, and covers every run of the same data definition with the same signature, earlier ones included: a person defends how features enter the model, not hyperparameters ([identities](#identities-d-088-d-125-how-the-hashes-work)). Written by `sign_off(cfg, entity, env, run, reason)` or `decide --sign-off --run r007 --reason …` | trail |
+| person | `sign_off`: approve a run's final feature list (D-031). It holds the run number (`run_id`), the final list (`features`), each final feature as the signature covers it (`signed_features`: its name, kind, declared level order and monotone direction) and the feature signature, and covers every run of the same data definition with the same signature, earlier ones included: a person defends how features enter the model, not hyperparameters ([identities](#identities-d-088-d-125-how-the-hashes-work)). Written by `sign_off(cfg, env, run, reason)` or `decide --sign-off --run r007 --reason …` | trail |
 | person | `register`: written through `record_register` once the version is published ([lifecycle](lifecycle.md#publishing)), with the run (`run_id`), the version (`version`, `v` and three digits or more) and the model hash (`model_hash`, a full SHA-256); its reason is `registered as v003`; `promote`: M3 | trail |
 | rule | `exclude`: none written in Phase 2 (lineage and unsupported types leave through the candidate resolution, never as entries; D-134) | changes the input |
 | stage | `flag`: written by Feature Checks, one per finding (`finding: <step>.<finding>`) with its features, only when that set differs from the finding's latest entry; an empty set closes the finding | changes the input: replay writes the open flags' features into `features.held`, which Training holds out of its feature set ([feature checks](feature_checks.md), D-134) |
@@ -573,8 +607,13 @@ any extension-point entry.
   touches the data definition, the setting isn't listed or sits under a `feature_checks` step the
   config doesn't run, the value fails the schema, `findings` comes without `keep`, names a flag
   not open on every one of the keep's features or is `[]` while flags are open on them, a
-  default keep's features have different open flags, or a `set` or a `revert` moves the
-  validation period to `null` or to one a Feature Checks `run` entry lists (D-088). At replay,
+  default keep's features have different open flags, a `set` or a `revert` moves the
+  validation period to `null` or to one a Feature Checks `run` entry lists (D-088), a `set` on a
+  field that holds column names names a column the data definition lacks (`check_names`,
+  [requirement 7](#phase-2-requirements)), or the entry's `stage` is none of the stage names
+  (`replay.STAGE_NAMES`). Such a `set` starts a Spark session (a JVM, no job) when the config
+  names a model input, to read its sidecar through the session's transport; when no candidate
+  columns are known yet it is recorded, with a line saying it was not checked and why. At replay,
   `resolve_config` refuses as stale a resolved validation period that a replayed Feature Checks
   `run` entry lists, so a hand-written entry is caught too; Training's and Evaluation's `run`
   entries are never read for it.
@@ -730,8 +769,8 @@ The replay code is expected to be a few dozen lines. That is a design target, no
 
 ### Tidying the log
 A cluttered log tempts a person to delete the `decisions` folder, which works but loses every
-decision and its reason, so the framework offers a tidy. `tidy_log(cfg, entity, env)` (public,
-`runs.py`), or `python -m core_modelling decide <config> --entity <entity> --tidy` (no
+decision and its reason, so the framework offers a tidy. `tidy_log(cfg, env)` (public,
+`runs.py`), or `python -m core_modelling decide <config> --tidy` (no
 `--reason` and no other `decide` option with it):
 1. saves the whole log as one file beside the log folder,
    `decisions_before_tidy_<UTC time>.json`, in the format of a version's `decisions.json`
@@ -773,7 +812,9 @@ What goes: the earlier flags, the Feature Checks runs that add no compared perio
 - **No run folder is touched.**
 
 ### One entry
-Fields: `seq`, `time`, `by` (`kind`: person / rule / stage, plus `id`), `stage`, `op`, then
+Fields: `seq`, `time`, `by` (`kind`: person / rule / stage, plus `id`), `stage` (one of
+`replay.STAGE_NAMES`: `target_factory`, `eda`, `feature_checks`, `training`, `evaluation`,
+`sign_off`, `register`, `promote`), `op`, then
 `features` (empty only in a `flag` entry, which closes the finding; in a `sign_off`, the run's
 final list), `path` / `from` / `to` (`to` may be null, e.g. sampling off) or `to_seq` (a
 `revert`), `finding` (a `flag`: `<step>.<finding>`), `findings` (a `keep`: the findings it
@@ -837,7 +878,7 @@ table](feature_checks.md#the-finding-table); a name or kind changed is a log-for
 ```
 
 ### The final config as one file
-`resolve_config(cfg, entity, env, upto=None, save_to=None)` returns the resolved config, or writes it
+`resolve_config(cfg, env, upto=None, save_to=None)` returns the resolved config, or writes it
 as one YAML file with each value's entry number as a comment and, per revert replayed, one header
 line `# entry 14 reverted to the state after #8`. It is a view, regenerated on demand and never
 edited back: it takes the config as loaded and refuses a resolved one, and a resolved config
@@ -847,8 +888,8 @@ saves its resolved config with its artifacts.
 ### Storage
 - **Locally:** one small JSON file per entry, per instance, at
   `<roots.data>/<use_case>/04_feature/<ddh>/decisions/<seq>.json`: root, then use case, then
-  layer; the root is the entity's area and the framework adds no entity segment, since the
-  data-definition hash `<ddh>` carries the entity (D-136; the folder's other artifacts:
+  layer; the root is the area of the environment file's entity and the framework adds no entity
+  segment, since the data-definition hash `<ddh>` carries the entity (D-136; the folder's other artifacts:
   [feature ledger](feature_ledger.md), [eda](eda.md), [feature checks](feature_checks.md)).
   The file is `<seq>.json`, zero-padded to four digits. No append is needed. Two simultaneous
   writers can't interleave: each write is create-if-absent, and on a clash the write fails and
@@ -904,7 +945,7 @@ sign-off names who signed (D-031). `register` writes its own entry through `reco
 `record_decision`, `update_reason`, `show_decisions`, `resolve_config`, `sign_off` and `tidy_log`, plus the CLI command
 `python -m core_modelling decide`, are Public API (D-024;
 [architecture](../architecture.md#public-api)); their signatures are in the Interface section
-below. `sign_off(cfg, entity, env, run, reason)` reads the run's final features from its
+below. `sign_off(cfg, env, run, reason)` reads the run's final features from its
 bundle, each with its kind, declared level order and monotone direction, and writes the
 `sign_off` entry ([model bundle](model_bundle.md)); `decide --sign-off
 --run r007 --reason …` does the same from the CLI. Writing any other entry is one call in a
@@ -913,14 +954,12 @@ notebook, or the same through `decide`:
 ```python
 record_decision(
     "conf/base/cc_acquisition.yml",
-    entity="entity_a",
     exclude=["cc_preapproval_score_trap_leak", "cc_campaign_response_score_trap_leak"],
     reason="Set after the offer, so not known at scoring time",
     evidence=["#3", "feature_checks report: Leakage"],
 )
 record_decision(
     "conf/base/cc_acquisition.yml",
-    entity="entity_a",
     keep=["login_digital_mobile_cnt", "login_digital_mobile_cnt_0_2_months_avg"],
     findings=["stability.concordance_unstable"],  # optional: default every open flag on them
     reason="Digital adoption grew after the app relaunch; monitoring watches it",
@@ -931,14 +970,18 @@ record_decision(
 The CLI does the same with `decide --exclude …` or `decide --keep … --findings …`. Going back to
 an earlier state is the fifth operation, `record_decision(…, revert_to=8, reason=…)` or
 `decide --revert-to 8`; exactly one of the five (`exclude`, `include`, `keep`, `set`,
-`revert_to`) per call (the `revert` bullet above).
+`revert_to`) per call (the `revert` bullet above). Every `record_decision` prints the entry it
+wrote in one line (its number, the change from → to, by whom and at which stage), then the call
+that undoes it, a revert to the entry before it, in the Python and the CLI form. An entry is
+never edited, so a refusal of a wrong name a person wrote, and the feature ledger's hint, say it
+is undone with `revert_to` (`replay.REVERT_HINT`).
 
 An exclusion is recorded once: a person's `exclude` of a feature already excluded is refused,
 since it changes nothing in the config, yet the [register gate](lifecycle.md#the-gate) reads
 every entry after the sign-off as a decision the signer has not seen. When the exclude in force
 is a person's, the refusal points to correcting its reason; when it is a rule's, it names the
 rule, its stage and reason, and says the rule is changed in the config. A reason is corrected
-in place: `update_reason(config_path, entity, seq, reason, env_path=None)`, or
+in place: `update_reason(config_path, seq, reason, env_path=None)`, or
 `decide --update-reason 6 --reason "<text>"`, rewrites the reason of entry `seq` and appends
 nothing. The new entry goes to `<seq>.json.tmp` in the log folder, which no reader picks up,
 and then replaces the entry at once, so an interrupted write leaves the old entry whole; the
@@ -948,7 +991,7 @@ a stage's entry, a rule's exclude, a sign-off or a register entry. A reason feed
 replay and no gate; files written earlier (a run's sign-off table, a card, a registered
 version's `decisions.json`) keep the text they were written with.
 
-`show_decisions(cfg, entity, env)` returns the log as a table, one row per entry, with the
+`show_decisions(cfg, env)` returns the log as a table, one row per entry, with the
 columns `seq`, `time`, `by`, `stage`, `op`, `run` (the entry's run number, empty for an entry
 without one), `what`, `reason` and `evidence`, as below. `what` reads `finding: a, b` for a
 `flag`, the features for an `exclude` or `include`, `a, b (settles finding)` for a `keep`,
@@ -1006,7 +1049,7 @@ model card list, and `register` needs no entry for them (D-134).
 | #13 → run `r003` | 3 (+`nationality`) | 5 | 2 | 300 | `h13` |
 | #14–18 | unchanged: the run markers, the sign-off, register and promote are the trail | | | | `h13` |
 
-`resolve_config(cfg, entity, env, upto=13)` gives the state run `r003` trained on, each value pointing
+`resolve_config(cfg, env, upto=13)` gives the state run `r003` trained on, each value pointing
 at the entry that set it:
 
 ```yaml
@@ -1077,10 +1120,10 @@ column read as binary and as regression has two digests.
 |---|---|---|---|
 | config hash | the use-case definition: every section after level resolution | the housekeeping block; the environment file (tables, paths, Spark, theme; D-130); the audit log's entries | the config file changes, which after Target Factory means a new config; decisions in the log leave it unchanged |
 | data-definition hash | `task`, entity, sources, keys, eligibility steps, target spec, the `time` part `period`, `observation_window`, `target_window`, candidates | the validation period (in the config; EDA and Feature Checks read it only to leave it out of the compared periods, and a `set` to a compared period is refused); `features.kinds` (how a column is read, not which); the inference period (a run argument); the stage sections; `product` and `activity`, labels for the scores' consumers (D-128) | the population, the target, the unit of analysis, the window or the candidates change. It keys the folder `<use_case>/04_feature/<ddh>/` under the entity's root: the audit log and the EDA and Feature Checks artifacts training needs (D-031, D-136) |
-| target-spec hash | `task`, the target spec, the keys, the target window, the entity's target source: what one label column depends on | everything else | the label's meaning changes (the same upstream column read as binary and as regression is two labels); it keys each use case in the model input's sidecar (D-131) |
+| target-spec hash | `task`, the target spec, the keys, the target window, the target source: what one label column depends on | everything else | the label's meaning changes (the same upstream column read as binary and as regression is two labels); it keys each use case in the model input's sidecar (D-131) |
 | resolved-input hash | the config plus its entries, resolved (the run's one input) | the housekeeping block; `product` and `activity`, labels that change no computation, so one set after training needs no retrain; the environment file; the trail entries, which change nothing (`flag` entries are not trail: the hash sees `features.held`) | every entry that changes the input: `exclude`, `include`, `keep`, `set`, `revert`, and `flag` through `features.held` |
 | stage settings digest | per stage, the settings paths it reads ([the modelling fields](#the-modelling-fields) → "Who reads what") | every other setting | a value under its paths changes: the stage's stored artifacts are stale; Evaluation finds its run by Training's digest and the data-definition hash (D-139) |
-| sources digest | per stage, the environment file's entries for the sources the config names on its entity: the feature sources, the target source and the model input | the logical names, which the data-definition hash covers | a source is mapped elsewhere: the stage's artifacts and the runs trained on it are stale |
+| sources digest | per stage, the environment file's entries for the sources the config names: the feature sources, the target source and the model input | the logical names (the feature and target sources' are in the data-definition hash) | a source is mapped elsewhere: the stage's artifacts and the runs trained on it are stale |
 | `run_id` | the run number, `r` and at least three digits (`r001`, `r007`, `r1000`; typed `r7` or `7` on the CLI and in `find_run`, it is normalised): one Training call and its Evaluation, a running number per use case | not a hash: the hashes the run was built from, the entity, who started it and when are fields of its `run.json` ([model bundle](model_bundle.md#runjson)) | every Training run; a number is not given again while its run is on disk, registered or named in the audit log, so after a [tidy](#tidying-the-log) a deleted, unregistered run's number is free again, as is a crashed run's that wrote no entry (D-139). It never leaves the workspace: a registered version is named `v001`, `v002`, … and names no run outside its copy of the audit log (D-142) |
 | feature signature | each final feature, in the model's order: its name, kind, declared level order (an ordered categorical's only) and monotone direction ([model bundle](model_bundle.md#the-hashes)) | the hyperparameters, the unordered mode (`training.categoricals.unordered`), an unordered feature's levels, `raw_type` and everything else | a feature enters or leaves, or changes kind, level order or direction; a `sign_off` covers every run of the same data definition with the same signature (D-125 (c)) |
 | `recipe_hash` | the recipe, whose keys are pinned, as [model bundle](model_bundle.md#the-hashes) lists it | the calibration's fitted numbers | the recipe changes; a production retrain keeps it (D-052) |
@@ -1091,14 +1134,15 @@ keys and period plus each use case's target-spec hash, never the data-definition
 changed eligibility, window or candidate list reruns EDA onwards and keeps the table (D-088,
 D-131; [dataset](dataset.md#model-input-d-131)).
 
-A worked example, one use case on two entities:
-1. The DS writes the config and runs EDA and Feature Checks on entity A. The artifacts are keyed by
-   the data-definition hash `d_A`.
-2. Training on entity A finds `d_A`'s artifacts, replays the entries so far into the resolved input
-   `i1`, and runs as `r001`, whose `run.json` records `i1`, `d_A` and the entity. The same config on
-   entity B needs its own EDA and checks (`d_B`: the entity is part of the hash), its own log and
-   its own runs; under one laptop root the two sit side by side as `<use_case>/04_feature/d_A/`
-   and `…/d_B/`, and their runs share `<use_case>/06_models/`, each `run.json` naming its entity.
+A worked example, one use case on entity A and then on entity B:
+1. The DS writes the config with `entity: entity_a` and runs EDA and Feature Checks. The artifacts
+   are keyed by the data-definition hash `d_A`.
+2. Training finds `d_A`'s artifacts, replays the entries so far into the resolved input `i1`, and
+   runs as `r001`, whose `run.json` records `i1`, `d_A` and the entity. Entity B is a second
+   config (`entity: entity_b`), run with entity B's environment file: its own EDA and checks
+   (`d_B`: the entity is part of the hash), its own log and its own runs; with both environment
+   files on one laptop root the two sit side by side as `<use_case>/04_feature/d_A/` and
+   `…/d_B/`, and their runs share `<use_case>/06_models/`, each `run.json` naming its entity.
 3. The DS records a human `exclude` for one feature: an entry in the audit log, not a config edit.
    The config hash stays `c1` and the candidates are unchanged, so `d_A` stays and no EDA rerun is
    needed. The resolved-input hash becomes `i2`, and training reruns as `r002`, whose `run.json`
@@ -1242,8 +1286,10 @@ changed in M2.3's major step 1, in place as well: the modelling fields, the Trai
 Evaluation `run` entries, the `sign_off` entry with `signed_off`, the loggable training and
 evaluation leaves, the stage digests and `models_dir`. Package:
 `core_modelling/config/` (`schema.py`, `levels.py`, `migrations.py`, `identities.py`,
-`replay.py` (the entry model, the operations, the replay, `check_resolved`, `dump_resolved`),
-`audit_log.py` (storage and the public functions)); `sign_off` in `core_modelling/runs.py`
+`replay.py` (the entry model, the operations, the replay, `check_resolved`, `dump_resolved`,
+`STAGE_NAMES`, `REVERT_HINT`, `NAME_FIX`), `audit_log.py` (storage and the public functions),
+`names.py` (`known_columns`, `check_names`, `check_known_names`: [requirement
+7](#phase-2-requirements))); `sign_off` in `core_modelling/runs.py`
 ([model bundle](model_bundle.md)); the CLI command `decide` in `core_modelling/__main__.py`.
 - `load_config(path: str | Path) -> UseCaseConfig` (public): YAML → `migrate` →
   `apply_level_defaults` (fills nulls only) → `UseCaseConfig.model_validate`, with `extra="forbid"`
@@ -1259,8 +1305,8 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   the fields and refusals of [the modelling fields](#the-modelling-fields), and
   `decision.metric`, `training.objective` and `training.calibration.method` filled at load when
   null, so the resolved config states the value in force; `decision.gate_metric`, the `lifecycle`
-  section and the other gone keys fail as unknown keys, and an `inference` section is refused by
-  name (`_refuse_inference`, a `model_validator` before the fields). M2.2 step 1: `time.validation_period` is required but may be null
+  section and the other gone keys fail as unknown keys, and an `inference` section and an `entities` block are refused by
+  name (`_refuse_inference`, `_refuse_entities`, `model_validator`s before the fields). M2.2 step 1: `time.validation_period` is required but may be null
   (the `v` rules then skip); `eda.snapshot` is `last` or a period inside the window by period index,
   a date held as its period's last day under the typo rule (a `model_validator` on `UseCaseConfig`,
   since it needs `time`; the typo rule is one private helper, `_accepted_period_end(value, period,
@@ -1279,8 +1325,9 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   naming the five, and `quality.nulls_informative_min` at or above `leakage.null_concordance_max` is
   refused naming both values when both steps are present (two `model_validator`s on `FeatureChecks`;
   with `leakage` left out, the quality step takes `Leakage().null_concordance_max` as its bound);
-  `features.kinds` values are `numeric` or `categorical` (a key naming no candidate is refused when
-  the frames are built, since the candidates are patterns at load); `features.kept` and
+  `features.kinds` values are `numeric` or `categorical` (a key naming no candidate is refused by
+  the name check once the candidates are known, else when the frames are built, since the
+  candidates are patterns at load); `features.kept` and
   `features.held` join `features.excluded` as replay-written lists a config file may not carry;
   `eda.chart_sample_share`, `feature_checks.steps` and the `eligibility_constant` step of the Stage
   1 schema are gone, and a config still carrying them fails naming the field.
@@ -1290,9 +1337,9 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   60 at both, and `evaluation.slices.top_pct`; `eda.key_features.top_n` is a plain default of 10), `MIGRATIONS:
   dict[int, Callable[[dict], dict]]` (empty at `schema_version: 1`; a version above the current
   one fails loud).
-- The hashes (`identities.py`): `config_hash(cfg)`, `data_definition_hash(cfg, entity)` over
-  `data_definition_parts(cfg, entity) -> dict` (the one list of its parts),
-  `target_spec_hash(cfg, entity)` (both with `task` among their parts), `resolved_input_hash(resolved)`,
+- The hashes (`identities.py`): `config_hash(cfg)`, `data_definition_hash(cfg)` over
+  `data_definition_parts(cfg) -> dict` (the one list of its parts),
+  `target_spec_hash(cfg)` (both with `task` among their parts), `resolved_input_hash(resolved)`,
   `feature_signature(features: list[dict])` over `signed_features(encoder, monotone) ->
   list[dict]` (per final feature exactly the `SIGNED_KEYS`, `name`, `kind`, `levels`,
   `monotone`; other keys fail) and `recipe_hash(recipe)` (the run's hashes, [model
@@ -1301,7 +1348,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   paths. The config hash excludes `housekeeping` and the three replay-written lists
   (`REPLAY_FIELDS = {"excluded", "kept", "held"}`); the resolved-input hash excludes
   `housekeeping`, `product` and `activity`.
-- The audit log (public, D-024): `record_decision(config_path, entity, *, exclude=None,
+- The audit log (public, D-024): `record_decision(config_path, *, exclude=None,
   include=None, keep=None, findings=None, set=None, revert_to=None, reason, evidence=(), stage=None,
   env_path=None) -> Entry` (M2.2 step 1: `keep` replaces the M2.1 `keep_despite_flag`, and
   `findings` goes with `keep` only, refused otherwise before anything is read; each named finding
@@ -1309,26 +1356,30 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   flags, refused when they differ between the features (one keep per finding set) and `[]` when none
   is open; a named `[]` while flags are open is refused; the replayed list becomes `features.kept`)
   (exactly one of the five operations; the writer is the current user id; a feature op checks its
-  names against the saved model input's candidate list when the config names one and it is saved,
-  else against the candidate patterns, saying so; the saved list comes from the model input's
-  sidecar, read through the environment's Spark session, so a feature op on a config that names
-  a model input starts or reuses one ([dataset](dataset.md#model-input-d-131)); `revert_to` writes a `revert` entry with `to_seq`,
+  names against the known candidate columns (`known_columns`: the saved model input's sidecar,
+  else EDA's feature ledger), each unknown one with its closest names, else against the candidate
+  patterns, saying so; the sidecar is read through the environment's Spark session, so a feature
+  op, or a `set` on a field that holds column names, on a config that names a model input starts
+  or reuses one ([dataset](dataset.md#model-input-d-131)); prints the entry and the call that
+  undoes it; a `stage` outside `STAGE_NAMES` is refused; `revert_to` writes a `revert` entry with `to_seq`,
   its stage the first undone entry's unless `stage` is given, refused when the state it brings back
   has a `null` validation period where the current one has a period, or a period a `run` entry
   compared); `read_resolved_config(path) -> UseCaseConfig` reads a saved resolved config back
   through the same `migrate` as every config load (a schema error names the file, as `load_config`'s
   does), otherwise as is (no level defaults, its replayed lists and housekeeping kept), which
-  `load_config` refuses, since a config file carries intent only; `resolve_config(cfg, entity, env,
-  upto=None, save_to=None) -> UseCaseConfig` (stale when a replayed `run` entry lists the resolved
-  validation period); `show_decisions(cfg, entity, env) -> pd.DataFrame`; `load_entries(cfg, entity,
+  `load_config` refuses, since a config file carries intent only; `resolve_config(cfg, env,
+  upto=None, save_to=None) -> UseCaseConfig` (refused for a config of another entity than the
+  environment file's, through `load_entries`; stale when a replayed `run` entry lists the resolved
+  validation period); `show_decisions(cfg, env) -> pd.DataFrame`; `load_entries(cfg,
   env, *, warn_if_missing=True) -> list[Entry]`, the log's entries read through the checked reader
-  (an entry under another data definition fails citing its `seq`), which Feature Checks reads the
-  log with; `update_reason(config_path, entity, seq: int, reason: str, env_path=None) -> Entry`
+  (a config of another entity than the environment file's is refused first, `check_entity`, so
+  every audit-log function refuses it; an entry under another data definition fails citing its
+  `seq`), which Feature Checks reads the log with; `update_reason(config_path, seq: int, reason: str, env_path=None) -> Entry`
   rewrites the reason of a person's decision in its file and appends nothing
   ([public functions](#public-functions)); the CLI command `decide` (`--revert-to N` writes a
   revert; M2.2 step 1: `--keep … --findings …`, `--findings` without `--keep` refused by
   `record_decision`; `--update-reason N --reason …` calls `update_reason`).
-- `record_stage_entry(cfg, entity, env, *, stage, op: Literal["flag", "run"], reason,
+- `record_stage_entry(cfg, env, *, stage, op: Literal["flag", "run"], reason,
   features=None, finding=None, periods=None, evidence=(), run_id=None, validation_period=None,
   replayed_to=None, resolved_input_hash=None) -> Entry` (`audit_log.py`, M2.2 step 1; Feature Checks calls it
   from m3.2): `by = {kind: stage, id: stage}`, the same storage and data-definition check as a
@@ -1342,7 +1393,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   way.
 - The register side of the log (`audit_log.py`; [storage](#storage)): `export_log(entries:
   list[Entry]) -> bytes`, the given entries as one document, `decisions.json`, which reads back
-  equal to them; `record_register(cfg, entity, env, run: str, version: str, model_hash: str) ->
+  equal to them; `record_register(cfg, env, run: str, version: str, model_hash: str) ->
   Entry`, the `register` entry by the current user id, retried like Training's `run` entry and
   changing nothing in the resolved config; `read_registered_versions(log_dir: str) ->
   list[str]`, the versions the `register` entries name, read leniently like `read_run_ids`.
@@ -1352,17 +1403,17 @@ evaluation leaves, the stage digests and `models_dir`. Package:
 - `signed_off(entries: list[Entry], signature: str) -> Entry | None` (`replay.py`, M2.3): over
   the effective entries, the latest `sign_off` with `signed_features` whose `signature` is the
   given one, or `None`; a `revert` past it undoes it.
-- `record_sign_off(cfg, entity, env, *, run_id, signed_features: list[dict], reason) -> Entry`
+- `record_sign_off(cfg, env, *, run_id, signed_features: list[dict], reason) -> Entry`
   (`audit_log.py`): the `sign_off` entry as the current user, `features` the names of
   `signed_features` and `signature` computed from them.
-- `sign_off(cfg, entity, env, run: str, reason: str) -> Entry` (public, `runs.py`): reads run
+- `sign_off(cfg, env, run: str, reason: str) -> Entry` (public, `runs.py`): reads run
   `run`'s final features from its bundle (`signed_features`) and writes the `sign_off` entry
   through `record_sign_off`; `run` may be typed `r7` or `7`
   and is normalised to `r007`, as in `find_run`; the CLI's `decide --sign-off --run
   r007 --reason …` calls it ([model bundle](model_bundle.md)).
-- `tidy_log(cfg, entity, env) -> list[Entry]` (public, `runs.py`): saves the whole log as
+- `tidy_log(cfg, env) -> list[Entry]` (public, `runs.py`): saves the whole log as
   `decisions_before_tidy_<UTC time>.json` beside the log folder, removes the entries no longer
-  in force and returns the kept ones; the CLI's `decide <config> --entity E --tidy` calls it
+  in force and returns the kept ones; the CLI's `decide <config> --tidy` calls it
   ([tidying the log](#tidying-the-log)).
 - `open_flags(entries: list[Entry]) -> dict[str, list[str]]` and `held_features(entries) ->
   list[str]` (`replay.py`, M2.2 step 1): over the effective entries, per feature the findings
@@ -1386,7 +1437,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   -> str`: the resolved config as YAML, the one serialisation every writer of it uses (the
   resolved file, a stage's `resolved_config.yml`, a report's appendix).
 - Entries live at `<roots.data>/<use_case>/04_feature/<ddh>/decisions/<seq>.json` (M2.2 step 1,
-  D-136; `audit_log_dir(env, cfg, entity)` in [environment](environment.md); the run folders sit
+  D-136; `audit_log_dir(env, cfg)` in [environment](environment.md); the run folders sit
   under `<roots.data>/<use_case>/06_models/`, from `models_dir(env, cfg, *parts) -> str`, M2.3,
   [model bundle](model_bundle.md)), `seq` zero-padded to
   four digits, written create-if-absent, a clash failing so the person re-runs the decision
@@ -1397,7 +1448,7 @@ evaluation leaves, the stage digests and `models_dir`. Package:
   naming an entry the log does not hold, an unknown operation or another `log_schema_version`
   fails loud, naming the file or the entry; the numbers may have gaps, so a lost entry file is
   not caught. A `set` may write `null` (e.g. sampling
-  off). `resolve_config` fills the housekeeping block (framework version, time, entity, the three
+  off). `resolve_config` fills the housekeeping block (framework version, time, the three
   hashes, `replayed_to`, `hash_version`, the environment values used, `level_filled`) and, with
   `save_to`, writes the YAML with a header naming
   the entries replayed (one line per revert: `# entry 14 reverted to the state after #8`) and

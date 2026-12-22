@@ -119,7 +119,7 @@ not drift apart as the crunch's did
 
 **Why does every zip carry its own version number?**
 0.x runs from a branch, not from a package, so the number is what says which code wrote a record
-or a score row; a zip of fixes raises the patch number (0.7.1). The framework stores no git
+or a score row; a zip of fixes raises the patch number (0.8.1). The framework stores no git
 hash: a commit id from outside means nothing inside ([inference](../components/inference.md#the-framework-version),
 [the move into the bank](bank_move.md#4-what-to-feed-back), D-144 (f)).
 

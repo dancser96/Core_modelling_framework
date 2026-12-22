@@ -1,8 +1,9 @@
 """`run_evaluation`: the Evaluation stage for one trained run, in the order of
 docs/components/evaluation.md "How one run flows".
 
-1. Resolve the config, check `evaluation.skip_views` and find the run (`find_run`: the latest
-   of this data definition, or the one named; another data definition is refused before
+1. Resolve the config, check the column names it holds (`config.names`) and find the run
+   (`find_run`: the latest of this data definition, or the one named; another data definition
+   is refused before
    anything is read; newer runs passed over become a warning). Refuse, before any Spark work,
    what would fail only at the end: a leftover of an unfinished write beside `evaluation/` and
    a run folder that breaks the run folder's contract. The run folder is read once
@@ -49,11 +50,13 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import (
     find_evaluation_entry,
     load_entries,
+    read_resolved_config,
     record_stage_entry,
     resolve_config,
     show_decisions,
 )
 from core_modelling.config.identities import short
+from core_modelling.config.names import check_known_names
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir, spark_path
 from core_modelling.evaluation.explanation.effects import (
@@ -103,7 +106,7 @@ from core_modelling.evaluation.records.drift_reference import (
     drift_reference_sidecar,
 )
 from core_modelling.evaluation.records.meta import Opened, build_result
-from core_modelling.evaluation.views.report import check_skip_views, render_views
+from core_modelling.evaluation.views.report import render_views
 from core_modelling.reporting.card import render_card, render_card_page
 from core_modelling.run_artifacts import (
     CARRIED_TABLES,
@@ -129,21 +132,19 @@ KNOWN_TARGET = "target IS NOT NULL"  # the rows every metric, slice and baseline
 @dataclass
 class Request:
     """What `run_evaluation` was called with, as the audit log and the frames read it: the
-    config as given, the entity and the environment."""
+    config as given and the environment."""
 
     cfg: UseCaseConfig
-    entity: str
     env: EnvironmentConfig
 
 
 def run_evaluation(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
     run: str | None = None,
 ) -> StageResult:
-    """Evaluate one trained run for one entity: `run` names it (`r007`), else the latest trained
+    """Evaluate one trained run: `run` names it (`r007`), else the latest trained
     run of the config's data definition. Writes `<use_case>/06_models/<run>/evaluation/` whole,
     then the audit log's `run` entry; returns the result, whose meta is `evaluation.json` and
     whose ledger is the run's per-run ledger, unchanged.
@@ -154,7 +155,7 @@ def run_evaluation(
     without its `run` entry; Evaluation run again replaces it and records the entry. The meta's
     `timings.seconds` holds each phase's seconds up to the card; the write's are printed.
     """
-    request, seconds, clock = Request(cfg, entity, env), {}, time.perf_counter()
+    request, seconds, clock = Request(cfg, env), {}, time.perf_counter()
     opened = _open_run(request, run)
     seconds["open"], clock = lap(clock)
     frames, staged, facts, counts = _score_rows(opened, request, spark)
@@ -184,14 +185,15 @@ def run_evaluation(
 
 
 def _open_run(request: Request, run: str | None) -> Opened:
-    """Step 1: the config resolved and its skipped views checked, the run found (a run of
+    """Step 1: the config resolved and its column names checked, the run found (a run of
     another data definition refused first, naming both hashes; the newer runs passed over kept
     for a warning), a leftover beside `evaluation/` refused, the run folder read and checked
     once against its contract (`check_card_inputs`), Training's tables the report draws read,
-    the single feature chosen from the ledgers and the train level taken (`train_level`)."""
-    resolved = resolve_config(request.cfg, request.entity, request.env)
-    check_skip_views(resolved)
-    run_id, passed_over = find_run(request.env, resolved, request.entity, run)
+    the single feature chosen from the ledgers, the train level taken (`train_level`) and the
+    `decision` section of Training's resolved config read, for a warning when it changed."""
+    resolved = resolve_config(request.cfg, request.env)
+    check_known_names(resolved, request.env)
+    run_id, passed_over = find_run(request.env, resolved, run)
     folder = models_dir(request.env, resolved, run_id)
     evaluation = local_path(models_dir(request.env, resolved, run_id, "evaluation"))
     check_siblings(evaluation, "evaluation", {}, (SCORES_FOLDER,))
@@ -203,12 +205,14 @@ def _open_run(request: Request, run: str | None) -> Opened:
                                    settings["features.order"])  # fmt: skip
     choice = {"features": read.bundle.features, "single_feature": single}
     print(
-        f"evaluating {run_id} of {resolved.use_case} on {request.entity}: "
+        f"evaluating {run_id} of {resolved.use_case} on {resolved.entity}: "
         f"{len(read.bundle.features)} features, model {short(read.bundle.model_hash)}"
     )
-    entries = load_entries(resolved, request.entity, request.env)
+    entries = load_entries(resolved, request.env)
+    trained_under = read_resolved_config(local_path(read.folder) / "training/resolved_config.yml")
     return Opened(resolved, entries, run_id, passed_over, folder, read, trained,
-                  settings["training"]["objective"], train_level(read), choice)  # fmt: skip
+                  settings["training"]["objective"], train_level(read), choice,
+                  trained_under.decision.model_dump())  # fmt: skip
 
 
 def _score_rows(
@@ -220,7 +224,7 @@ def _score_rows(
     `evaluation/` (`write_scores`). Returns the frames, the staged scores' path, the facts and
     the encoder's counts per part on the rows with a known target (`score_parts`)."""
     resolved, choice, env = opened.resolved, opened.choice, request.env
-    frames = build_frames(resolved, request.entity, env, spark, "evaluation",
+    frames = build_frames(resolved, env, spark, "evaluation",
                           features=opened.read.bundle.features,
                           carry=carried_columns(resolved, choice))  # fmt: skip
     facts = describe_baseline_columns(frames.rows.where(KNOWN_TARGET), resolved)
@@ -399,7 +403,7 @@ def _write(result: StageResult, request: Request, opened: Opened, staged: str, c
     `run` entry with the run and the validation period scored (`_record_run_entry`)."""
     resolved, folder = opened.resolved, models_dir(request.env, opened.resolved, opened.run,
                                                     "evaluation")  # fmt: skip
-    decisions = show_decisions(request.cfg, request.entity, request.env)
+    decisions = show_decisions(request.cfg, request.env)
     sidecar = drift_reference_sidecar(opened.read.bundle.model_hash)
     texts = {"report.html": render_views(result.views, result.meta, resolved, result.log,
                                          decisions),
@@ -425,7 +429,7 @@ def _record_run_entry(request: Request, opened: Opened, period: str) -> None:
               f"{opened.run} on {period} with the same config: no new entry")  # fmt: skip
         return
     record_stage_entry(
-        request.cfg, request.entity, request.env, stage="evaluation", op="run",
+        request.cfg, request.env, stage="evaluation", op="run",
         reason=RUN_REASON, run_id=opened.run, validation_period=period,
         replayed_to=housekeeping["replayed_to"],
         resolved_input_hash=housekeeping["resolved_input_hash"],

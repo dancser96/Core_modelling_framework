@@ -1,7 +1,8 @@
-"""`run_feature_checks`: the Feature Checks stage for one entity, in the order of
+"""`run_feature_checks`: the Feature Checks stage, in the order of
 docs/components/feature_checks.md "How one run flows".
 
-1. Resolve the config (the audit log replayed, D-125); read EDA's artifacts and the ledger of
+1. Resolve the config (the audit log replayed, D-125) and check its column names
+   (`config.names`); read EDA's artifacts and the ledger of
    the data definition, refusing a missing or stale EDA (its settings digest no longer matches)
    and a ledger whose EDA run token is not `eda.json`'s.
 2. Run the five steps of `steps.py` in their fixed order, a step left out of a present
@@ -41,6 +42,7 @@ from core_modelling.config.audit_log import (
     resolve_config,
     show_decisions,
 )
+from core_modelling.config.names import check_known_names
 from core_modelling.config.replay import open_flags
 from core_modelling.environment import EnvironmentConfig, feature_dir
 from core_modelling.feature_checks.decisions import (
@@ -74,9 +76,9 @@ RUN_REASON = "Feature Checks compared these periods: the window, the gap and the
 
 
 def run_feature_checks(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> StageResult:
-    """Feature Checks for one entity: the findings, the audit log's `flag` and `run` entries, the
+    """Feature Checks: the findings, the audit log's `flag` and `run` entries, the
     ledger's columns and `feature_checks/` with `report.html` written under the data definition's
     folder; the result carries the resolved config after the run's entries (the held set in
     `features.held`, D-134). `spark` is never used: it keeps the one shape `run` loops over.
@@ -88,17 +90,18 @@ def run_feature_checks(
     """
     seconds: dict[str, float] = {}
     start = time.perf_counter()
-    resolved = resolve_config(cfg, entity, env)
-    eda_meta, eda_tables, ledger = _read_eda(resolved, entity, env)
+    resolved = resolve_config(cfg, env)
+    check_known_names(resolved, env)
+    eda_meta, eda_tables, ledger = _read_eda(resolved, env)
     seconds["read"], start = lap(start)
     inputs = check_inputs(ledger, eda_tables, eda_meta, resolved)
     seconds["inputs"], start = lap(start)
     outputs = _run_steps(inputs, resolved, seconds)
     start = time.perf_counter()
     findings = stack_parts([out.findings for out in outputs.values()], FINDING_COLUMNS)
-    written = _write_entries(cfg, entity, env, findings, list(outputs), resolved, eda_meta)
-    after = resolve_config(cfg, entity, env)
-    entries = load_entries(after, entity, env)
+    written = _write_entries(cfg, env, findings, list(outputs), resolved, eda_meta)
+    after = resolve_config(cfg, env)
+    entries = load_entries(after, env)
     flags = open_flags(entries)
     seconds["audit_log"], start = lap(start)
     tables = {
@@ -108,7 +111,7 @@ def run_feature_checks(
         ),
         "per_period": inputs.per_period,
         "clusters": _clusters(outputs),
-        "proposed_decisions": proposed_decisions(findings, flags, entity),
+        "proposed_decisions": proposed_decisions(findings, flags),
     }
     columns = _ledger_columns(inputs.ledger, outputs, findings)
     ledger = add_columns(ledger, columns, "feature_checks")
@@ -117,23 +120,23 @@ def run_feature_checks(
     meta["timings"] = {"seconds": seconds}
     decided = render_decisions(ledger, after, entries)
     views = build_views(tables, eda_tables["concordance_per_period"], meta, after, decided,
-                        held, show_decisions(cfg, entity, env))  # fmt: skip
+                        held, show_decisions(cfg, env))  # fmt: skip
     result = StageResult(tables=tables, ledger=ledger, log=[], meta=meta, paths={}, views=views,
                          frame=None, config=after)  # fmt: skip
-    _write(result, env, entity, eda_meta["run_token"])
+    _write(result, env, eda_meta["run_token"])
     return result
 
 
 def _read_eda(
-    resolved: UseCaseConfig, entity: str, env: EnvironmentConfig
+    resolved: UseCaseConfig, env: EnvironmentConfig
 ) -> tuple[dict, dict[str, pd.DataFrame], pd.DataFrame]:
     """EDA's json, tables and the ledger of the data definition; a missing artifact is refused
     by its reader ("run the eda stage first", "run EDA first"), an EDA run with other settings
     than the resolved config's by `read_upstream`, naming the changed path, and a ledger from
     another EDA run than `eda/` by `read_ledger` (the run tokens differ)."""
-    meta, tables = read_upstream(env, resolved, entity, "eda")
+    meta, tables = read_upstream(env, resolved, "eda")
     ddh = resolved.housekeeping["data_definition_hash"]
-    ledger = read_ledger(feature_dir(env, resolved, entity), ddh, {"eda": meta["run_token"]})
+    ledger = read_ledger(feature_dir(env, resolved), ddh, {"eda": meta["run_token"]})
     return meta, tables, ledger
 
 
@@ -187,7 +190,6 @@ def _ledger_columns(
 
 def _write_entries(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     findings: pd.DataFrame,
     ran: list[str],
@@ -197,15 +199,15 @@ def _write_entries(
     """The `flag` entries `flag_entries` decides, then one `run` entry with every compared
     period's label and the `replayed_to` and resolved-input hash of the config the run read;
     each written entry's `seq`, `op` and `finding` (None for the run)."""
-    entries = load_entries(resolved, entity, env, warn_if_missing=False)
+    entries = load_entries(resolved, env, warn_if_missing=False)
     written = [
-        record_stage_entry(cfg, entity, env, stage="feature_checks", **entry)
+        record_stage_entry(cfg, env, stage="feature_checks", **entry)
         for entry in flag_entries(findings, entries, ran)
     ]
     periods = [label for group in PERIOD_GROUPS for label in eda_meta["compared_periods"][group]]
     housekeeping = resolved.housekeeping
     written.append(record_stage_entry(
-        cfg, entity, env, stage="feature_checks", op="run", reason=RUN_REASON, periods=periods,
+        cfg, env, stage="feature_checks", op="run", reason=RUN_REASON, periods=periods,
         replayed_to=housekeeping["replayed_to"],
         resolved_input_hash=housekeeping["resolved_input_hash"],
     ))  # fmt: skip
@@ -251,16 +253,16 @@ def _stage_meta(
     }
 
 
-def _write(result: StageResult, env: EnvironmentConfig, entity: str, eda_token: str) -> None:
+def _write(result: StageResult, env: EnvironmentConfig, eda_token: str) -> None:
     """Render the report, then write in the commit order: the ledger saved with the run tokens
     of the EDA run it read (`eda_token`) and of this run, `feature_checks/` written with
     `report.html` in it (`feature_checks.json` is the commit marker). A render error leaves the
     previous ledger and folder as they were, the audit-log entries written."""
     resolved, meta = result.config, result.meta
-    title = f"Feature Checks: {resolved.use_case} ({entity})"
+    title = f"Feature Checks: {resolved.use_case} ({resolved.entity})"
     page = render_report(title, report_sections(result.views))
     runs = {"eda": eda_token, "feature_checks": meta["run_token"]}
     sidecar = {"data_definition_hash": meta["data_definition_hash"], "runs": runs}
-    save_ledger(result.ledger, feature_dir(env, resolved, entity), sidecar)
-    folder = feature_dir(env, resolved, entity, "feature_checks")
+    save_ledger(result.ledger, feature_dir(env, resolved), sidecar)
+    folder = feature_dir(env, resolved, "feature_checks")
     result.paths = write_stage(result, folder, "feature_checks", texts={"report.html": page})

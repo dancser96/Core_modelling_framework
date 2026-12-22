@@ -9,9 +9,12 @@ package functions and a way to learn how things work under the hood (D-039,
 - The shipped notebooks call only the Public API (D-024: stage functions, `run`, the config schema,
   the decision audit log's functions and the adapter's Spark-session function; the table in
   `docs/architecture.md`). A small test checks it.
-  Exception: `00_modelling_helper` is a code-reading aid, dev only like `00_synthetic_data`: it
-  calls internal functions to show what each one returns, is not shipped, and is not in
-  the test's list. It still defines nothing and is committed without outputs.
+  Exception: `review/00_modelling_helper`, a code-reading aid: it calls internal functions to
+  show what each one returns and is not in the test's list. It still defines nothing and is
+  committed without outputs.
+- The top level holds what a use case runs: the stage notebooks, `00_audit_log` and
+  `00_environment_check`. `review/` holds the notebooks for reviewing the framework itself (its
+  code and the synthetic data); `init` copies none of them and they are not shipped.
 - One notebook per stage, **never** one per use case. To work on another use case, change the config
   path in the first cell and rerun.
 - A notebook is rewritten in place. No copy of the old version or its outputs is kept anywhere
@@ -37,7 +40,7 @@ package functions and a way to learn how things work under the hood (D-039,
   4. **Display cells** that render the artifacts the functions produced.
 - Reports are produced by package functions from the resolved config, not assembled here.
 - Clear outputs before committing (they may contain data, a machine's name or a home path).
-  Exception: `00_synthetic_data` is committed with its outputs, since it only ever shows
+  Exception: `review/00_synthetic_data` is committed with its outputs, since it only ever shows
   synthetic data (D-064). `tests/test_code_rules.py` enforces both.
 
 **Exploring in your own copy is encouraged.** Copy a notebook and play: pivots, filters, extra
@@ -46,9 +49,15 @@ Anything worth keeping moves into the config, an audit-log entry or the package.
 
 **Release examples:** the same notebooks, run end to end on the synthetic dataset, outputs included.
 
-Notebooks: `00_synthetic_data` (exists; dev only and temporary: a visual tour of the synthetic data,
-with its checks in an appendix, see `docs/components/test_harness.md`; not a guided stage notebook).
-`00_eda_fc_helper` (a reference while reading the EDA and Feature Checks code, not a stage: it reads both stages' stored artifacts read-only through `feature_dir`, `read_stage`, `read_ledger` and `show_decisions`, no Spark session and no entry, and shows each one's grain, columns, writers, readers and a few telling rows: `eda.json`, the counts table first, then `ranking`, `client_constant`, `correlation` and every other EDA table, the ledger, `feature_checks.json` and its five tables, the decision audit log; run `02_eda` and `03_feature_checks` first). `00_modelling_helper` (built in M2.3 step 1; dev only, a reference while reading the modelling code, not a stage: on the use case's own train rows it calls the functions Training will call and shows what each returns, with its grain, columns and what right looks like: the features in force, the training frame with the client folds, the encoder, the four families with their round trips, the bundle with its manifest and scoring in pandas and in Spark, the run record; everything it writes goes to a temporary folder; run `02_eda` and `03_feature_checks` first; sections 7 to 9, its Training section, read a trained run without writing: `training.json`, the six tables with checks that they agree with each other (each family's budget, the out-of-fold rows, the contributions adding up to the out-of-fold margin), the per-run ledger and `analysis/`; run `04_training` first; section 10, its Evaluation section, reads an evaluated run the same way: `evaluation.json`, its tables with the contributions adding up to the scored margin, and the scores table; run `05_evaluation` first). `01_target_factory` (the targets, the model input saved, the frames).
+Notebooks: `00_audit_log` (the decision audit log in one place, on the example use case, after
+`01_target_factory`: what an entry is with `show_decisions`; the five operations, one
+`record_decision` call each; a mistyped column name in a `set` refused with the closest names, a
+valid but unwanted `set` and its undo through the `revert_to` call its printout ends with;
+`update_reason`; the listing, and `tidy_log` as call text, not run; its last cell reverts to the
+state before its first entry, so the settings end as they were and its entries stay as the trail;
+`FEATURE` and the mistyped name are set in the setup cell; the stage notebooks' decision sections hold their own
+calls, the undo call and a pointer here).
+`01_target_factory` (the targets, the model input saved, the frames).
 `02_eda` (nine steps: `run_eda` on one config; the report's views with how to
 read each number: the choices, the headline and the warnings (the how-to-read notes in step 3's
 text), the funnel, the sources per period, the target per period and by stratum, the ranking, the
@@ -87,14 +96,16 @@ row, the effects against EDA, the waterfalls, every effect with partial dependen
 (the search, thresholds, validation on test clients only); the model card; `compare_runs`,
 differences on test only, validation reported and never chosen on; the feature sign-off as
 `sign_off` and `exclude` call text, not run; what must be true before the run is taken further).
-`00_environment_check` (needs no use-case config: `check_environment`'s table, what the session can and cannot do inside the bank; `INSTALL = True` installs a library not at its pin). `06_register` (four steps: name the run from `list_runs` and `show_run`; `register` and what must hold for it; the versions with `list_registered`; the one-page card of a copy `fetch_registered` puts under the data root's `08_reporting` layer). `07_inference` (needs no use-case config: the environment file, the period, the entity and the use cases to score; four steps and an appendix: `run_inference` scores the period, read from its `To score:` lines; the outcome table, displayed; the scores read back with `read_scores` and their distribution per use case as a table aggregated in Spark; the batch in short from what its score rows carry, beside `list_registered`; then Next, and the appendix, scoring a batch again with `from_batch` for a source corrected upstream or to check that a batch reproduces, compared row by row with the stored batch). Planned, created as their stages are built: `promote` (M3) and `08_monitoring`. No notebook deploys: the change-request process runs `deploy`
+`00_environment_check` (needs no use-case config: `check_environment`'s table, what the session can and cannot do inside the bank; `INSTALL = True` installs a library not at its pin). `06_register` (four steps: name the run from `list_runs` and `show_run`; `register` and what must hold for it; the versions with `list_registered`; the one-page card of a copy `fetch_registered` puts under the data root's `08_reporting` layer). `07_inference` (needs no use-case config: the environment file, which names the entity, the period and the use cases to score; four steps and an appendix: `run_inference` scores the period, read from its `To score:` lines; the outcome table, displayed; the scores read back with `read_scores` and their distribution per use case as a table aggregated in Spark; the batch in short from what its score rows carry, beside `list_registered`; then Next, and the appendix, scoring a batch again with `from_batch` for a source corrected upstream or to check that a batch reproduces, compared row by row with the stored batch). Planned, created as their stages are built: `promote` (M3) and `08_monitoring`. No notebook deploys: the change-request process runs `deploy`
 (D-033). The feature sign-off is recorded after training and before register, at every automation
 level. At the `assisted` level the review's `keep` / `exclude` entries precede training; at
 `autonomous` the held features (open flags) stay out of training until the sign-off (D-031,
 D-134); notebook 03's guide says in words that, for Training, a held feature acts as an excluded
 feature without a final decision. `python -m core_modelling init <folder> --config <name> [--entity <name>]` copies the stage
-notebooks and the config template out of the clone into a use case's folder. Each notebook names
-the new config by its absolute path, `07_inference`'s `USE_CASES` names the use case, and with
-an entity every `ENTITY = ` line and the template's entity key under `entities` name it; `RUN`
-in `06_register` and `PERIOD` in `07_inference` are set by hand. The dev-only notebooks (`00_synthetic_data`, `00_modelling_helper`) stay
-behind. The notebooks ship inside the wheel from M5 (D-137).
+notebooks, `00_audit_log`, `00_environment_check` and the config template out of the clone into a use case's folder. Each notebook names
+the new config by its absolute path, `07_inference`'s `USE_CASES` names the use case, and `--entity` writes the config's `entity:` line; `RUN`
+in `06_register` and `PERIOD` in `07_inference` are set by hand. The notebooks under `review/` stay behind. The notebooks ship inside the wheel from M5 (D-137).
+
+**Under `review/`** (dev only, for reviewing the framework): `00_synthetic_data` (temporary: a visual tour of the synthetic data,
+with its checks in an appendix, see `docs/components/test_harness.md`; not a guided stage notebook).
+`00_eda_fc_helper` (a reference while reading the EDA and Feature Checks code, not a stage: it reads both stages' stored artifacts read-only through `feature_dir`, `read_stage`, `read_ledger` and `show_decisions`, no Spark session and no entry, and shows each one's grain, columns, writers, readers and a few telling rows: `eda.json`, the counts table first, then `ranking`, `client_constant`, `correlation` and every other EDA table, the ledger, `feature_checks.json` and its five tables, the decision audit log; run `02_eda` and `03_feature_checks` first). `00_modelling_helper` (a reference while reading the modelling code, not a stage: on the use case's own train rows it calls the functions Training will call and shows what each returns, with its grain, columns and what right looks like: the features in force, the training frame with the client folds, the encoder, the four families with their round trips, the bundle with its manifest and scoring in pandas and in Spark, the run record; everything it writes goes to a temporary folder; run `02_eda` and `03_feature_checks` first; sections 7 to 9, its Training section, read a trained run without writing: `training.json`, the six tables with checks that they agree with each other (each family's budget, the out-of-fold rows, the contributions adding up to the out-of-fold margin), the per-run ledger and `analysis/`; run `04_training` first; section 10, its Evaluation section, reads an evaluated run the same way: `evaluation.json`, its tables with the contributions adding up to the scored margin, and the scores table; run `05_evaluation` first).

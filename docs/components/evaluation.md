@@ -32,9 +32,9 @@ with today's evaluation settings, without training again (D-036, D-139).
   precision, log loss and its skill, Brier skill, observed to expected, calibration slope and
   intercept. Regression: RMSE, MAE, R², the deviance, the concordance, predicted to observed. No
   gates, nothing "passed" or "failed".
-- **Run it:** `run_evaluation(cfg, entity, env, spark, run=None)`, `python -m core_modelling run
+- **Run it:** `run_evaluation(cfg, env, spark, run=None)`, `python -m core_modelling run
   <config> --stages evaluation [--run r007]`, or notebook `05_evaluation.ipynb`. Two evaluated
-  runs: `compare_runs(cfg, entity, env, spark, "r001", "r002")`.
+  runs: `compare_runs(cfg, env, spark, "r001", "r002")`.
 
 ## Level 2: How it fits together
 
@@ -69,10 +69,11 @@ with today's evaluation settings, without training again (D-036, D-139).
 `run_evaluation` runs steps 1 to 9 in order and writes nothing into `evaluation/` before step
 9; `compare_runs` (step 10) runs afterwards, on two evaluated runs.
 1. **Open the run, before any Spark work.** Resolve the config (the audit log replayed) and
-   refuse an unknown name in `evaluation.skip_views`. Find the run (`find_run`): the latest of
-   the config's data definition, or the one named; a run of another data definition is refused
-   before anything else is read, and the newer runs passed over are kept for a warning
-   ([finding the run](#finding-the-run)). Refuse what would otherwise fail only at the end: a
+   check the column names it holds against the known candidates
+   ([config](config.md#phase-2-requirements), requirement 7). Find the run (`find_run`): the
+   latest of the config's data definition, or the one named; a run of another data definition
+   is refused before anything else is read, and the newer runs passed over are kept for a
+   warning ([finding the run](#finding-the-run)). Refuse what would otherwise fail only at the end: a
    leftover `.tmp-*`, `.old-*` or staged `.scores-*` folder beside `evaluation/`
    (`check_siblings`) and a run folder that breaks its contract (`check_card_inputs`, which
    returns what `open_run_folder` read as a `RunFolder`: the bundle with `model_hash`
@@ -169,17 +170,22 @@ with today's evaluation settings, without training again (D-036, D-139).
    rows gives the same tables to the binning's tolerance, not bit for bit (Score cells).
 
 ### Finding the run
-- `find_run(env, resolved, entity, run=None)` takes the latest run whose data-definition hash,
+- `find_run(env, resolved, run=None)` takes the latest run whose data-definition hash,
   Training settings digest and sources digest equal the resolved config's ([config](config.md#the-modelling-fields)
   owns what each digest covers). Changing an evaluation setting or a baseline therefore never
-  orphans a trained run. It returns the run and the newer runs it passed over. When the run
+  orphans a trained run. A run trained by another major or minor number of the framework is
+  passed over ("trained by framework <version>"; patch versions are one) and refused when
+  named, in `compare_runs` too, as `register` refuses it: train it again with this version.
+  It returns the run and the newer runs it passed over. When the run
   taken is not the newest, it prints them with why, and Evaluation stores the warning
   `newer_runs_passed_over` with their count only (`newer_runs`), since the warning reaches the
   report and the card; with none, the error lists the latest runs and why each was passed
   over.
 - `run="r007"` (CLI `--run r007`) evaluates a named run with the current evaluation settings.
-  It is refused when its data definition, its client split (`data.split`) or its sources differ
-  from the config's, or when it has no `training/`. `run` is accepted only with
+  A `decision` that changed since the run was trained is warned about
+  (`decision_changed_after_training`), not refused. It is refused when its data definition,
+  its client split (`data.split`) or its sources differ from the config's, or when it has no
+  `training/`. `run` is accepted only with
   `stages=["evaluation"]` and one config, and refused otherwise before anything runs.
 - The run found is opened through the run folder's contract before any Spark work; what it
   requires of `run.json`, `training.json`, Training's tables and the `analysis/` copy is
@@ -617,28 +623,30 @@ parts:
 
 **Limits of these numbers**: one line each, and only the lines with this run's own numbers or a
 required disclosure (`_limits` in `views/summary.py`):
-1. Training's out-of-fold metric, with its number, is optimistic: the features and the
-   configuration were chosen on the same folds.
-2. Train against test: train's in-sample order metric on the rows the model was fitted on,
-   beside test's pooled one. For regression it is read on test's cells (`binned_concordance` of
+1. The baselines table's out-of-fold numbers are optimistic: the features and the
+   configuration were chosen on the same folds, by Training's metric (named), where any
+   calibration was fitted too; a regression's out-of-fold concordance is the mean of the folds
+   on rows, where test's is read on score cells. Train's in-sample order metric on the rows the
+   model was fitted on is optimistic too, since the model has seen those rows; test's pooled one
+   follows. For regression the in-sample one is read on test's cells (`binned_concordance` of
    Training's `score_in_sample` on test's score edges and target bins;
    `in_sample_concordance_cells` in the meta), so both tie the same pairs; binary's is
    Training's on rows. In-sample scores above test's top edge tie in the last bin, so a
    regression's gap reads slightly small.
-3. People's feature decisions in EDA and Feature Checks saw test labels; the validation period
+2. People's feature decisions in EDA and Feature Checks saw test labels; the validation period
    is the one part they never saw (D-030). Its headline pools train and test clients, so the
    line gives both numbers: the order metric on all and on test clients only.
-4. The validation periods earlier Evaluation runs scored, when there are any
+3. The validation periods earlier Evaluation runs scored, when there are any
    (`earlier_validations`, from the audit log's Evaluation `run` entries). The validation
    period is outside the data-definition hash and Training's digest, so one run can be
    evaluated on several; nothing prevents it, and the report makes it visible. These periods
    and the card's `validation_period_moved` come from the Evaluation entries the log holds, so
    after a [tidy](config.md#tidying-the-log) they leave out deleted runs' periods, which the
    saved whole log still holds.
-5. When the pooling note applies (Pooled and per period): the metrics and parts whose pooled
+4. When the pooling note applies (Pooled and per period): the metrics and parts whose pooled
    and per-period values differ, since the base rate moved inside the window; read the values
    per period.
-6. The task's own statement (`summary_statement`), when it has one: binary, average precision
+5. The task's own statement (`summary_statement`), when it has one: binary, average precision
    moves with the base rate and is not comparable across use cases.
 
 ### Evaluation's warnings
@@ -652,6 +660,7 @@ warning never changes what a run does. Training's warnings and their table:
 
 | Code | When it fires | What to do |
 |---|---|---|
+| `decision_changed_after_training` | the config's `decision` differs from the one in Training's resolved config of the run (`fields`: the changed top-level fields), so how the run is judged changed after training results existed (§4.3) | give the reason at the sign-off, or train again under the current config |
 | `newer_runs_passed_over` | `find_run` passed over newer runs of the data definition (`newer_runs`: how many; `find_run` printed their numbers and why) | name the run meant in `run`; `list_runs` shows every run |
 | `single_feature_baseline_not_chosen` | `single_feature` is configured, but no feature qualifies | declare a categorical's order in `features.order`, or drop `single_feature` from `decision.baselines` |
 | `single_feature_baseline_has_nulls` | the chosen feature is null on train (`feature`, `train_null_share`) | read the model's lead over this baseline as an upper bound |
@@ -660,7 +669,7 @@ warning never changes what a run does. Training's warnings and their table:
 | `effects_against_eda` | effect features run against EDA's lift (`features`, `opposing_share`) | read their effects in "Effects against EDA"; give a reason for each at the sign-off, or exclude it |
 
 ### `compare_runs`
-`compare_runs(cfg, entity, env, spark, run_a, run_b)` answers "did it help?" after a person keeps
+`compare_runs(cfg, env, spark, run_a, run_b)` answers "did it help?" after a person keeps
 a feature or changes a budget (D-141 (h)). It reads the two runs' stored scores and run folders
 alone and writes nothing.
 1. **Refused** from the two `run.json` files alone: a run of another entity, two data
@@ -721,8 +730,10 @@ replaces it and never touches `training/`, `bundle/` or `ledger_run.parquet`.
     `partial_dependence` can appear;
   - `in_sample_concordance_cells`: train's in-sample concordance on test's cells (regression;
     null for binary);
-  - `training` (Training's metrics), `training_warnings` (Training's warning records, as
-    `training.json` holds them), `trained_at` (the manifest's `written_at`), `training_seconds`;
+  - `training` (Training's metrics), `training_keep_fraction` (copied from Training's sampling
+    record: the baselines table's out-of-fold numbers need it, `train_out_of_fold`),
+    `training_warnings` (Training's warning records, as `training.json` holds them),
+    `trained_at` (the manifest's `written_at`), `training_seconds`;
   - `python_on`: where scoring ran (`driver` or `executors`, the environment file's
     `spark.python_on`); the scores are the same in both;
   - `timings.seconds`: the laps `open`, `scoring`, `tables`, `explanation`, `views`, `card`;
@@ -787,8 +798,9 @@ row. The decision is made up front, never by catching an error (T17), and a reas
 "Not available: reason." (`not_available`). Every family has its own contributions, so the
 entries differ by task only: regression has no `curves`, `score_distribution` or `thresholds`
 ("the target is an amount, without classes"). A view named in `evaluation.skip_views` is left
-out; the summary always renders. An unknown name in `skip_views` is refused at run time
-(`check_skip_views`), so the view names are part of the config contract: from 1.0 renaming one
+out; the summary always renders. An unknown name in `skip_views` is refused at config load
+(`schema.check_view_names` against `REPORT_VIEWS`, which a test keeps equal to `VIEWS`' keys),
+so the view names are part of the config contract: from 1.0 renaming one
 needs an alias or a migration; in 0.x a removed name is refused and listed under "Gone" in
 [config](config.md) (`permutation_importance`, which `importance` draws now).
 
@@ -881,7 +893,7 @@ needs an alias or a migration; in 0.x a removed name is refused and listed under
 - `evaluation/views/importance.py`: view 8 (`MEASURABLE_SDS`, `IMPORTANCE_TOP`,
   `LEVEL_CHARTS`);
   `evaluation/views/explain.py`: views 9–11, 15 and 16.
-- `evaluation/views/report.py`: `VIEWS`, `check_skip_views`, `report_views`, `render_views`.
+- `evaluation/views/report.py`: `VIEWS`, `report_views`, `render_views`.
 - `evaluation/records/card.py`: `check_card_inputs`, `build_card`, `CONDITIONAL_ON`, `SCORE_COLUMN`,
   `CARD_FOLD_KEYS`, `CARD_SEARCH_KEYS`, `CARD_CALIBRATION_COLUMNS`.
   `reporting/card.py`: `CARD_SCHEMA_VERSION`, `CARD_SECTIONS`, `render_card`.
@@ -903,9 +915,9 @@ Public: `run_evaluation`, `compare_runs`, `check_card_inputs`; `load_bundle`, `B
 [--run r007]`; a bare `run` runs `DEFAULT_STAGES`, Training and Evaluation included.
 
 ```python
-def run_evaluation(cfg, entity, env, spark, run: str | None = None) -> StageResult: ...
-def compare_runs(cfg, entity, env, spark, run_a: str, run_b: str) -> dict[str, pd.DataFrame]: ...
-def run(config_paths, env_path=None, stages=None, entity=None, run: str | None = None) -> dict: ...
+def run_evaluation(cfg, env, spark, run: str | None = None) -> StageResult: ...
+def compare_runs(cfg, env, spark, run_a: str, run_b: str) -> dict[str, pd.DataFrame]: ...
+def run(config_paths, env_path=None, stages=None, run: str | None = None) -> dict: ...
 
 def binary_metrics(cells: pd.DataFrame, base: float, has_loss: bool = True) -> dict[str, float]: ...
 def regression_metrics(cells: pd.DataFrame, base: float, has_loss: bool = True) -> dict[str, float]: ...
@@ -933,7 +945,7 @@ def build_card(run_folder: str, tables: dict, meta: dict, resolved: UseCaseConfi
                read: RunFolder | None = None) -> dict: ...
 ```
 
-`cfg, entity, env, spark` are `UseCaseConfig, str, EnvironmentConfig, SparkSession`, as in
+`cfg, env, spark` are `UseCaseConfig, EnvironmentConfig, SparkSession`, as in
 `run_eda`. `compare_runs` returns `rows`, `metrics`, `differences`, `validation`, `features`,
 `importance`, `budgets`. Config: `evaluation.slices`, `skip_views`, `intervals`;
 `decision.metric` and `baselines`; `strata` ([config](config.md#the-modelling-fields)).
@@ -950,6 +962,10 @@ def build_card(run_folder: str, tables: dict, meta: dict, resolved: UseCaseConfi
   checklist.
 
 ## Open questions
+- **The card's out-of-fold number and sampling.** `train_out_of_fold` (`reporting/card.py`)
+  reads any `keep_fraction` below 1 as sampling that moved the class balance, which holds for
+  the two methods there are. A method that keeps the balance would need it to compare the
+  rates instead.
 - **EDA's group order and lift interval.** EDA does not store `bin_order_first` or the lift's
   interval in `bins` and `levels`, so `effects.py` reads a group's first bucket back from its
   label and the lift interval from the estimate's. EDA storing both (an EDA schema change) would

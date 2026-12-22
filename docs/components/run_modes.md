@@ -9,7 +9,7 @@ API for automated and production runs. The framework is a versioned library, not
 so users can see and debug what happens under the hood.
 
 ## Phase 2 requirements
-1. **CLI:** `python -m core_modelling run <config>… [--stages …] [--entity …] [--run r007]` (several configs save one model input; an empty list or configs listing different entities are refused), plus
+1. **CLI:** `python -m core_modelling run <config>… [--stages …] [--run r007]` (several configs save one model input; an empty list or a config of another entity than the environment file's is refused), plus
    separate `register`, `promote` and `deploy` commands. They are gated steps run by different
    actors: the change-request process runs `deploy`. Built in M2.4: `register` and
    `registered` ([lifecycle](lifecycle.md)), `infer` ([inference](inference.md)), `init` (a new
@@ -18,7 +18,7 @@ so users can see and debug what happens under the hood.
    feature sign-off (D-031) included, as an entry in the decision audit log; it is the CLI form of
    `record_decision` (D-125, [config](config.md#decision-audit-log-d-125)). There is no
    automation-level override: a level changes through a config edit or an audit-log entry (D-023).
-   `runs <config> --entity E` and `show-run <config> --entity E --run r007` list and show a use
+   `runs <config>` and `show-run <config> --run r007` list and show a use
    case's runs, and `decide --sign-off --run r007 --reason …` records the feature sign-off
    (built, M2.3 major step 1). `training` and `evaluation` are stages of `run` and in its
    default list (built, major steps 2 and 3). Evaluation evaluates each config's latest trained run
@@ -61,13 +61,12 @@ so users can see and debug what happens under the hood.
 In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.py` (`list_runs`,
 `show_run` and `sign_off`, which the commands `runs`, `show-run` and `decide --sign-off` call) and
 `notebooks/01_target_factory.ipynb`.
-- `run(config_paths: str | Path | list[str | Path], env_path=None, stages=None, entity=None,
+- `run(config_paths: str | Path | list[str | Path], env_path=None, stages=None,
   run=None) -> dict` (public, D-024): the stages (default: every built one; the asked ones always run in
-  `STAGES` order, whatever order they are given in) for the entities (the one given, which every
-  config must list; default: the configs' entities, which must agree) of one config or a list;
-  per entity and stage what the stage returned. An empty list, an unknown stage or an entity
-  some config lacks fails before anything runs. `STAGES` is the dict stage name → function
-  `(cfgs, entity, env, spark)` over the list of configs: `target_factory` (`run_target_factory`
+  `STAGES` order, whatever order they are given in) of one config or a list; per stage what the
+  stage returned. An empty list, an unknown stage or a config of another entity than the
+  environment file's fails before anything runs. `STAGES` is the dict stage name → function
+  `(cfgs, env, spark)` over the list of configs: `target_factory` (`run_target_factory`
   per config, then one `save_model_input` for them all when they name a model input, D-131; it
   returns `{"summary": {use_case: TargetSummary}, "model_input": path}`, the path only when one
   is saved), `eda` (`run_eda` per config, the paths per use case), `feature_checks`
@@ -76,9 +75,9 @@ In `core_modelling/run.py`, `core_modelling/__main__.py`, `core_modelling/runs.p
   per use case; `run` names the run to evaluate), in that order; each stage function
   resolves the config itself (`resolve_config`) and saves the resolved config with its artifacts.
   `register` and `infer` are commands of their own, not stages of `run`.
-- CLI: `python -m core_modelling run <config>… [--stages …] [--entity …] [--run …] [--env …]`, `decide`
+- CLI: `python -m core_modelling run <config>… [--stages …] [--run …] [--env …]`, `decide`
   ([config](config.md)) with `--keep`, `--findings` and `--sign-off --run r007`, `runs` and
-  `show-run` (these three need `--entity`; requirement 1); `__main__` parses and calls.
+  `show-run`; `__main__` parses and calls.
   `check`, `register`, `registered`, `infer` and `init` are built. `init`
   makes a new use case's folder, with its config from the template and the guided notebooks
   copied out of the clone, and leaves an existing file alone (D-137); each command's arguments are in its owner doc.

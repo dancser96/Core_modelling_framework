@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 import yaml
-from conftest import ENTITY, Registered, build_entry, copy_workspace
+from conftest import Registered, build_entry, copy_workspace
 from pyspark.sql import SparkSession
 
 from core_modelling import __version__
@@ -85,7 +85,7 @@ def _signed_copy(
 ) -> EnvironmentConfig:
     """`env` on a copy of its data root at `folder` (`copy_workspace`), `run` signed off there."""
     copied = copy_workspace(env, folder)
-    sign_off(cfg, ENTITY, copied, run, REASON)
+    sign_off(cfg, copied, run, REASON)
     return copied
 
 
@@ -121,7 +121,7 @@ def _logged_matched_share(registered: Registered) -> dict[str, dict[str, float]]
     window = registered.cfg.time.observation_window
     labels = period_labels(window.first, window.last, period_spec(registered.cfg))
     expected = {}
-    for source in feature_source_names(registered.cfg, ENTITY)[1:]:
+    for source in feature_source_names(registered.cfg)[1:]:
         [matched] = [join["matched"] for join in joins
                      if join["role"] == "joined" and join["source"] == source]  # fmt: skip
         expected[source] = {label: matched[label] / rows[label] for label in labels}
@@ -133,9 +133,9 @@ def _registered_without_entry(
 ) -> dict:
     """Register `run` and delete its `register` entry, as when the entry's write failed after
     publishing; the version's record."""
-    record = register(cfg, ENTITY, env, spark, run)
-    lost = register_entry(cfg, ENTITY, env, run)
-    (Path(audit_log_dir(env, cfg, ENTITY)) / f"{lost.seq:04d}.json").unlink()
+    record = register(cfg, env, spark, run)
+    lost = register_entry(cfg, env, run)
+    (Path(audit_log_dir(env, cfg)) / f"{lost.seq:04d}.json").unlink()
     return record
 
 
@@ -144,7 +144,7 @@ def test_register_refuses_a_note_of_several_lines(
 ) -> None:
     """A note holding a line break is refused before anything is read."""
     with pytest.raises(ValueError, match="one line of text"):
-        register(registered_card.cfg, ENTITY, registered_card.env, spark, registered_card.run,
+        register(registered_card.cfg, registered_card.env, spark, registered_card.run,
                  note="first line\nsecond line")  # fmt: skip
 
 
@@ -160,7 +160,7 @@ def test_register_refuses_an_untrained_run(
     env = copy_workspace(trained_env, tmp_path)
     (_run_folder(env, card_quick, run) / "training" / "training.json").unlink()
     with pytest.raises(ValueError, match="is not trained.*train a new run"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_an_evaluation_of_another_model(
@@ -176,7 +176,7 @@ def test_register_refuses_an_evaluation_of_another_model(
     _edit_json(_run_folder(env, card_quick, run) / "evaluation" / "evaluation.json",
                model_hash="0" * 64)  # fmt: skip
     with pytest.raises(ValueError, match="Evaluation scored the model.*evaluate the run again"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +199,7 @@ def test_register_refuses_an_evaluation_file_of_another_format(
     _edit_json(_run_folder(env, card_quick, run) / "evaluation" / name, **{key: 0})
     refusal = f"{re.escape(name)} has {key} 0, .*evaluate the run again"
     with pytest.raises(ValueError, match=refusal):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_an_unevaluated_run(
@@ -214,7 +214,7 @@ def test_register_refuses_an_unevaluated_run(
     env = _signed_copy(trained_env, card_quick, run, tmp_path)
     shutil.rmtree(_run_folder(env, card_quick, run) / "evaluation")
     with pytest.raises(ValueError, match="is not evaluated.*evaluate it"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_an_unsigned_run(
@@ -228,7 +228,7 @@ def test_register_refuses_an_unsigned_run(
     run = evaluated_card.meta["run_id"]
     env = copy_workspace(trained_env, tmp_path)
     with pytest.raises(ValueError, match="signed off by no entry.*sign it off"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_a_changed_resolved_config(
@@ -247,7 +247,7 @@ def test_register_refuses_a_changed_resolved_config(
     resolved["training"]["seed"] += 1
     path.write_text(yaml.safe_dump(resolved, sort_keys=False))
     with pytest.raises(ValueError, match="run.json records.*train the run again"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_another_framework_version(
@@ -266,7 +266,7 @@ def test_register_refuses_another_framework_version(
     manifest["framework_version"] = f"{major}.{int(minor) + 1}.0"
     path.write_text(json.dumps(manifest, indent=2))
     with pytest.raises(ValueError, match="registered by the version that trained it"):
-        register(card_quick, ENTITY, env, spark, run)
+        register(card_quick, env, spark, run)
 
 
 def test_register_refuses_a_run_registered_twice(
@@ -275,7 +275,7 @@ def test_register_refuses_a_run_registered_twice(
     """Registering a registered run again is refused, naming its version; nothing is written."""
     version = registered_card.record["model_version"]
     with pytest.raises(ValueError, match=f"registered already, as {version}"):
-        register(registered_card.cfg, ENTITY, registered_card.env, spark, registered_card.run)
+        register(registered_card.cfg, registered_card.env, spark, registered_card.run)
 
 
 def test_register_refuses_the_model_of_another_run_of_the_workspace(
@@ -289,14 +289,14 @@ def test_register_refuses_the_model_of_another_run_of_the_workspace(
     names."""
     run = evaluated_card.meta["run_id"]
     env = _signed_copy(trained_env, card_quick, run, tmp_path)
-    record = register(card_quick, ENTITY, env, spark, run)
+    record = register(card_quick, env, spark, run)
     other = _run_folder(env, card_quick, run).with_name("r099")
     shutil.copytree(_run_folder(env, card_quick, run), other)
     for name in ("run.json", "training/training.json"):
         _edit_json(other / name, run_id="r099")
     named = re.escape(f"registered already, as {[record['model_version']]}")
     with pytest.raises(ValueError, match=named):
-        register(card_quick, ENTITY, env, spark, "r099")
+        register(card_quick, env, spark, "r099")
 
 
 def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
@@ -317,25 +317,25 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     training = _run_folder(env, card_quick, run) / "training" / "training.json"
     excluded, held = json.loads(training.read_text())["final_features"][:2]
     files = _decision_files(card_quick, env, tmp_path)
-    entry = record_decision(files["config_path"], ENTITY, exclude=[excluded], reason="drifts",
+    entry = record_decision(files["config_path"], exclude=[excluded], reason="drifts",
                             env_path=files["env_path"])  # fmt: skip
-    flag = record_stage_entry(card_quick, ENTITY, env, stage="feature_checks", op="flag",
+    flag = record_stage_entry(card_quick, env, stage="feature_checks", op="flag",
                               finding="checks.later_review", features=[held],
                               reason="flagged after training")  # fmt: skip
     labels = {"product": "label_product", "activity": "label_activity"}
     labelled = UseCaseConfig.model_validate({**card_quick.model_dump(), **labels})
     unseen = re.escape(f"{excluded} (excluded, entry {entry.seq}), {held} (held, entry {flag.seq})")
     with pytest.raises(ValueError, match=f"holds its final features since: {unseen}"):
-        register(labelled, ENTITY, env, spark, run)
+        register(labelled, env, spark, run)
     assert not _local(registered_dir(env, card_quick.use_case)).exists()
-    sign_off(card_quick, ENTITY, env, run, "seen, registered as trained")
-    again = record_stage_entry(card_quick, ENTITY, env, stage="feature_checks", op="flag",
+    sign_off(card_quick, env, run, "seen, registered as trained")
+    again = record_stage_entry(card_quick, env, stage="feature_checks", op="flag",
                                finding="checks.later_review", features=[held],
                                reason="the same finding, written again by a rerun")  # fmt: skip
     with pytest.raises(ValueError, match=re.escape(f"since: {held} (held, entry {again.seq})")):
-        register(labelled, ENTITY, env, spark, run)
-    signing = sign_off(card_quick, ENTITY, env, run, "seen again, registered as trained")
-    record = register(labelled, ENTITY, env, spark, run)
+        register(labelled, env, spark, run)
+    signing = sign_off(card_quick, env, run, "seen again, registered as trained")
+    record = register(labelled, env, spark, run)
     assert again.seq < signing.seq == record["log_entries"]["sign_off"]
     assert record["later_decisions"] == [
         {"feature": excluded, "state": "excluded", "entry": entry.seq},
@@ -368,18 +368,18 @@ def test_the_versions_decisions_hold_the_entries_in_force_for_its_run(
     run = evaluated_card.meta["run_id"]
     env = _signed_copy(trained_env, card_quick, run, tmp_path / "workspace")
     files = _decision_files(card_quick, env, tmp_path)
-    other = record_stage_entry(card_quick, ENTITY, env, stage="training", op="run",
+    other = record_stage_entry(card_quick, env, stage="training", op="run",
                                run_id="r099", reason="a run deleted since")  # fmt: skip
-    record_decision(files["config_path"], ENTITY, revert_to=other.seq - 1, reason="undo",
+    record_decision(files["config_path"], revert_to=other.seq - 1, reason="undo",
                     env_path=files["env_path"])  # fmt: skip
-    record = register(card_quick, ENTITY, env, spark, run)
+    record = register(card_quick, env, spark, run)
     document = json.loads((_version_folder(env, record) / "decisions.json").read_text())
     copied = [Entry.model_validate(entry) for entry in document["entries"]]
     assert {entry.run_id for entry in copied if entry.run_id is not None} == {run}
     assert "revert" in {entry.op for entry in copied}
     assert other.seq not in {entry.seq for entry in copied}
     assert record["log_entries"]["sign_off"] in {entry.seq for entry in copied}
-    working = {entry.seq for entry in read_entries(audit_log_dir(env, card_quick, ENTITY))}
+    working = {entry.seq for entry in read_entries(audit_log_dir(env, card_quick))}
     assert {entry.seq for entry in copied} < working
 
 
@@ -554,11 +554,11 @@ def test_register_writes_a_lost_register_entry(
     card_path = _run_folder(env, card_quick, run) / "evaluation" / "model_card.json"
     before = card_path.read_bytes()
     record = _registered_without_entry(spark, env, card_quick, run)
-    assert register(card_quick, ENTITY, env, spark, run) == record
+    assert register(card_quick, env, spark, run) == record
     assert "nothing new was published" in capsys.readouterr().out
     versions = [path.name for path in _local(registered_dir(env, record["use_case"])).iterdir()]
     assert versions == [record["model_version"]]
-    assert register_entry(card_quick, ENTITY, env, run).version == record["model_version"]
+    assert register_entry(card_quick, env, run).version == record["model_version"]
     assert card_path.read_bytes() == before
 
 
@@ -576,5 +576,5 @@ def test_register_refuses_a_lost_entry_of_another_run(
     record = _registered_without_entry(spark, env, card_quick, run)
     _edit_json(_version_folder(env, record) / RECORD_FILE, trained_at="2000-01-01T00:00:00Z")
     with pytest.raises(ValueError, match="from another run or workspace"):
-        register(card_quick, ENTITY, env, spark, run)
-    assert register_entry(card_quick, ENTITY, env, run) is None
+        register(card_quick, env, spark, run)
+    assert register_entry(card_quick, env, run) is None

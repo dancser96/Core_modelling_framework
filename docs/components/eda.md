@@ -33,7 +33,7 @@ window is never collected (D-135).
 - **Key numbers:** N = 10 key features; `eda.bins` = 100 quantile bins (`null` = exact); a warning
   below 500 events in the snapshot, or below 100 converting clients or 200 positive rows over the
   window; `MIN_BIN_SUPPORT = 20` events per bin.
-- **Run it:** `run_eda(cfg, entity, env, spark)`, `python -m core_modelling run <config> --stages
+- **Run it:** `run_eda(cfg, env, spark)`, `python -m core_modelling run <config> --stages
   eda`, or `notebooks/02_eda.ipynb`.
 
 ## Level 2: How it fits together
@@ -62,7 +62,9 @@ window is never collected (D-135).
   events warning and the base-rate views. Binary and regression share every shape.
 
 ### How one run flows
-1. Resolve the config (audit log replayed, D-125).
+1. Resolve the config (audit log replayed, D-125) and check the column names it holds against
+   the saved model input's candidates, never the ledger this run refreshes
+   ([config](config.md#phase-2-requirements), requirement 7).
 2. Build the frames (`build_frames(..., stage="eda")`): the snapshot collected with the D-133
    printout; `Frames.rows` left in Spark; the funnel and population counts from Spark. Then one
    check of the strata and `include` names against the snapshot (requirement 12).
@@ -685,7 +687,7 @@ The rules EDA owns (the null-value register in the record, N-numbers):
 
 ### The choices block and the warnings
 **Choices** (one `CHOICES` table of 31 rows, of which EDA shows 22; three columns: Choice, Value, Alternatives; when
-to move to an alternative is the config template's and these docs' to explain; D-032): automation
+to move to an alternative is the reference template's and these docs' to explain; D-032): automation
 level; task and decision (no metric: EDA reads none, and its settings digest does not cover
 it, so a stored report could show a stale one); the decision slices (their labels); the
 period, the observation window, `w`, the validation
@@ -708,7 +710,7 @@ and the hashes.
    labels.
 
 ### Code map
-- `eda/run.py`: `run_eda(cfg, entity, env, spark) -> StageResult`: resolve, frames, the one
+- `eda/run.py`: `run_eda(cfg, env, spark) -> StageResult`: resolve, frames, the one
   strata and `include` check on the snapshot (`_check_frame_names`), counts, statistics, views,
   report, ledger, artifacts.
 - `eda/population.py`: the headline, funnel, `sources_per_period`, target per period, target by
@@ -741,7 +743,7 @@ Call flow: Level 2's numbered list. Reading order for review: `statistics/concor
 
 ### Interface
 - **Public** (`core_modelling.eda`; the exploration functions are described under "The views",
-  `result` is a `StageResult`): `run_eda(cfg: UseCaseConfig, entity: str, env:
+  `result` is a `StageResult`): `run_eda(cfg: UseCaseConfig, env:
   EnvironmentConfig, spark: SparkSession) -> StageResult` (resolves the config itself);
   `pivot_target(result, rows: str | list[str], columns: str | None = None, where: str | None =
   None) -> Styler`; `lift_by_group(result, feature: str, by: str | None = None) -> go.Figure`;
@@ -770,7 +772,7 @@ Call flow: Level 2's numbered list. Reading order for review: `statistics/concor
   settings digest, so a change to any makes `eda/` stale and its report is never out of date
   with the config.
 - **Artifacts** under `<use_case>/04_feature/<ddh>/eda/` (`environment.feature_dir(env, cfg,
-  entity, "eda")`, D-136), written by `artifacts.write_stage` to a temporary folder renamed on
+  "eda")`, D-136), written by `artifacts.write_stage` to a temporary folder renamed on
   success (leftover `.tmp-*` / `.old-*` siblings from a crash make it fail loud). The report is
   rendered before anything is written; then Feature Checks' folder is removed, the ledger saved
   (`save_ledger(ledger, folder, {"data_definition_hash": ddh, "runs": {"eda": run_token}})`, a
@@ -788,7 +790,7 @@ Call flow: Level 2's numbered list. Reading order for review: `statistics/concor
     `strata`, `eda`, `time.validation_period`, `decision`, `evaluation.slices`; the validation
     period decides the compared periods and the D-088 counts yet sits outside the data-definition
     hash, so a changed one makes EDA stale for Feature Checks); `sources_digest` and `sources`
-    (each logical source the config reads for the entity, with its environment entry: format and
+    (each logical source the config reads, with its environment entry: format and
     path or table; the data-definition hash names sources by logical name only, so pointing one
     at other data makes EDA stale for Feature Checks, naming the source); `run_token`
     (`artifacts.new_run_token`, also in the ledger's sidecar), `snapshot_period`, `compared_periods`

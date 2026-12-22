@@ -3,7 +3,8 @@ variant (the session fixtures of `conftest.py`, Spark), it holds every section i
 its schema version, survives a JSON round trip, carries the bundle's final features and every
 metric row, and is the same built from Evaluation's result in memory as from the written folder.
 The page renders a card read back from JSON, names every section and embeds no script, and the
-one-page card shows its seven blocks with the registered fields "not registered". The helpers'
+one-page card shows its seven blocks with the version "not registered" and the sign-off filled on
+the registered copy. The helpers'
 tests (the considerations, Evaluation's warning records, the card's slices, the refusals, the
 page of a small card, the one-page card of a filled and of an empty registration, its train
 column and slices, an older card's refusal) need no Spark.
@@ -36,6 +37,7 @@ from core_modelling.evaluation.records.card import (
 from core_modelling.evaluation.records.meta import (
     _against_eda_warnings,
     _cut_warnings,
+    _decision_warnings,
     _passed_over_warnings,
 )
 from core_modelling.model.bundle import Bundle, load_bundle
@@ -44,6 +46,7 @@ from core_modelling.reporting.card import (
     CARD_SCHEMA_VERSION,
     CARD_SECTIONS,
     NOT_REGISTERED,
+    ON_REGISTERED_COPY,
     PAGE_FEATURES,
     PAGE_HEADINGS,
     PAGE_SLICES,
@@ -138,11 +141,12 @@ def test_render_card_names_every_section_without_script(evaluated: StageResult) 
 
 def test_the_one_page_card_shows_its_seven_blocks_unregistered(evaluated: StageResult) -> None:
     """The one-page card of a card read back from JSON: the seven blocks in order, the version
-    and the sign-off `not registered` (a run folder's card), no script."""
+    and the registration `not registered` and the sign-off filled on the registered copy (a run
+    folder's card), no script."""
     card, _, _ = _written_card(evaluated)
     page = render_card_page(json.loads(json.dumps(card)))
     assert re.findall(r'<section id="(\w+)">', page) == list(PAGE_HEADINGS)
-    assert page.count(f">{NOT_REGISTERED}<") == 2 and f"Signed off: {NOT_REGISTERED}." in page
+    assert page.count(f">{NOT_REGISTERED}<") == 2 and f"<p>{ON_REGISTERED_COPY}</p>" in page
     assert "<script" not in page
 
 
@@ -222,6 +226,28 @@ def test_runs_passed_over_are_counted_never_named() -> None:
     shown = warnings_block([warning]) + json.dumps(_warning_considerations([warning], "evaluation"))
     assert not re.search(r"\br\d{3}", shown)
     assert _passed_over_warnings([]) == []
+
+
+def test_an_unchanged_decision_gives_no_warning(variant: Callable[..., UseCaseConfig]) -> None:
+    """Equal `decision` sections, evaluating and trained, give no warning."""
+    decision = variant().decision.model_dump()
+    assert _decision_warnings(decision, variant().decision.model_dump()) == []
+
+
+def test_a_changed_decision_is_warned_about_naming_its_fields(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A `decision` whose baselines and metric changed since Training gives one full record
+    naming exactly those fields, in the schema's order."""
+    trained = variant(decision={"type": "ranking", "metric": "roc_auc"}).decision
+    changed = {"type": "ranking", "metric": "ap", "baselines": ["population_base_rate"]}
+    current = variant(decision=changed).decision
+    (warning,) = _decision_warnings(current.model_dump(), trained.model_dump())
+    assert warning["code"] == "decision_changed_after_training"
+    assert warning["values"] == {"fields": ["metric", "baselines"]}
+    assert warning["text"].endswith("trained under: metric, baselines")
+    assert tuple(warning) == WARNING_KEYS
+    assert all(warning[key] and not warning[key].endswith(".") for key in WARNING_KEYS[2:])
 
 
 def test_evaluations_warnings_are_records_with_their_advice(
@@ -313,7 +339,9 @@ SMALL_DETAILS = {"use_case": "u", "entity": "e", "hashes": {"model_hash": "a" * 
 def test_render_card_on_a_small_card() -> None:
     """The title names the model by the use case, the entity, its short hash and the day it was
     trained; nested facts are dotted, a list of records is its own table, text is escaped, a
-    missing key or a null number is blank (never `nan`) and an empty section reads `none`."""
+    missing key or a null number is blank (never `nan`) and an empty section reads `none`; an
+    empty sign-off and lifecycle (a run folder's card) say they are filled on the registered
+    copy."""
     card = {
         "schema_version": CARD_SCHEMA_VERSION,
         "details": SMALL_DETAILS,
@@ -324,7 +352,9 @@ def test_render_card_on_a_small_card() -> None:
     page = render_card(card)
     assert "Model card: u on e, model aaaaaaaaaaaa trained 2026-12-15" in page
     assert "hashes.model_hash" in page and "&lt;b&gt;" in page and "<b>" not in page
-    assert page.count("<p>none</p>") == len(CARD_SECTIONS) - 3
+    assert page.count("<p>none</p>") == len(CARD_SECTIONS) - 5
+    assert page.count(f"<p>{ON_REGISTERED_COPY}</p>") == 2
+    assert ON_REGISTERED_COPY not in render_card(_page_card())
     assert ">nan<" not in page
     assert "<script" not in page
 
@@ -401,17 +431,18 @@ def _page_card() -> dict:
 
 def test_the_one_page_card_of_a_filled_and_an_empty_registration() -> None:
     """A registered card shows its version, its registration and who signed off; the same card
-    with an empty sign-off and lifecycle reads `not registered` in their place. Both show the
-    seven blocks, the headline metrics only, eight features and five warnings with the count
-    of the rest; train's rows are its first dealing's."""
+    with an empty sign-off and lifecycle reads `not registered` for the version and the
+    registration and says the sign-off is filled on the registered copy. Both show the seven
+    blocks, the headline metrics only, eight features and five warnings with the count of the
+    rest; train's rows are its first dealing's."""
     card = _page_card()
     pages = [render_card_page(card), render_card_page({**card, "sign_off": {}, "lifecycle": {}})]
     registered, unregistered = pages
     assert ">v003<" in registered and ">2026-12-17 by owner<" in registered
     assert "Signed off by approver on 2026-12-16 (audit-log entry 7): reviewed" in registered
-    assert NOT_REGISTERED not in registered
+    assert NOT_REGISTERED not in registered and ON_REGISTERED_COPY not in registered
     assert unregistered.count(f">{NOT_REGISTERED}<") == 2
-    assert f"Signed off: {NOT_REGISTERED}." in unregistered
+    assert f"<p>{ON_REGISTERED_COPY}</p>" in unregistered and "Signed off" not in unregistered
     for page in pages:
         assert re.findall(r'<section id="(\w+)">', page) == list(PAGE_HEADINGS)
         assert ">roc_auc on validation<" in page and "ap on" not in page

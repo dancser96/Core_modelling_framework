@@ -48,7 +48,6 @@ from core_modelling.statistics.distributions import bin_labels, quantile_edges
 from core_modelling.target_factory import run_target_factory
 from core_modelling.tasks import TASK_SPECS
 
-ENTITY = "entity_a"
 MONTH = PERIODS["month"]
 FEATURES = ["age", "segment", "income"]  # a numeric, a categorical, a numeric with nulls
 MONTHS = [MONTH.from_index(MONTH.index(date(2025, 1, 31)) + i) for i in range(4)]  # Jan … Apr
@@ -270,14 +269,17 @@ def test_population_counts_equal_target_factorys_summary_where_both_exist(
     period the rows, positive rows and positive events equal Target Factory's summary; the
     labelled counts are null for the gap and latest periods (N10); eligible rows equal rows."""
     plain = variant(
-        data={"model_input": None, "eligibility": {"analysis": [], "modelling": []}},
-        entities={ENTITY: {"sources": {"features": ["retail_mart"], "targets": None}}},
+        data={
+            "model_input": None,
+            "eligibility": {"analysis": [], "modelling": []},
+            "sources": {"features": ["retail_mart"], "targets": None},
+        },
     )
-    panel, _, _ = build_panel(plain, ENTITY, unit_env, spark)
+    panel, _, _ = build_panel(plain, unit_env, spark)
     available = sorted(row.period for row in panel.select("period").distinct().collect())
     periods = compared_periods(plain, available)
     table = population_counts(panel, plain, periods).set_index("period")
-    summary = run_target_factory(plain, ENTITY, unit_env, spark).per_period.set_index("period")
+    summary = run_target_factory(plain, unit_env, spark).per_period.set_index("period")
     window = [MONTH.label(period) for period in periods["window"]]
     for column in ("rows", "positive_rows", "positive_events"):
         assert table.loc[window, column].tolist() == summary.loc[window, column].tolist()
@@ -534,7 +536,7 @@ def test_kinds_come_from_the_spark_schema_with_overrides(
     unsupported; an override to categorical holds; an override naming no candidate, one turning
     a string numeric and one on an unsupported column are refused by name; the mart's decimal
     is numeric."""
-    schema = spark.read.parquet(unit_env.sources[ENTITY]["retail_fs_extract"].path).schema
+    schema = spark.read.parquet(unit_env.sources["retail_fs_extract"].path).schema
     candidates = ["bureau_score", "preferred_channel", "as_of_date", "travel_spend_share"]
     assert detect_kinds(schema, candidates, {}) == {
         "bureau_score": "numeric",
@@ -550,7 +552,7 @@ def test_kinds_come_from_the_spark_schema_with_overrides(
         detect_kinds(schema, candidates, {"preferred_channel": "numeric"})
     with pytest.raises(ValueError, match="'as_of_date' to 'categorical', but its type date"):
         detect_kinds(schema, candidates, {"as_of_date": "categorical"})
-    mart = spark.read.parquet(unit_env.sources[ENTITY]["retail_mart"].path).schema
+    mart = spark.read.parquet(unit_env.sources["retail_mart"].path).schema
     assert detect_kinds(mart, ["cc_limit", "segment", "casa_flag"], {}) == {
         "cc_limit": "numeric",
         "segment": "categorical",

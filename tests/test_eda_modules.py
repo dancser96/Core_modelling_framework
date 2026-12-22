@@ -89,7 +89,6 @@ from core_modelling.statistics.intervals import wilson_interval
 from core_modelling.statistics.scope import encoding_prior_rows, scope_statistics
 from core_modelling.tasks import TASK_SPECS
 
-ENTITY = "entity_a"
 MONTH = PERIODS["month"]
 FEATURES = ["age", "segment", "income"]  # a numeric, a categorical, a numeric with nulls
 
@@ -540,7 +539,7 @@ def test_a_regression_target_runs_through_the_same_tables(
     SE), the bin table's groups carry the mean, its t-interval and the median, and each period's
     mean its t-interval from the cells' sum of squares."""
     cfg = variant(**REGRESSION)
-    frames = build_frames(cfg, ENTITY, unit_env, spark, "eda")
+    frames = build_frames(cfg, unit_env, spark, "eda")
     known = known_rows(frames.snapshot)["target"]
     cells = _cells(frames, cfg, TASK_SPECS["regression"]["target_bins"](known, False))
     stats = _statistics(frames, cfg, cells, exact=False)

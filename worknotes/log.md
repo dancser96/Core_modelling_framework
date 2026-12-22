@@ -2,6 +2,241 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-22 — The pre-move round closed: the answers, the review notebooks moved, worknotes cleared
+- **The EDS's answers (Q936 to Q941), verbatim**, each after its question and default.
+  - Q936 (a run trained by another major or minor number of the framework is passed over by
+    Evaluation and refused when named; default: keep it): "Default". Recorded in D-139 (d).
+  - Q937 (should `register` refuse a shared root that already holds another entity's versions;
+    default: yes): "I find it extremely unlikely one will solve two entities parallel, no need
+    for additional checks". No check; `environment.md` requirement 3 says so.
+  - Q938 (should Evaluation warn when its `decision` differs from the one Training resolved,
+    since a config-file edit after results leaves only two unequal hashes; default: a warning in
+    the report and on the card, no refusal): "Default". Decided and not built: `docs/roadmap.md`
+    → Backlog.
+  - Q939 (after a tidy drops the entries of a deleted, unregistered run its number can be given
+    again; default: the tidy keeps the highest run's entry): "Not agreeing with the default, if
+    user deletes a run, it's gone, I don't think it'll be so confusing if the next one gets the
+    replacement run number (replacement being the same as a deleted one)". Nothing changes in
+    the code; `model_bundle.md` already said the numbers are free again, and
+    `review/00_modelling_helper`, which said "never given twice", follows.
+  - Q940 (the short template: `target_window` as a placeholder and `training.categoricals`
+    added; default: leave both as they are): "Default".
+  - Q941 (`00_audit_log` stays runnable on the example, with one line telling a new use case to
+    set `FEATURE`; default: yes): "Default".
+- **Defaults taken while building, put first in the review guide; the EDS raised none of them.**
+  A run is evaluated by the version that trained it (Q936). A model input another entity saved
+  is refused on read and before an overwrite. The tutorial shows `tidy_log` as text and does
+  not run it. The name lookup knows which candidates are supported, so `strata.variables` and
+  `eda.key_features.include` on an unsupported column are refused at entry. EDA checks names
+  against the saved model input only, never the previous EDA's ledger. A `set` on a field that
+  names columns starts a Spark session; a non-empty `training.search_space` imports the model
+  libraries at config load; `schema.REPORT_VIEWS` repeats the report's view names under a test.
+- **The EDS's two asks, verbatim:** "Please move the notebooks which are just for review
+  purposes to a subfolder in notebooks to keep the highest level user-clean. After that, save
+  what's important takeaway from worknotes and clear it up otherwise".
+- **The notebooks.** `00_eda_fc_helper`, `00_modelling_helper` and `00_synthetic_data` moved to
+  `notebooks/review/`. `init` copies the top level only, so the EDA and Feature Checks helper
+  no longer lands in a new use case's folder (it did before). `getting_started.md` now names
+  `00_audit_log`, which it lacked.
+- **The sweep.** The plan, the review guide, the handover and this log's 12-21 entry were
+  checked against the owner docs. Added: the Q936 rule to D-139 (d); Q938 to the backlog; the
+  unchecked shared root to `environment.md`; an open question in `evaluation.md` (the card
+  reads any `keep_fraction` below 1 as sampling that moved the class balance, the audit's low
+  finding); two lessons in `docs/context/lessons.md` (what a person types is checked where they
+  type it; a plan's claim about what stops working is run, not reasoned). The rest was already
+  in the decision rows, the component docs, `docs/UPDATES.md` and OD-31.
+- **Deleted on the EDS's word.** `worknotes/pre_move_round/` (the plan and the review guide)
+  and `worknotes/handovers/pre_move_round.md`: never committed, so git does not keep them; the
+  spec as approved and every answer are in this log. `worknotes/cds_pulse_check.md` (the
+  0.4.0 snapshot for the Chief DS's check-in): git keeps it at `946e3c7`. This log's entries
+  before 2026-12-14, by its seven-working-day rule.
+- **The LDS's run guide** was deleted in the same clear-up and restored the same day on the
+  EDS's word ("restore/update the LDS run guide to the current state"): `worknotes/lds_run_guide.md`
+  now covers 0.8.0 from the data to the scores (the environment file created again, the local
+  config copy, `00_audit_log`, `06_register`, `07_inference`, the review notebooks' folder).
+- **Q938 built** on the EDS's word ("Yes, build the Q938 warning"): `_decision_warnings` in
+  `evaluation/records/meta.py` compares the evaluating config's `decision` with the one in
+  Training's resolved config of the run and writes one warning naming the changed fields
+  (`decision_changed_after_training`); it reaches the report and the card through the
+  existing warnings list, with no new key and no refusal (D-141 (l)). `tests/test_card.py` and
+  `tests/test_evaluation.py` pass with Spark (51); on the example's `r008` it is silent for
+  the unchanged config and names `baselines` when they are edited. The `ml-correctness-auditor`
+  was not run on it: nothing is fitted, selected or read from data.
+- Still open: the sign-off and `register` of `r008` (the EDS's); the sync page
+  is still the one of 2026-11-20 (`/brief` refreshes it); nothing of 0.8.0 is committed.
+
+### 2026-12-21 — The LDS's review notes (up to Evaluation, before M2.4), checked against 0.7.0
+- **Scope.** The LDS ran the notebooks up to Evaluation on the version before M2.4, so the sync
+  page's review items stay open. Overall: very comprehensive, well beyond the existing use
+  cases; with this many combinations of config, entity and decision path, get it out early so
+  people get used to it and test it.
+- **Agreed by the EDS and the LDS (direction settled, design in Q917 to Q921).**
+  - **Entity becomes one top-level field** like `use_case` and `domain`; one YAML never serves
+    several entities. Today: `entities: {<entity>: {sources}}` in the config, an `entity`
+    argument on every public function, CLI command and notebook (475 mentions in 33 modules),
+    and `sources.<entity>` in the environment file.
+  - **Two config templates:** the present one stays as the reference (every field, every
+    explanation); a short, copyable one has inline comments only and values filled in where
+    that makes sense.
+- **The audit log is the biggest pain point:** complex, introduced late, and easy to break.
+  The LDS ran the call of `02_eda` §9 as printed, `set={"features.kinds": {"<column>":
+  "categorical"}}`, could not find the way back (`03_feature_checks` §9 has the revert) and
+  deleted everything. **Reproduced** on a scratch root with the shipped config:
+  - a `set` checks its value against the schema only, which knows no column names, so the
+    placeholder was accepted; so were unknown names in `training.monotone`,
+    `eda.key_features.include`, `strata.variables` and `training.selection.protect`;
+  - an `exclude` of an unknown name is refused against the saved model input's candidates, so
+    the two kinds of entry differ;
+  - every later stage then fails when the frames are built (`detect_kinds`), naming the
+    setting but neither the entry nor the way back;
+  - `revert_to=0` restored the config, so the recovery works and was only not found.
+- **The LDS's asks on it:** a notebook of its own that introduces the audit log and points to
+  the revert; shorter wording throughout (several passages read more than once), with a
+  rewrite of `keep` in `03_feature_checks` §9 as the example. His draft ties the protection
+  from automated selection to the findings named; in the code a keep settles the named
+  findings and protects the feature as a whole (D-134), so the text needs his shape with that
+  corrected.
+- **Checked, nothing to build.**
+  - Run folders: `<use_case>/04_feature/<ddh>/` appears per data definition, not per run (the
+    LDS's `28f8bc322919` is the shipped config's data-definition hash); runs are
+    `<use_case>/06_models/r007/` (D-136, D-139). His `XX_model_runs/<use_case>/<ddh>` rests on
+    the misreading.
+  - The model card's empty sign-off: the run's card is written by Evaluation, before the
+    sign-off; the registered copy carries it (D-142 (d)), and the run's copy now reads "not
+    registered". He has not seen `06_register`.
+  - Collecting a signed-off model's documents in one place: a registered version's folder is
+    that (bundle, resolved config, card and one-page card, the three reports, the drift
+    reference, the entries in force), and `fetch_registered` copies it to
+    `<use_case>/08_reporting/<version>/`.
+- **Suggested by the LDS, open (Q927).** The summary's baseline table (`05_evaluation` §3) also
+  shows the model's train numbers, so "Limits of these numbers" can lose text.
+- **The EDS's own.** The top-level `README.md` becomes a good high-level explanation (its
+  status line still says 0.4.0 with register and Inference "next"). A guide to the hashes: what
+  each covers, which settings follow each other, what is saved where and how a run is
+  reproduced; it may use visual elements, an exception to `CLAUDE.md` §8 Style for this guide.
+- **Critique.** Two templates drift unless a test ties them. Filling a level-filled null in the
+  short template makes it explicit, so a level move no longer refills it (D-132). The entity
+  change moves the config's shape, every public signature and the pinned digests, so it
+  belongs before the zip moves into the bank or not until 1.0 (`CLAUDE.md` §2).
+- **The EDS's answers (Q917 to Q930), verbatim.** Q917: "Default". Q918: "Default". Q919:
+  "Default, with the addition to save for you as a rule to keep both of them up-to-date". Q920:
+  "Default". Q921: "Default, these are the ones I meant as exceptions not to fill". Q922:
+  "Default". Q923: "Default, and in addition do a sweep throughout the code whether a similar
+  issue like this could happen (free-text input which should actually be "pick from a list" is
+  not checked upon)". Q924 to Q929: "Default". Q930: "It's not that urgent to move the zip into
+  the bank, so all of these changes and some more potentially should happen now".
+- **Where they went.** D-034 (one entity per config and per environment file), D-043 (e) (the
+  two templates), D-125 (h) (a `set` checks names; the undo is printed), D-072 (aa) (diagrams in
+  the hashes guide); `CLAUDE.md` §8: a config field changes both templates in the same change,
+  and the style rule names the guide as its exception. All are decided and not yet built; the
+  sweep of Q923 and the entity's reach are being read by two research agents before the plan.
+- **The two research reads (the entity's reach; the sweep of Q923)** fed the plan: four major
+  steps (the entity, checks on entry, the first-time user, the docs), version 0.8.0.
+  The sweep's main finds beyond the reproduced one: the same name fields written in the YAML
+  are refused only after expensive work (a `skip_views` typo after a whole Training fit); a
+  candidate pattern that matches nothing is skipped silently and patterns are case-sensitive,
+  so a mistyped `exclude` leaves a forward-looking column among the candidates; with no saved
+  model input (the template's default) feature entries are checked against the patterns only.
+  **Asked: Q931 to Q935** (one name check at entry and before any Spark job · a pattern
+  that matches nothing is refused · the small ones · what stays as it is · `run()`'s result,
+  `infer`'s entity, stored fields and no migration).
+- **The EDS's answers (Q931 to Q935), verbatim:** each "Default", then "Plan is approved, start
+  executing all stages together at once". Read as: the four major steps run through without a
+  stop for review between them, as parallel as file ownership allows; one review at the end.
+- **The spec as approved (Q917 to Q935, each with the default the EDS took).**
+  - **Q917, the entity in the config.** `entity: <name>` at the top beside `use_case` and
+    `domain`; the sources move to `data.sources`; the `entity` argument and the `--entity` flag
+    go everywhere; a use case on two entities is two config files. The entity stays inside the
+    data-definition hash and no folder changes.
+  - **Q918, the entity in the environment file.** The file names one `entity`, its `sources` are
+    flat (`sources.<logical name>`), and a config of another entity is refused.
+  - **Q919, the two templates.** `TEMPLATE.yml` becomes the short one and is what `init` copies;
+    the present file becomes `TEMPLATE_reference.yml`. A test loads both and fails when the short
+    one holds a key the reference lacks or a filled value that differs from the default. Both are
+    changed in the same change (`CLAUDE.md` §8, written).
+  - **Q920, the short template's content.** Every field a person sets or commonly changes, values
+    filled, one inline comment each, about 80 lines; `feature_checks`, `training.search_space`
+    and `monitoring` are left out with one line pointing to the reference.
+  - **Q921, its nulls.** `training.max_iter`, `evaluation.slices.top_pct` (level-filled) and
+    `decision.metric`, `training.objective`, `training.calibration.method` (derived from the task
+    and the decision) stay `null` with an inline comment saying what they become; everything else
+    is filled.
+  - **Q922, run folders.** No change. The hashes guide says up front that a new folder means a
+    new data definition, not a new run.
+  - **Q923, a `set` checks names.** A `set` on a name-carrying setting is checked at record time
+    against the known columns, as `exclude` and `keep` are. The EDS added a sweep for every
+    free-text input that should be picked from a list; its findings are step B.
+  - **Q924, the undo is shown.** Every `record_decision` prints its entry number and the one-line
+    call that undoes it; the late errors say an audit-log `set` is undone with `revert_to`.
+  - **Q925, the audit-log notebook.** `00_audit_log.ipynb`, copied by `init`, on the example use
+    case: what an entry is, the five operations, a wrong entry and its revert, correcting a
+    reason, the tidy and the listing; it reverts its own entries at the end. The decision
+    sections of notebooks 02 to 05 shrink to their own calls plus a pointer.
+  - **Q926, the wording pass.** The guide cells of notebooks 01 to 07 in the LDS's shape (one
+    line per verb, then short bullets), no behaviour change. `keep` reads: "settles the findings
+    named in `findings=[...]`; with no open finding left the feature returns to training, and
+    automated selection will not drop it", then: a different finding raised later holds it
+    again; the same finding with new values does not; a feature in two rows stays held until
+    both are settled.
+  - **Q927, train numbers in the baseline table.** The model's row of the summary's table
+    (`05_evaluation` §3) gains train (out-of-fold) columns from the card's
+    `training.train_metrics`; lines 1 and 2 of "Limits of these numbers" become one line on why
+    out-of-fold is optimistic. Parts stay columns.
+  - **Q928, card and collected documents.** No new function. The run's card says "sign-off and
+    lifecycle are filled on the registered copy" in place of "not registered".
+  - **Q929, docs.** `README.md`: what the framework is, the lifecycle as one numbered list, the
+    three interfaces, where to start, status by pointer to `docs/UPDATES.md`.
+    `docs/guides/identities.md`: the hashes, with Mermaid diagrams (rendering inside the bank is
+    unverified; committed SVG is the fallback).
+  - **Q930, timing.** All of it now, before the move.
+  - **Q931. One name check, at entry and before any Spark job.** One function checks every
+    name-carrying field of the resolved config against the known columns. It runs when a `set`
+    or a feature entry is recorded and when a stage opens, before its first Spark job. The list
+    comes from the saved model input's sidecar, else from the feature ledger once EDA has run,
+    else there is none and the call says so. `skip_views` and the search-space parameter names
+    need no data and are checked at config load and at record time. Default: yes.
+  - **Q932. A candidate pattern that matches nothing is refused.** Today a mistyped or
+    wrong-case `exclude` silently leaves a column among the candidates, which is how a
+    forward-looking column gets in. Default: when the panel is built, an `include` or `exclude`
+    pattern that matches no source column is refused by name; matching stays case-sensitive.
+  - **Q933. The small ones.** Default: a person's entry takes a `stage` only from the stage
+    names; `monotone` and `order` on a feature outside the set in force get the warning `protect`
+    gets; `list_registered` names each use case it found nothing for; the three wrong hints are
+    corrected.
+  - **Q934. Left as they are.** Default: `domain` stays a free label (domains are configuration,
+    never names in code, `CLAUDE.md` §3; the template's comment keeps the three usual values); a
+    `set` keeps replacing the whole value at its path, and the new printout shows from → to;
+    `spark.extra` stays unchecked (Spark's own keys).
+  - **Q935. What the entity change does to four things the answers did not name.** Default:
+    `run()` returns its stages' results directly, no longer keyed by entity; `infer` and
+    `registered` read the entity from the environment file; every stored artifact keeps its
+    `entity` field, so no format changes; runs and registered versions written by 0.7.0 are
+    re-created, with no migration (D-007 (c): until release 1.0 a config shape changes in
+    place), while EDA and Feature Checks folders and audit logs stay valid because the
+    data-definition hash keeps its value.
+
+- **Built, 2026-12-21 (0.8.0, for the EDS's review; nothing committed).** The four steps of
+  the plan in one go, with a review guide for the EDS.
+  - **What the reviews changed.** Five `code-reviewer` passes and the three specialists on
+    the whole diff. Their blocking findings, all fixed: the audit-log writers and the model
+    input's read path reached no entity check; EDA's name check read the previous EDA's
+    ledger and could lock EDA out; the pattern refusal ran after the read side's drops and
+    renames and refused legitimate excludes; the limits line called the in-sample number an
+    "upper bound" (false; it now says "optimistic too"); the short template's `sampling`
+    comment; the tutorial ran a real tidy on the user's log; the model input's sidecar
+    recorded its entity and nobody read it back; 0.7.0 runs were still evaluated under 0.8.0.
+  - **Findings older than this round, left for the EDS** (Q937 to Q939):
+    `register` into a shared root holding another entity's versions; a config-file edit of
+    `decision` after results leaves only two unequal hashes; a run number can be given again
+    after a tidy. OD-31 opened (stored configs are re-validated on read).
+  - **The ML-correctness audit:** safe; the data-definition and target-spec hashes recomputed
+    from the committed code and from the tree are equal for both example configs.
+  - **The example use case** ran Training and Evaluation under 0.8.0 as `r008`, with the model
+    hash of the 0.7.0 model; its sign-off and `register` are the EDS's.
+  - **The full suite:** 1672 passed, 1 failed. The failure was a test's hand-written sidecar
+    without `entity` (`tests/test_frames.py`), which the new entity check reads; the fixture
+    was corrected and the test passes. The suite was not run again in full.
+
 ### 2026-12-18 — M2.4's working notes swept into the docs, then deleted
 - **Deleted on the EDS's word** ("Yes, delete both and update the README"):
   `worknotes/m2_4_bank_build/` and every handover under `worknotes/handovers/`. Git keeps them
@@ -433,154 +668,3 @@ neighbouring days share one entry, each keeping its date. Template and rules: `w
   production root or "every artifact at once".
 - Decisions / open decisions: D-022 (replaced in place), D-021 and D-014 (wording); OD-06,
   OD-08, OD-18, OD-23, OD-29 updated.
-
-### 2026-12-10 — The docs a session loads cut to the current state
-- The EDS's answers to Q767–Q778, applied; nothing committed. The rule from now on: a loaded
-  doc says what exists today, and history stays only as a timeline.
-- `docs/UPDATES.md`: 61 KB → 15 KB. A status row is the status, one or two sentences and the
-  pointer to its doc (18 KB → 7 KB); the log is one entry per week or so, of one or two
-  paragraphs (44 KB → 7 KB, ten entries). The M2.3 entries' facts were checked against the
-  owner docs first.
-- `docs/roadmap.md`: 42 KB → 37 KB. Status cells cut to a phrase, the expired risks, the done
-  spikes and the learn-sessions bullet removed, the backlog bullets that were built or only
-  repeated the depth table deleted, the identities bullet merged into OD-29. A "dates under
-  revision" paragraph opens the Phase 2 plan: **re-dating is the next planning step**.
-- `CLAUDE.md`: 40 KB → 36 KB. §10 names only what the file refers to (the inventory is
-  `docs/guides/skills_and_agents.md`), §12 maps the non-doc folders, "Parallel by default"
-  keeps three rules and points to the `delegation` skill, the intro points to the project
-  doc's scope. The update-trigger table stays in §8 (Q774).
-- `doc-sync` checks the two sizes of `docs/UPDATES.md`.
-- This log pruned to the last 7 working days (from 12-02); the handovers `claude-harness.md`
-  and `synthetic-0.6.0.md` deleted; five memory notes the repo fully covers deleted (parallel
-  subagents, major and minor steps, no build-stopping questions, no sampled analysis, the
-  sync page checks), six others kept because each holds a rule the repo lacks.
-- The EDS's answers to Q779–Q788, applied the same day:
-  - `docs/decisions.md`: 149 KB → 88 KB, all 71 rows and every cited letter kept. A row is the
-    rule, one sentence of why and a pointer; Status is `decided` or `soft` and the date of the
-    last change; the Q-, R-, V- and A-numbers, the path to each decision and the one-run
-    measurements are out; D-072 is one clause per letter with its owner, (h) agrees with (n),
-    and a new (w) holds the current-state rule; the preamble's "extend and date" rule replaced.
-  - `docs/glossary.md`: 47 KB → 40 KB. Concise definitions with pointers, a "Retired names"
-    table, planned terms marked, the `Frames` entry corrected, duplicates merged, Manifest in
-    two senses, five new terms (redundancy cluster, family of features, stratum, part, client
-    fold).
-  - Seven facts that lived only in a decision row or a glossary entry moved to `training.md`,
-    `model_bundle.md`, `evaluation.md`, `eda.md` and `target_factory.md`. The selection
-    docstring in `config/schema.py` names four rules.
-  - The guidelines: `CLAUDE.md` §8 → "Current state only", two lines in `doc-sync`, and the
-    command `/trim-docs` (measure, review, questions, stop, apply, verify, record).
-- Left for the EDS: D-003 (b) still caps a step at 300–400 changed lines, against `CLAUDE.md`
-  §1 rule 13 and D-072 (a); D-100 (a) lists seven `FAMILIES` functions, `model_bundle.md`
-  nine; D-132 (2) and `config.md` → Decision points disagree on whether key features differ
-  by level.
-
-### 2026-12-10 — The Claude configuration audited and aligned
-- An audit of everything that loads into a session (`CLAUDE.md`, agents, skills, commands, hooks,
-  settings) and the EDS's answers to Q722–Q758, applied in one batch. Nothing committed.
-- `CLAUDE.md`: task sizes in §1 (small prompt, minor step, major step); no cap on a minor step's
-  lines; `code-reviewer` and `simplicity-review` per minor step, the specialised agents once per
-  major step; §0 reads the status table and searches the decision log by topic; §2 states
-  D-007 (c) (no bump and no migration until user testing); the deletions that wait are named;
-  nothing is published outside the repo; a §8 trigger for rule changes.
-- Agents: `ml-correctness-auditor` cites §4 by number and adds only what to look for; the three
-  other reviewers pin Opus at `high`.
-- Skills: `brainstorming`, `systematic-debugging` and `verification-before-completion` rewritten
-  for this repo; `delegation` gets the size test for a subagent piece.
-- Hooks and settings: the gauge speaks once per request and is silent after a checkpoint, says
-  once when it is off, and a session with no topic checkpoints to the gitignored `_scratch.md`;
-  edits under `legacy/` are denied, `git commit` and `git push` ask.
-- New: `/bank-zip`. Its names scan already finds the home-folder path in the committed outputs of
-  notebooks 04 and 05 (7 lines).
-- `code-reviewer` on the two changed scripts found that a hook can read the transcript before
-  its response is stored, so the first version of "once per request" (by the call's position)
-  lost the 250k line or repeated the 300k one. Now a stamp file per request decides, and the
-  call that writes the checkpoint is recognised from the hook's own input (T57). 25 made-up
-  transcript cases behave as designed.
-- Session memory: three notes brought in line with the answers to Q723, Q727 and Q745.
-- Open with the EDS (Q759–Q766): D-007 (c) against the default of Q747, the home-folder path in
-  the notebook outputs, Fable 5.2's effort in user settings, `precomputeCompactionEnabled`,
-  the `tools:` line in `claude-md-improver`, the memory notes that repeat repo rules.
-
-### 2026-12-09 → 2026-12-10 — The review of Training and Evaluation: iteration 2, the closing batch, the close
-- 2026-12-10, the stage closed and its notes processed on the EDS's word: what lasts merged
-  into `docs/guides/modelling_faq.md`, `config.md` (Identities: every hash and seeded draw),
-  `training.md`, `evaluation.md`, `model_bundle.md`, the roadmap's backlog and T58, T59;
-  `worknotes/m2_3_modelling/` and three handovers deleted (git keeps them at `294976a`). A
-  check of all 68 recorded answers and the audit answers found none missing from the docs.
-- 2026-12-10, the closing batch (the EDS: build everything proposed except closing the
-  stage's records, which come after). Built: a search-space parameter that names columns by position is refused at config load,
-  always (stricter than the agreed "while a selection rule is on": drop and refit narrows the
-  frame with every rule off too, so the conditional form would have needed a second skip);
-  `training/` and `evaluation/` in role subfolders (a move; `check_card_inputs` now lives in
-  `core_modelling.evaluation.records.card`); 0.6.0; the local config protects `casa_bal` and
-  `product_cnt`.
-- 2026-12-10, Q718 and Q719 answered and built (`m2_3_modelling/review_iteration.md` §2.10):
-  - Selection has a fourth rule, `unused` (the features the final model never splits on are
-    dropped and it is fitted again; runs with `selection.prune`), and pruning's bar is 7 hits
-    of 10. Run `r004`: 29 final features (40 in `r003`), all 13 features with true signal in,
-    test AUC 0.7904 against 0.7902, the truth's R² 0.8837 against 0.8841.
-  - The loss tables have two levels: per redundancy cluster (the chart is now titled by
-    feature) and per family of features associated from 0.7 on the train rows, with a table of
-    each family's members. On `r004` the salary pair is not measurable one at a time and is
-    together (+0.25% ± 0.11% of the loss when dropped).
-  - Formats: per-run ledger 5, Training 5, Evaluation 4; `training.json` records which list
-    the judged-model check ran on and the pruning constants.
-  - Open: Q720 (a column-indexed search-space constant under a narrowed frame), A182 (the
-    word "family" for features). Narrow tests only, by the EDS's word; nothing committed.
-- 2026-12-10, the EDS's four remarks on iteration 2 (verbatim with the outcomes in
-  `m2_3_modelling/review_iteration.md` §2.10):
-  - A172 vetoed and changed: the strongest member represents its cluster again and a
-    protected member stays beside it (`apply_cluster_rule`, one line; `r003` has no protected
-    feature, so the run is unchanged).
-  - The effect chart's x titles: two lines at 10 pt against the titles' 14; seen in a browser
-    render.
-  - The final 40 against the generator's truth, on 62,677 test rows joined to the oracle: the
-    truth's four named drivers are in, no planted bad column is, the 40 carry the true signal
-    as well as all 124 in force (R² 0.886 against 0.888), and the model's AUC is 0.783
-    against the truth's 0.799. 13 of the 40 carry the truth; the 13 kept on the margin are
-    none of them.
-  - Finding: the loss chart is per feature in practice (the cluster rule leaves one member
-    per ledger cluster), so it cannot show a correlated family's loss. Q718 (open): families
-    for the two loss tables, default yes with the leftovers batch.
-- 2026-12-09, iteration 2 built on the EDS's go (answers verbatim in
-  `m2_3_modelling/review_iteration.md` §2.5; the record of the build is §2.6 to §2.9):
-  - Built: pruning on ten noise draws with a hit count and the per-client measurement beside
-    it; `training.selection.protect`; the floor before the cluster rule; three search
-    refusals as warnings; `check_reserved_names`, `check_panel` and `_check_training_files`
-    after a sweep for mergeable checks; Evaluation's view edits; "What is a cell?" in the FAQ
-    and notebook 02. Not built, as answered: the curves view stays in the core (Q712), the
-    whiskers stay at one standard deviation (Q713). Formats: Training's stage json 4, the
-    per-run ledger 4.
-  - **Finding (ML audit): the "1.5% of noise columns survive" I gave the EDS for Q707 was
-    wrong.** The draws share the column and the target, so hits are not independent. Measured
-    twice (the auditor on 20 panels, a researcher on 30): about 11% of per-row noise columns
-    are kept, 28 to 29% of those constant per client, and every one of 68 that had cleared
-    the floor on the same rows. The rule stays as approved; every text is corrected.
-  - Finding (ML audit): the floor first could lose a null pattern the floor had cleared;
-    the cluster rule now keeps a member of each such pattern (`cleared_by` `null_pattern`).
-  - Open with the EDS, Q717: 45 noise columns × 3 draws, kept at 2 hits (1.1% and 6%, half
-    the time, fewer weak real features kept: 40 of 60 at an AUC of 0.54 against 55). No
-    variant stops a column that cleared the floor by chance: only unseen rows can.
-  - Defaults A172 to A179 (`review_iteration.md` §2.7); A172 first: a `keep` now represents
-    its cluster.
-  - The EDS's answer to Q717: the constants stay as built, the measured rates are stated
-    (`training.md` → Selection, D-140 (e), the FAQ, the selection view), and the constants as
-    config fields are on the Phase 3 wishlist. Trap T56 records the wrong binomial.
-  - Checks: the full suite 1,382 passed, none failed (46 min 43 s). Notebooks 04 and 05 in
-    place on `r003`, no error: 40 final features (`r002`'s 38 and two more), XGBoost,
-    out-of-fold log loss 0.098350, test AUC 0.7902, validation 0.7955; selection 140 s where
-    it took 7; 13 of the 40 kept on the margin, holding 3.6% of the contribution share.
-- 2026-12-09, iteration 2 opened: the EDS answered Q701 to Q706 and sent 24 remarks on the
-  notebooks, the report and both guides. All answered in `m2_3_modelling/review_iteration.md`
-  §2; nothing is built, the batch waits for the EDS's go.
-  - Settled: per-row noise keeps deciding pruning and the per-client bar is measured beside it
-    (Q701); no Training warning on a direction against EDA's (Q703); EDA's and Feature Checks'
-    warnings as records go to the Phase 2 backlog (Q704, row added); one version bump when the
-    review closes (Q705).
-  - Proposed, with questions Q707 to Q716: pruning on ten noise draws with a hit count; a
-    config list of protected features; the floor before the cluster rule; three search
-    refusals as warnings; view edits; role subfolders for `evaluation/` and `training/` when
-    the review closes.
-  - Found on the way: a kept feature does not represent its cluster, and a cluster's winner
-    can fail the floor (2 of 20 in `r002`); the importance chart draws one standard deviation
-    while its rule uses two.

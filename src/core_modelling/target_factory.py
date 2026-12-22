@@ -1,6 +1,6 @@
 """Target Factory: the target at each unit and period, from the unit's later periods (§4.1).
 
-The target source (`entities.<e>.sources.targets`, else the spine) is read keyed
+The target source (`data.sources.targets`, else the spine) is read keyed
 (`sources.read_keyed_source`) and checked before any target is built: the target column exists
 and its type and values suit the task (`TASK_SPECS`), and the source has every period from the
 observation window's first to the last labelled period + w (`last_labelled_period`). With
@@ -136,18 +136,16 @@ def last_labelled_period(cfg: UseCaseConfig) -> tuple[date, str]:
 
 
 def _read_target_source(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, dict]:
-    """`entity`'s target source (the spine when `targets` is omitted), keyed and checked: the
+    """The target source (the spine when `targets` is omitted), keyed and checked: the
     target column readable by the task, its NaN read as null, every period up to the last
     labelled period + w, and an upstream target's tail; with the source's log."""
-    if entity not in cfg.entities:
-        raise ValueError(f"unknown entity {entity!r}: the config has {sorted(cfg.entities)}")
     _check_target_names(cfg)
-    sources = cfg.entities[entity].sources
+    sources = cfg.data.sources
     # without a target source, the first feature source (the spine, D-129)
     entry = sources.features[0] if sources.targets is None else sources.targets
-    source, log = read_keyed_source(cfg, entity, entry, env, spark)
+    source, log = read_keyed_source(cfg, entry, env, spark)
     source = _check_target_column(source, cfg, source_name(entry), log)
     # Every period up to the last labelled period + w: a gap nulls the w targets before it, a
     # source ending earlier leaves its labels immature (one unbroken range; real panels have it).
@@ -173,12 +171,12 @@ def _targets_from(source: DataFrame, cfg: UseCaseConfig) -> DataFrame:
 
 
 def load_targets(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> tuple[DataFrame, dict]:
-    """The targets of `entity`'s target source (the spine when `targets` is omitted), lazily,
+    """The targets of the target source (the spine when `targets` is omitted), lazily,
     one row per source row (`unit_id, period, target, null_in_window`): built by the rule, or the
     upstream column with `null_in_window` null; with the source's log."""
-    source, log = _read_target_source(cfg, entity, env, spark)
+    source, log = _read_target_source(cfg, env, spark)
     return _targets_from(source, cfg), log
 
 
@@ -211,12 +209,12 @@ class TargetSummary:
 
 
 def run_target_factory(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
+    cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> TargetSummary:
     """The task's target summary over every period of the target source and, for a built target,
     the occurrences per period, printed and returned; writes nothing (the model input is saved
     by `save_model_input`)."""
-    source, log = _read_target_source(cfg, entity, env, spark)
+    source, log = _read_target_source(cfg, env, spark)
     spec = TASK_SPECS[cfg.task]
     per_period = spec["summarise_targets"](_targets_from(source, cfg), cfg)
     print(

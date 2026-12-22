@@ -55,7 +55,7 @@ def env(tmp_path: Path) -> EnvironmentConfig:
     whose id column is `customer_id`."""
     roots = Roots(data=str(tmp_path / "data"), shared=f"file://{tmp_path / 'shared'}")
     scores = ScoreSettings(id_column="customer_id", source="team_a")
-    return EnvironmentConfig(schema_version=1, roots=roots, scores=scores)
+    return EnvironmentConfig(schema_version=1, entity="entity_a", roots=roots, scores=scores)
 
 
 def scores_folder(tmp_path: Path) -> Path:
@@ -122,7 +122,7 @@ def test_a_batch_id_is_the_call_time_and_the_version() -> None:
     """A call's time is its UTC start to the second; a batch id is that time and a version;
     `call_time` takes either and gives the time, and refuses any other text."""
     started = datetime(2026, 12, 17, 1, 2, 3, 456_789, tzinfo=UTC)
-    call = Call(PERIOD, "entity_a", {}, None, started)
+    call = Call(PERIOD, {}, None, started)
     assert call.time == "20261217T010203Z"
     for batch_id in ("20261217T010203Z-v001", "20261217T010203Z-v1000"):
         assert re.fullmatch(BATCH_ID, batch_id) and call_time(batch_id) == call.time

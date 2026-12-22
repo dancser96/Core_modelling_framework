@@ -3,9 +3,10 @@ available" lines and the appendix.
 
 `CHOICES` is plain data, one row per decision a report states up front (D-032): its label, the
 dotted config path its value is read from and the alternatives. When to move to one is the config
-template's (`conf/base/TEMPLATE.yml`) and the component docs' to explain, not the report's. A row
-without a path (a count, a hash, a cap) gets its value from the stage that computed it. Each
-function returns what `render_report` takes as a block (`appendix` a dict of them by view key).
+template's (`conf/base/TEMPLATE_reference.yml`) and the component docs' to explain, not the
+report's. A row without a path (a count, a hash, a cap) gets its value from the stage that computed
+it. Each function returns what `render_report` takes as a block (`appendix` a dict of them by view
+key).
 """
 
 from collections.abc import Callable

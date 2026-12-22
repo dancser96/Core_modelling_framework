@@ -35,26 +35,20 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sources(cfg: UseCaseConfig, entity: str) -> dict:
-    """An entity's sources as plain data; an entity the config doesn't list fails naming them."""
-    if entity not in cfg.entities:
-        raise ValueError(f"entity {entity!r} is not in the config; listed: {sorted(cfg.entities)}")
-    return cfg.entities[entity].sources.model_dump(mode="json")
-
-
 def config_hash(cfg: UseCaseConfig) -> str:
     """Every section after level resolution, without housekeeping and the replayed lists."""
     data = cfg.model_dump(mode="json", exclude={"housekeeping": True, "features": REPLAY_FIELDS})
     return _sha256(canonical_json({"config": data}))
 
 
-def data_definition_parts(cfg: UseCaseConfig, entity: str) -> dict:
+def data_definition_parts(cfg: UseCaseConfig) -> dict:
     """What the data-definition hash is taken over: entity, task, sources, keys, eligibility,
-    target, period, observation window, `w` and candidates."""
+    target, period, observation window, `w` and candidates. `data.sources` is a part of its own,
+    never in `data`'s include list: the pinned digests depend on that."""
     return {
-        "entity": entity,
+        "entity": cfg.entity,
         "task": cfg.task,
-        "sources": _sources(cfg, entity),
+        "sources": cfg.data.sources.model_dump(mode="json"),
         "data": cfg.data.model_dump(mode="json", include={"keys", "eligibility", "target"}),
         "time": cfg.time.model_dump(
             mode="json", include={"period", "observation_window", "target_window"}
@@ -63,20 +57,20 @@ def data_definition_parts(cfg: UseCaseConfig, entity: str) -> dict:
     }
 
 
-def data_definition_hash(cfg: UseCaseConfig, entity: str) -> str:
+def data_definition_hash(cfg: UseCaseConfig) -> str:
     """The hash that keys the EDA and Feature Checks artifacts (`data_definition_parts`)."""
-    return _sha256(canonical_json(data_definition_parts(cfg, entity)))
+    return _sha256(canonical_json(data_definition_parts(cfg)))
 
 
-def target_spec_hash(cfg: UseCaseConfig, entity: str) -> str:
-    """Task, target spec, keys, `w` and the entity's target source: what one label column
-    depends on (the same upstream column read as binary and as regression is two labels)."""
+def target_spec_hash(cfg: UseCaseConfig) -> str:
+    """Task, target spec, keys, `w` and the target source: what one label column depends on (the
+    same upstream column read as binary and as regression is two labels)."""
     parts = {
         "task": cfg.task,
         "target": cfg.data.target.model_dump(mode="json"),
         "keys": cfg.data.keys.model_dump(mode="json"),
         "target_window": cfg.time.target_window,
-        "target_source": _sources(cfg, entity)["targets"],
+        "target_source": cfg.data.sources.model_dump(mode="json")["targets"],
     }
     return _sha256(canonical_json(parts))
 

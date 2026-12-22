@@ -50,8 +50,8 @@ def _env_with(
     sources: dict[str, tuple[list, DataType]],
     period_column: str = "snapshot_month",
 ) -> EnvironmentConfig:
-    """An environment whose `entity_a` sources are `(client_id, <period_column>)` rows written to
-    parquet, each source's period of the given type."""
+    """An `entity_a` environment whose sources are `(client_id, <period_column>)` rows written
+    to parquet, each source's period of the given type."""
     paths = {}
     for name, (rows, period_type) in sources.items():
         schema = StructType(
@@ -61,8 +61,9 @@ def _env_with(
         spark.createDataFrame(rows, schema).write.parquet(paths[name])
     return EnvironmentConfig(
         schema_version=1,
+        entity="entity_a",
         roots=Roots(data=str(tmp_path)),
-        sources={"entity_a": {n: Source(format="parquet", path=p) for n, p in paths.items()}},
+        sources={n: Source(format="parquet", path=p) for n, p in paths.items()},
     )
 
 
@@ -83,8 +84,8 @@ def test_first_and_last_day_tags_read_alike_and_join(
     first = [(1, date(2024, 2, 1)), (1, date(2024, 3, 1)), (2, date(2024, 2, 1))]
     last = [(1, date(2024, 2, 29)), (1, date(2024, 3, 31)), (2, date(2024, 2, 29))]
     env = _env_with(spark, tmp_path, {"first": (first, DateType()), "last": (last, DateType())})
-    first_keyed, first_log = read_keyed_source(cc_config, "entity_a", "first", env, spark)
-    last_keyed, last_log = read_keyed_source(cc_config, "entity_a", "last", env, spark)
+    first_keyed, first_log = read_keyed_source(cc_config, "first", env, spark)
+    last_keyed, last_log = read_keyed_source(cc_config, "last", env, spark)
     assert _keys(first_keyed) == _keys(last_keyed) == _as_keys(last)
     assert first_keyed.join(last_keyed, ["unit_id", "period"]).count() == 3
     assert first_log == {
@@ -103,7 +104,7 @@ def test_integer_unit_id_reads_back_as_a_string(
 ) -> None:
     """The id is cast to string, so a draw on it survives an upstream change of the id's type."""
     env = _env_with(spark, tmp_path, {"ints": ([(12345, date(2024, 2, 1))], DateType())})
-    keyed, log = read_keyed_source(cc_config, "entity_a", "ints", env, spark)
+    keyed, log = read_keyed_source(cc_config, "ints", env, spark)
     assert isinstance(keyed.schema["unit_id"].dataType, StringType)
     assert _keys(keyed) == [("12345", date(2024, 2, 29))]
     assert log["id_type"] == "int"  # the raw type, before the cast
@@ -123,7 +124,7 @@ def test_weekly_source_moves_days_to_their_sunday(
         {"mixed": (mixed, DateType()), "mon": (mondays, DateType()), "sun": (sundays, DateType())},
     )
     cfg = variant(time=WEEKLY)
-    keyed, log = read_keyed_source(cfg, "entity_a", "mixed", env, spark)
+    keyed, log = read_keyed_source(cfg, "mixed", env, spark)
     assert _keys(keyed) == [
         ("1", date(2024, 2, 11)),
         ("1", date(2024, 2, 18)),
@@ -131,8 +132,8 @@ def test_weekly_source_moves_days_to_their_sunday(
     ]
     assert log["periods"] == [date(2024, 2, 11), date(2024, 2, 18), date(2025, 1, 5)]
     assert log["period_tag"] == "other days"
-    assert read_keyed_source(cfg, "entity_a", "mon", env, spark)[1]["period_tag"] == "period start"
-    assert read_keyed_source(cfg, "entity_a", "sun", env, spark)[1]["period_tag"] == "period end"
+    assert read_keyed_source(cfg, "mon", env, spark)[1]["period_tag"] == "period start"
+    assert read_keyed_source(cfg, "sun", env, spark)[1]["period_tag"] == "period end"
 
 
 def test_daily_source_keeps_its_days(
@@ -141,7 +142,7 @@ def test_daily_source_keeps_its_days(
     """Under a daily config every day is its own period end, also from a timestamp."""
     rows = [(1, datetime(2024, 2, 7, 9)), (1, datetime(2024, 2, 8, 0))]
     env = _env_with(spark, tmp_path, {"days": (rows, TimestampNTZType())})
-    keyed, log = read_keyed_source(variant(time=DAILY), "entity_a", "days", env, spark)
+    keyed, log = read_keyed_source(variant(time=DAILY), "days", env, spark)
     assert isinstance(keyed.schema["period"].dataType, DateType)
     assert _keys(keyed) == [("1", date(2024, 2, 7)), ("1", date(2024, 2, 8))]
     assert log == {
@@ -225,7 +226,7 @@ def test_timestamp_month_reads_as_last_day_date(
     else:
         stamp = datetime(2024, 4, 15, 12)
     env = _env_with(spark, tmp_path, {"stamped": ([(1, stamp)], period_type)})
-    keyed, log = read_keyed_source(cc_config, "entity_a", "stamped", env, spark)
+    keyed, log = read_keyed_source(cc_config, "stamped", env, spark)
     assert isinstance(keyed.schema["period"].dataType, DateType)
     assert _keys(keyed) == [("1", date(2024, 4, 30))]
     assert log["period_tag"] == "other days"
@@ -246,7 +247,7 @@ def test_timestamp_period_off_midnight_in_the_session_zone_fails(
     try:
         spark.conf.set("spark.sql.session.timeZone", zone)
         with pytest.raises(ValueError, match=rf"'zoned'.*holds {shown}.*{zone}"):
-            read_keyed_source(cc_config, "entity_a", "zoned", env, spark)
+            read_keyed_source(cc_config, "zoned", env, spark)
     finally:
         spark.conf.set("spark.sql.session.timeZone", original)
 
@@ -266,19 +267,20 @@ def test_period_that_is_not_a_date_fails_naming_its_type(
     """A string or an integer period fails naming the source, the column and its type."""
     env = _env_with(spark, tmp_path, {"coded": ([(1, period)], period_type)})
     with pytest.raises(TypeError, match=f"'coded'.*'snapshot_month' is {shown},"):
-        read_keyed_source(cc_config, "entity_a", "coded", env, spark)
+        read_keyed_source(cc_config, "coded", env, spark)
 
 
 def _env_with_columns(
     spark: SparkSession, tmp_path: Path, schema: str, row: tuple
 ) -> EnvironmentConfig:
-    """An environment whose `entity_a` source `extra` is one row of the given schema."""
+    """An `entity_a` environment whose source `extra` is one row of the given schema."""
     path = str(tmp_path / "extra")
     spark.createDataFrame([row], schema).write.parquet(path)
     return EnvironmentConfig(
         schema_version=1,
+        entity="entity_a",
         roots=Roots(data=str(tmp_path)),
-        sources={"entity_a": {"extra": Source(format="parquet", path=path)}},
+        sources={"extra": Source(format="parquet", path=path)},
     )
 
 
@@ -289,7 +291,7 @@ def test_columns_the_dataset_adds_keep_their_names_at_read(
     renames them), so `data.target.column` can name an upstream `target`."""
     schema = "client_id int, snapshot_month date, target int, split string, eligible int"
     env = _env_with_columns(spark, tmp_path, schema, (1, date(2024, 4, 1), 1, "a", 0))
-    keyed, log = read_keyed_source(cc_config, "entity_a", "extra", env, spark)
+    keyed, log = read_keyed_source(cc_config, "extra", env, spark)
     assert keyed.columns == ["unit_id", "period", "target", "split", "eligible"]
     assert log["renamed"] == {}
 
@@ -306,7 +308,7 @@ def test_non_key_column_named_like_a_key_reads_as_source_column(
     printed and in the log's `renamed`; the log's `columns` name it so."""
     schema = f"client_id int, snapshot_month date, {key} int"
     env = _env_with_columns(spark, tmp_path, schema, (1, date(2024, 4, 1), 7))
-    keyed, log = read_keyed_source(cc_config, "entity_a", "extra", env, spark)
+    keyed, log = read_keyed_source(cc_config, "extra", env, spark)
     assert keyed.columns == ["unit_id", "period", f"source_{key}"]
     assert keyed.collect()[0][f"source_{key}"] == 7
     assert log["renamed"] == {key: f"source_{key}"} and log["columns"] == [f"source_{key}"]
@@ -321,7 +323,7 @@ def test_key_name_beside_its_source_name_is_refused(
     schema = "client_id int, snapshot_month date, period int, source_period int"
     env = _env_with_columns(spark, tmp_path, schema, (1, date(2024, 4, 1), 7, 8))
     with pytest.raises(ValueError, match="source 'extra' has both 'period' and 'source_period'"):
-        read_keyed_source(cc_config, "entity_a", "extra", env, spark)
+        read_keyed_source(cc_config, "extra", env, spark)
 
 
 def test_key_column_named_like_the_renamed_key_is_refused(
@@ -333,7 +335,7 @@ def test_key_column_named_like_the_renamed_key_is_refused(
     schema = "source_unit_id int, snapshot_month date, unit_id int"
     env = _env_with_columns(spark, tmp_path, schema, (1, date(2024, 4, 1), 7))
     with pytest.raises(ValueError, match="source 'extra' has both 'unit_id' and 'source_unit_id'"):
-        read_keyed_source(cfg, "entity_a", "extra", env, spark)
+        read_keyed_source(cfg, "extra", env, spark)
 
 
 def test_missing_key_column_fails_naming_the_columns(
@@ -347,7 +349,7 @@ def test_missing_key_column_fails_naming_the_columns(
         match=r"'renamed' has no key column \['snapshot_month'\]; its "
         r"columns: \['client_id', 'month_id'\]",
     ):
-        read_keyed_source(cc_config, "entity_a", "renamed", env, spark)
+        read_keyed_source(cc_config, "renamed", env, spark)
 
 
 @pytest.mark.parametrize(
@@ -364,7 +366,7 @@ def test_duplicate_keys_fail_naming_the_source_and_key(
     """A repeated client-month fails, also when one month carries both its first and last day."""
     env = _env_with(spark, tmp_path, {"doubled": (rows, DateType())})
     with pytest.raises(ValueError, match=r"'doubled' has duplicate .* \(1, 2024-03-31\)$"):
-        read_keyed_source(cc_config, "entity_a", "doubled", env, spark)
+        read_keyed_source(cc_config, "doubled", env, spark)
 
 
 def test_finer_period_source_fails_with_an_aggregation_hint(
@@ -377,7 +379,7 @@ def test_finer_period_source_fails_with_an_aggregation_hint(
     with pytest.raises(
         ValueError, match=r"'weekly' has duplicate .* finer period than time\.period .* upstream$"
     ):
-        read_keyed_source(cc_config, "entity_a", "weekly", env, spark)
+        read_keyed_source(cc_config, "weekly", env, spark)
 
 
 def test_source_with_its_own_unit_id_column_reads_alike(
@@ -388,7 +390,7 @@ def test_source_with_its_own_unit_id_column_reads_alike(
     schema = "customer_no int, snapshot_month date, income double"
     env = _env_with_columns(spark, tmp_path, schema, (7, date(2024, 4, 1), 1.0))
     entry = SourceEntry(source="extra", keys=SourceKeys(unit_id="customer_no"))
-    keyed, log = read_keyed_source(cc_config, "entity_a", entry, env, spark)
+    keyed, log = read_keyed_source(cc_config, entry, env, spark)
     assert keyed.columns == ["unit_id", "period", "income"]
     assert _keys(keyed) == [("7", date(2024, 4, 30))]
     assert log["source"] == "extra" and log["id_type"] == "int"
@@ -402,17 +404,15 @@ def test_null_unit_id_fails_naming_the_source(
     rows = [*duplicates, (None, date(2024, 3, 1))]  # more duplicate keys than the error names
     env = _env_with(spark, tmp_path, {"unkeyed": (rows, DateType())})
     with pytest.raises(ValueError, match="'unkeyed' has rows with a null unit id"):
-        read_keyed_source(cc_config, "entity_a", "unkeyed", env, spark)
+        read_keyed_source(cc_config, "unkeyed", env, spark)
 
 
 def test_unit_mart_and_holdings_key_alike(
     spark: SparkSession, unit_env: EnvironmentConfig, cc_config: UseCaseConfig
 ) -> None:
     """The unit preset's mart and holdings read with the same keys, every month at its last day."""
-    mart, mart_log = read_keyed_source(cc_config, "entity_a", "retail_mart", unit_env, spark)
-    holdings, holdings_log = read_keyed_source(
-        cc_config, "entity_a", "retail_holdings", unit_env, spark
-    )
+    mart, mart_log = read_keyed_source(cc_config, "retail_mart", unit_env, spark)
+    holdings, holdings_log = read_keyed_source(cc_config, "retail_holdings", unit_env, spark)
     mart_keys = mart.select("unit_id", "period")
     holdings_keys = holdings.select("unit_id", "period")
     assert mart_keys.count() == holdings_keys.count()

@@ -45,14 +45,14 @@ def _planted_env(
     folder = tmp_path / NAME
     folder.mkdir()
     plant(read_output(unit_output[0], "fs_extract")).to_parquet(folder / "part-0.parquet")
-    sources = {**unit_env.sources["entity_a"], NAME: Source(format="parquet", path=str(folder))}
-    return unit_env.model_copy(update={"sources": {"entity_a": sources}})
+    sources = {**unit_env.sources, NAME: Source(format="parquet", path=str(folder))}
+    return unit_env.model_copy(update={"sources": sources})
 
 
 def _joined(variant: Callable[..., UseCaseConfig]) -> UseCaseConfig:
     """`cc_acquisition` joining the planted extract (with its own key names) after the mart."""
     features = ["retail_mart", {"source": NAME, "keys": OWN_KEYS}]
-    return variant(entities={"entity_a": {"sources": {"features": features}}})
+    return variant(data={"sources": {"features": features}})
 
 
 def _matched_share(out: str, name: str) -> float:
@@ -139,7 +139,7 @@ def test_source_mistake_is_refused_naming_the_source(
     repeats lack), null ids and a string period each fail at read, naming the source."""
     env = _planted_env(unit_output, unit_env, tmp_path, plant)
     with pytest.raises(error, match=rf"source '{NAME}'.*{message}"):
-        read_keyed_source(cc_config, "entity_a", entry, env, spark)
+        read_keyed_source(cc_config, entry, env, spark)
 
 
 @pytest.mark.parametrize(
@@ -160,7 +160,7 @@ def test_column_shared_with_the_mart_is_refused(
     plant = partial(_rename_bureau_score, to=renamed)
     env = _planted_env(unit_output, unit_env, tmp_path, plant)
     with pytest.raises(ValueError, match=rf"'{NAME}' shares the columns {shown} with an earlier"):
-        load_panel([_joined(variant)], "entity_a", env, spark)
+        load_panel([_joined(variant)], env, spark)
 
 
 def test_other_id_system_is_refused_naming_both_id_types(
@@ -176,7 +176,7 @@ def test_other_id_system_is_refused_naming_both_id_types(
     with pytest.raises(
         ValueError, match=rf"'{NAME}' matched no spine row: .* its id is string, the spine's bigint"
     ):
-        load_panel([_joined(variant)], "entity_a", env, spark)
+        load_panel([_joined(variant)], env, spark)
 
 
 def test_clean_extract_joins_its_string_id_and_prints_its_share(
@@ -188,7 +188,7 @@ def test_clean_extract_joins_its_string_id_and_prints_its_share(
 ) -> None:
     """The clean extract matches about 85% of the spine's rows, and a covered client's row
     carries its values: the extract's string id joined the mart's integer one."""
-    panel, _, _ = load_panel([cc_config], "entity_a", unit_env, spark)
+    panel, _, _ = load_panel([cc_config], unit_env, spark)
     assert 0.80 <= _matched_share(capsys.readouterr().out, "retail_fs_extract") <= 0.90
     extract = read_output(unit_output[0], "fs_extract")
     known = extract[extract.as_of_date == VALIDATION_DAY]
@@ -208,7 +208,7 @@ def test_periods_on_the_15th_join_and_print_other_days(
 ) -> None:
     """Periods tagged on each month's 15th join as their month; the join line says so."""
     env = _planted_env(unit_output, unit_env, tmp_path, _on_the_15th)
-    load_panel([_joined(variant)], "entity_a", env, spark)
+    load_panel([_joined(variant)], env, spark)
     out = capsys.readouterr().out
     assert f"join {NAME} (joined, other days periods, keyed on customer_no, as_of_date)" in out
     assert 0.80 <= _matched_share(out, NAME) <= 0.90
@@ -226,7 +226,7 @@ def test_missing_validation_period_is_accepted_with_nulls_there_only(
     period: its columns are null in that period and only there, and the missing period is
     printed by name."""
     env = _planted_env(unit_output, unit_env, tmp_path, _without_validation)
-    panel, _, _ = load_panel([_joined(variant)], "entity_a", env, spark)
+    panel, _, _ = load_panel([_joined(variant)], env, spark)
     out = capsys.readouterr().out
     label = VALIDATION_DAY.strftime("%Y-%m")
     assert f"source '{NAME}' has no rows in ['{label}']" in out and "null there" in out
@@ -246,5 +246,5 @@ def test_padded_ids_are_not_caught_beyond_a_lower_matched_share(
     """Documents a gap: half the clients' ids zero-padded (`000123`) raise nothing; only the
     printed matched share drops to about half of the clean extract's (~85%)."""
     env = _planted_env(unit_output, unit_env, tmp_path, _half_padded)
-    load_panel([_joined(variant)], "entity_a", env, spark)
+    load_panel([_joined(variant)], env, spark)
     assert 0.35 <= _matched_share(capsys.readouterr().out, NAME) <= 0.50

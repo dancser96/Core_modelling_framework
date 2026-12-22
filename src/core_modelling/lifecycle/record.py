@@ -136,7 +136,7 @@ def _scoring_reference(gated: Gated) -> dict:
     read, evaluation, trained = gated.read, gated.evaluation, gated.trained
     validation = evaluation["validation_period"]
     eligible = evaluation["eligible_rows"]
-    joined = feature_source_names(trained, read.run["entity"])[1:]  # the spine matches itself
+    joined = feature_source_names(trained)[1:]  # the spine matches itself
     window = trained.time.observation_window
     labels = period_labels(window.first, window.last, period_spec(trained))
     path = str(local_path(read.folder) / "training" / "log.json")

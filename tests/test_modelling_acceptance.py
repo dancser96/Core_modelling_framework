@@ -27,7 +27,7 @@ from statistics import NormalDist
 import pandas as pd
 import pytest
 import yaml
-from conftest import DEV_CONFIGS, ENTITY, with_evaluation, with_training
+from conftest import DEV_CONFIGS, with_evaluation, with_training
 from pyspark.sql import SparkSession
 
 from core_modelling.artifacts import StageResult
@@ -81,7 +81,7 @@ def _copy_analysis(dev_env_file: str, checks_folder: str, cfg: UseCaseConfig, ro
     content["roots"]["data"] = str(root / "data")
     path = root / "environment.yml"
     path.write_text(yaml.safe_dump(content))
-    copy = feature_dir(load_environment(str(path)), cfg, ENTITY)
+    copy = feature_dir(load_environment(str(path)), cfg)
     shutil.copytree(Path(checks_folder).parent, copy)
     return str(path)
 
@@ -89,9 +89,9 @@ def _copy_analysis(dev_env_file: str, checks_folder: str, cfg: UseCaseConfig, ro
 def _train_and_evaluate(cfg: UseCaseConfig, env_path: str, spark: SparkSession) -> Evaluated:
     """Training of `cfg` on the environment at `env_path`, then Evaluation of that run."""
     env = load_environment(env_path)
-    training = run_training(cfg, ENTITY, env, spark)
+    training = run_training(cfg, env, spark)
     run_id = training.meta["run_id"]
-    evaluation = run_evaluation(cfg, ENTITY, env, spark, run_id)
+    evaluation = run_evaluation(cfg, env, spark, run_id)
     scores = models_dir(env, evaluation.config, run_id, "evaluation", "scores")
     return Evaluated(training, evaluation, scores)
 
@@ -123,7 +123,7 @@ def evaluated_leak(
     entry in the audit log, settling its open flags), then `card` is trained and evaluated."""
     root = tmp_path_factory.mktemp("acceptance_leak")
     env_path = _copy_analysis(dev_env_file, dev_analysis[card.use_case], card, root)
-    record_decision(CARD, ENTITY, keep=[_leak_column(dev_output[1])], env_path=env_path,
+    record_decision(CARD, keep=[_leak_column(dev_output[1])], env_path=env_path,
                     reason="kept on purpose: the acceptance test's leak")  # fmt: skip
     return _train_and_evaluate(card, env_path, spark)
 

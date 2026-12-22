@@ -20,6 +20,7 @@ full, current picture, and the map from canonical stages to component docs. Keep
 | 10 | [guides/getting_started.md](guides/getting_started.md) | Getting started inside the bank: the check, a use case (a folder of its own or in place), the notebooks and the commands | A data scientist's first day inside the bank |
 | 11 | [guides/bank_move.md](guides/bank_move.md) | Moving a zip into the bank: what to change first, what to look at as the first use case goes through the stages, what to feed back | Each zip moved into the bank |
 | 12 | [guides/bank_build_faq.md](guides/bank_build_faq.md) | The bank build's questions and answers: the environment adapter, `register` and the versions, inference and the scores | A question on how the bank build behaves |
+| 13 | [guides/identities.md](guides/identities.md) | The identities: what each hash covers, which folder it names, what a change reruns, how a score traces back to its model and config | A new folder appeared; what to rerun after a change; reproducing a run |
 | — | [`../worknotes/sync.md`](../worknotes/sync.md) | What the Lead DS should review now, open questions for both of us | Before each daily sync |
 
 **Shortest path for a newcomer:** 2 → 3 → 5 → the stage map below → 4. Then [UPDATES.md](UPDATES.md)

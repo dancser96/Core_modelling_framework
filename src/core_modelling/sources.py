@@ -6,7 +6,7 @@ first day join one tagged on its last (D-129). The key columns become `unit_id` 
 string, so a draw on it survives an upstream change of the id column's type) and `period`,
 moved to its period's last day, the framework's one convention, through the period spec
 (`periods.py`). A source names its key columns as in `data.keys`, or, written as
-`{source, keys}` in `entities.<e>.sources`, its own (`source_keys`); the spine always uses
+`{source, keys}` in `data.sources`, its own (`source_keys`); the spine always uses
 `data.keys`. A period that is not a date or timestamp, a timestamp period not at midnight in
 the session time zone (it may shift a period), or keys that repeat after the move fail loud
 here, before any target or join is built on the source. A non-key column named like a key is
@@ -27,7 +27,7 @@ from pyspark.sql.types import DateType, TimestampNTZType, TimestampType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Keys, SourceEntry
-from core_modelling.environment import EnvironmentConfig, read_source
+from core_modelling.environment import EnvironmentConfig, check_entity, read_source
 from core_modelling.periods import Period, period_labels, period_spec
 
 # The keys every keyed source and the dataset carry; a source's other column of that name is read
@@ -57,31 +57,32 @@ def source_keys(entry: str | SourceEntry, keys: Keys) -> Keys:
     )
 
 
-def feature_source_names(cfg: UseCaseConfig, entity: str) -> list[str]:
-    """The logical names of `entity`'s feature sources, the spine first."""
-    return [source_name(entry) for entry in cfg.entities[entity].sources.features]
+def feature_source_names(cfg: UseCaseConfig) -> list[str]:
+    """The logical names of the feature sources, the spine first."""
+    return [source_name(entry) for entry in cfg.data.sources.features]
 
 
-def feature_sources_dump(cfg: UseCaseConfig, entity: str) -> list:
-    """`entity`'s feature sources as plain data, a name or `{source, keys}`: what the panel's
-    meta and the model input's sidecar record and compare."""
-    return cfg.entities[entity].sources.model_dump(mode="json")["features"]
+def feature_sources_dump(cfg: UseCaseConfig) -> list:
+    """The feature sources as plain data, a name or `{source, keys}`: what the panel's meta and
+    the model input's sidecar record and compare."""
+    return cfg.data.sources.model_dump(mode="json")["features"]
 
 
 def read_keyed_source(
     cfg: UseCaseConfig,
-    entity: str,
     entry: str | SourceEntry,
     env: EnvironmentConfig,
     spark: SparkSession,
 ) -> tuple[DataFrame, dict]:
-    """The source `entry` (a name, or `{source, keys}`) of `entity`, lazily, one row per source
-    row and unique on the keys: `unit_id` (a string), `period` (the period's last day) and every
-    other column, one named like a key as `source_<name>`. Its log: the source, its distinct
-    periods (a small collect), how it tagged them, the raw id's type, the keys of a
-    `{source, keys}` entry, the renames and its non-key columns after them (`columns`)."""
+    """The source `entry` (a name, or `{source, keys}`), lazily, one row per source row and
+    unique on the keys: `unit_id` (a string), `period` (the period's last day) and every other
+    column, one named like a key as `source_<name>`; a config of another entity than the
+    environment's is refused first (`check_entity`). Its log: the source, its distinct periods
+    (a small collect), how it tagged them, the raw id's type, the keys of a `{source, keys}`
+    entry, the renames and its non-key columns after them (`columns`)."""
+    check_entity(cfg, env)
     name = source_name(entry)
-    raw = read_source(spark, env, entity, name)
+    raw = read_source(spark, env, name)
     spec = period_spec(cfg)
     keys = source_keys(entry, cfg.data.keys)
     unit_column, period_column = keys.unit_id, keys.period

@@ -1,12 +1,13 @@
-"""`run_eda`: the EDA stage for one entity, in the order of docs/components/eda.md "How one run
+"""`run_eda`: the EDA stage, in the order of docs/components/eda.md "How one run
 flows". It orchestrates only; every statistic lives in the modules it calls.
 
-The config is resolved (the audit log replayed, D-125) and the frames built: the snapshot
-collected, `rows` left in Spark and persisted for the counts passes of `dataset/counts.py`. The
-tables, a fresh ledger and the views are computed and the report rendered before anything is
-written; then Feature Checks' stale folder is removed, the ledger saved and `eda/` written with
-`report.html`, so `eda.json` is the commit marker (D-136). EDA informs and never changes data:
-it drops no row and no feature and writes no audit-log entry.
+The config is resolved (the audit log replayed, D-125), its column names checked against the
+saved model input's candidates, never the previous run's ledger (`config.names`), and the frames
+built: the snapshot collected, `rows` left in Spark and persisted for the counts passes of
+`dataset/counts.py`. The tables, a fresh ledger and the views are computed and the report
+rendered before anything is written; then Feature Checks' stale folder is removed, the ledger
+saved and `eda/` written with `report.html`, so `eda.json` is the commit marker (D-136). EDA
+informs and never changes data: it drops no row and no feature and writes no audit-log entry.
 """
 
 import time
@@ -26,6 +27,8 @@ from core_modelling.artifacts import (
 )
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import resolve_config, show_decisions
+from core_modelling.config.names import check_known_names
+from core_modelling.config.replay import NAME_FIX
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.dataset.counts import (
     bin_edges,
@@ -88,17 +91,16 @@ DIVE_COLUMNS = {
 }  # fmt: skip
 
 
-def run_eda(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, spark: SparkSession
-) -> StageResult:
-    """EDA for one entity: `eda/` with `report.html` and the ledger written under the data
+def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> StageResult:
+    """EDA: `eda/` with `report.html` and the ledger written under the data
     definition's folder. The `StageResult` (D-137) holds the tables by name, the fresh ledger, the
     frames' log, `eda.json`'s meta, the views, the collected snapshot as `frame` and the resolved
     config."""
     seconds: dict[str, float] = {}
     start = time.perf_counter()
-    resolved = resolve_config(cfg, entity, env)
-    frames = build_frames(resolved, entity, env, spark, "eda")
+    resolved = resolve_config(cfg, env)
+    check_known_names(resolved, env, use_ledger=False)  # the ledger is what this run renews
+    frames = build_frames(resolved, env, spark, "eda")
     _check_frame_names(resolved, frames)
     labels, window_dates = _compared_periods(resolved, frames.log)
     seconds["frames"], start = lap(start)
@@ -134,10 +136,10 @@ def run_eda(
     meta["headline"] = {name: None if pd.isna(value) else value for name, value in headline.items()}
     meta["timings"] = {"seconds": seconds, "cells": len(counts["cells"]),
                        "cells_estimate": counts["estimate"], **extra}  # fmt: skip
-    views = build_views(tables, meta, resolved, ledger, show_decisions(cfg, entity, env))
+    views = build_views(tables, meta, resolved, ledger, show_decisions(cfg, env))
     result = StageResult(tables=tables, ledger=ledger, log=frames.log, meta=meta, paths={},
                          views=views, frame=frames.snapshot, config=resolved)  # fmt: skip
-    _write(result, env, entity)
+    _write(result, env)
     return result
 
 
@@ -154,7 +156,8 @@ def _check_frame_names(resolved: UseCaseConfig, frames: Frames) -> None:
             f"strata.variables names {refused}, which are not snapshot columns or are columns the "
             f"framework adds (a lineage or unsupported column is dropped; a source column named "
             f"like a framework column is read as 'source_<name>', e.g. 'source_{refused[0]}'); "
-            f"the snapshot's columns: {columns}"
+            f"the snapshot's columns: {columns}. "
+            f"{NAME_FIX}"
         )
     tags = [name for name in strata.variables if name in frames.meta["tags"]]
     if tags:
@@ -174,7 +177,8 @@ def _check_frame_names(resolved: UseCaseConfig, frames: Frames) -> None:
     if unknown:
         raise ValueError(
             f"eda.key_features.include names {unknown}, which are not supported candidates "
-            "(features.candidates minus the lineage and the unsupported columns)"
+            "(features.candidates minus the lineage and the unsupported columns). "
+            f"{NAME_FIX}"
         )
 
 
@@ -424,16 +428,17 @@ def _edges_table(edges: dict[str, np.ndarray | None]) -> pd.DataFrame:
     return table.astype({"feature": "object", "position": "int64", "edge": "float64"})
 
 
-def _write(result: StageResult, env: EnvironmentConfig, entity: str) -> None:
+def _write(result: StageResult, env: EnvironmentConfig) -> None:
     """Render the report, then write in the commit order: Feature Checks' folder removed (its
     judgement is stale), the ledger saved with this run's token alone, `eda/` written with
     `report.html` in it (`eda.json` is the commit marker). A render error (a Styler fails only
     when rendered) leaves the previous run's files as they were."""
     resolved, meta = result.config, result.meta
-    page = render_report(f"EDA: {resolved.use_case} ({entity})", report_sections(result.views))
-    remove_stage(feature_dir(env, resolved, entity, "feature_checks"))
+    title = f"EDA: {resolved.use_case} ({resolved.entity})"
+    page = render_report(title, report_sections(result.views))
+    remove_stage(feature_dir(env, resolved, "feature_checks"))
     sidecar = {"data_definition_hash": meta["data_definition_hash"],
                "runs": {"eda": meta["run_token"]}}  # fmt: skip
-    save_ledger(result.ledger, feature_dir(env, resolved, entity), sidecar)
-    folder = feature_dir(env, resolved, entity, "eda")
+    save_ledger(result.ledger, feature_dir(env, resolved), sidecar)
+    folder = feature_dir(env, resolved, "eda")
     result.paths = write_stage(result, folder, "eda", texts={"report.html": page})

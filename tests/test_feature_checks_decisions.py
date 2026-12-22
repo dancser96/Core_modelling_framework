@@ -24,7 +24,6 @@ from core_modelling.feature_checks.decisions import (
 from core_modelling.feature_checks.findings import FINDING_COLUMNS, FINDINGS, STEP_ORDER
 from core_modelling.feature_checks.report import _review_views, _values_text
 
-ENTITY = "entity_a"
 THRESHOLD = 0.8
 LEAK, CONSTANT = "leakage.too_strong", "quality.constant"
 STATIC, UNSTABLE = "time_alignment.client_constant", "stability.concordance_unstable"
@@ -212,7 +211,7 @@ def test_proposed_decisions_list_a_two_flag_feature_in_both_rows() -> None:
     """One row per open flag finding in table order, each feature's value aligned; a keep of
     the two-flag feature for one finding removes only that row."""
     findings, entries = _first_run()
-    review = proposed_decisions(findings, open_flags(entries), ENTITY)
+    review = proposed_decisions(findings, open_flags(entries))
     assert list(review.columns) == REVIEW_COLUMNS
     assert review[["finding", "step", "features", "values"]].values.tolist() == [
         [CONSTANT, "quality", ["tenure"], [1.0]],
@@ -222,7 +221,7 @@ def test_proposed_decisions_list_a_two_flag_feature_in_both_rows() -> None:
     assert review["threshold"].tolist() == [THRESHOLD] * 3
     assert review["text"].tolist() == [FINDINGS[name]["text"] for name in review["finding"]]
     kept = entries + [_entry(4, "keep", by="person", features=["age"], findings=[STATIC])]
-    review = proposed_decisions(findings, open_flags(kept), ENTITY)
+    review = proposed_decisions(findings, open_flags(kept))
     assert review["finding"].tolist() == [CONSTANT, LEAK]
     assert review["features"].tolist() == [["tenure"], ["age", "income"]]
 
@@ -232,7 +231,7 @@ def test_values_are_none_where_the_run_did_not_raise_the_open_flag() -> None:
     entries = [_flag(1, UNSTABLE, ["login_cnt", "age"])]
     findings = _findings([("age", LEAK, 0.85)])
     entries = _logged(entries, flag_entries(findings, entries, NOT_STABILITY))
-    review = proposed_decisions(findings, open_flags(entries), ENTITY).set_index("finding")
+    review = proposed_decisions(findings, open_flags(entries)).set_index("finding")
     assert review.loc[UNSTABLE, "features"] == ["age", "login_cnt"]
     assert review.loc[UNSTABLE, "values"] == [None, None]
     assert pd.isna(review.loc[UNSTABLE, "threshold"])
@@ -245,7 +244,7 @@ def test_a_tiny_p_value_prints_as_less_than_not_as_a_hundred_digits() -> None:
     tiny = 4.75e-112
     findings = _findings([("income", LEAK, tiny)], threshold=tiny)
     entries = _logged([], flag_entries(findings, [], STEP_ORDER))
-    review = proposed_decisions(findings, open_flags(entries), ENTITY)
+    review = proposed_decisions(findings, open_flags(entries))
     texts = [_values_text({"concordance_window": tiny})]
     texts.append(_review_views(review)[0].to_html())
     for text in texts:
@@ -258,17 +257,15 @@ def test_call_texts_are_python_calls_whose_keep_the_writer_accepts() -> None:
     verb, the exclude's evidence naming the finding; each keep passes the writer's rule (its
     finding open on every listed feature)."""
     findings, entries = _first_run()
-    review = proposed_decisions(findings, open_flags(entries), ENTITY)
+    review = proposed_decisions(findings, open_flags(entries))
     for row in review.itertuples():
         keep, exclude = _call(row.keep_call), _call(row.exclude_call)
         assert keep == {
-            "entity": ENTITY,
             "keep": row.features,
             "findings": [row.finding],
             "reason": "<why>",
         }
         assert exclude == {
-            "entity": ENTITY,
             "exclude": row.features,
             "reason": "<why>",
             "evidence": [f"feature_checks: {row.finding}"],
@@ -323,7 +320,7 @@ def test_held_summary_refuses_a_held_feature_without_a_ledger_row() -> None:
 def test_proposed_decisions_refuse_an_open_flag_outside_the_finding_table() -> None:
     """An open finding this version does not know cannot be placed in table order."""
     with pytest.raises(ValueError, match=r"open flags \['leakage.too_weak'\] that are not"):
-        proposed_decisions(_findings([]), {"age": ["leakage.too_weak"]}, ENTITY)
+        proposed_decisions(_findings([]), {"age": ["leakage.too_weak"]})
 
 
 def test_flag_entries_refuse_an_open_flag_outside_the_finding_table() -> None:
@@ -343,7 +340,7 @@ def test_an_open_flag_whose_finding_is_now_a_note_is_refused() -> None:
     with pytest.raises(ValueError, match=r"open flags \['stability.psi_latest'\] that are notes"):
         flag_entries(_findings([]), entries, STEP_ORDER)
     with pytest.raises(ValueError, match=r"open flags \['stability.psi_latest'\] that are notes"):
-        proposed_decisions(_findings([]), open_flags(entries), ENTITY)
+        proposed_decisions(_findings([]), open_flags(entries))
     entries += [_entry(2, "keep", by="person", features=["age"], findings=[DRIFT])]
     assert flag_entries(_findings([]), entries, STEP_ORDER) == []
 
@@ -352,7 +349,7 @@ def test_proposed_decisions_check_the_findings_rows() -> None:
     """The review refuses the rows `flag_entries` refuses, e.g. a flag raised twice."""
     twice = _findings([("age", LEAK, 0.9), ("age", LEAK, 0.85)])
     with pytest.raises(ValueError, match="raised twice"):
-        proposed_decisions(twice, {"age": [LEAK]}, ENTITY)
+        proposed_decisions(twice, {"age": [LEAK]})
 
 
 REFUSALS = {

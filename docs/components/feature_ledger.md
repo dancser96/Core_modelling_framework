@@ -337,7 +337,7 @@ bundle](model_bundle.md#the-run-folder)).
 
 ### Interface
 One public function, `read_ledger`, promoted as it is in 0.3.0 for the helper notebook
-`00_eda_fc_helper`, which reads the stored artifacts read-only
+`review/00_eda_fc_helper`, which reads the stored artifacts read-only
 ([architecture](../architecture.md#public-api)); otherwise the ledger is read through the
 reports, `StageResult.ledger` in the notebooks and the versioned artifact. The interface, the
 rest private:

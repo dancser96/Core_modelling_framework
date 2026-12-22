@@ -30,12 +30,14 @@ from core_modelling.config.schema import Eligibility
 from core_modelling.dataset.eligibility import (
     _check_plain_sql,
     apply_eligibility,
+    check_patterns_match,
     modelling_tags,
     resolve_candidates,
 )
 from core_modelling.dataset.model_input import METADATA_FILE, read_model_input, save_model_input
 from core_modelling.dataset.panel import (
     DROP_REASONS,
+    _check_shared_definition,
     build_panel,
     load_panel,
     prepare_panel,
@@ -86,8 +88,13 @@ def _config(
     sources = {"features": features, "targets": "retail_holdings"}
     return variant(
         time=TIME,
-        entities={"entity_a": {"sources": sources}},
-        data={"eligibility": EMPTY, "target": {"column": "value"}, "model_input": None, **data},
+        data={
+            "sources": sources,
+            "eligibility": EMPTY,
+            "target": {"column": "value"},
+            "model_input": None,
+            **data,
+        },
     )
 
 
@@ -124,7 +131,7 @@ def test_panel_joins_the_sources_and_targets_to_the_spine(
     from the window's first to the spine's last; a join miss is null; the log has one entry per
     source; the meta holds the join definition and the use case's target."""
     env = write_sources(sources)
-    panel, log, meta = load_panel([_config(variant)], "entity_a", env, spark)
+    panel, log, meta = load_panel([_config(variant)], env, spark)
     assert panel.columns == [
         "unit_id", "period", "income", "cc_flag", "segment", "score", "target_cc_acquisition"
     ]  # fmt: skip
@@ -164,7 +171,7 @@ def test_two_configs_give_two_target_columns_each_prepared_for_its_own(
     mixed = "cc-Retention"
     own = _config(variant)
     other = UseCaseConfig.model_validate({**_other(variant).model_dump(), "use_case": mixed})
-    panel, log, meta = load_panel([own, other], "entity_a", env, spark)
+    panel, log, meta = load_panel([own, other], env, spark)
     assert panel.columns[-2:] == ["target_cc_acquisition", "target_cc-retention"]
     assert [entry["role"] for entry in log] == ["spine", "joined", "targets", "targets"]
     assert set(meta["targets"]) == {OWN, mixed}
@@ -172,9 +179,7 @@ def test_two_configs_give_two_target_columns_each_prepared_for_its_own(
     assert rows["a"]["target_cc_acquisition"] == 1 and rows["a"]["target_cc-retention"] == 1
     for cfg, dropped in ((own, mixed), (other, OWN)):
         assert cfg.features.candidates.include == ["*"]
-        prepared, prepared_log, prepared_meta = prepare_panel(
-            panel, cfg, "entity_a", meta["targets"]
-        )
+        prepared, prepared_log, prepared_meta = prepare_panel(panel, cfg, meta["targets"])
         assert target_column(dropped) not in prepared.columns
         assert prepared_meta["candidates"] == ["income", "cc_flag", "segment", "score"]
         assert prepared.columns == [*KEYS_AND_CANDIDATES, "eligible", "target", "split"]
@@ -183,13 +188,25 @@ def test_two_configs_give_two_target_columns_each_prepared_for_its_own(
     unsaved = _other(variant)
     unsaved = unsaved.model_copy(update={"use_case": "fx_activation"})
     with pytest.raises(ValueError, match=r"no target for use case 'fx_activation'; its use cases"):
-        prepare_panel(panel, unsaved, "entity_a", meta["targets"])
+        prepare_panel(panel, unsaved, meta["targets"])
+
+
+def test_configs_of_different_entities_are_refused_naming_them(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """One model input holds one entity: configs whose `entity` differs fail naming both."""
+    own = _config(variant)
+    other = _other(variant).model_copy(update={"entity": "entity_b"})
+    with pytest.raises(
+        ValueError, match=r"different entities.*cc_acquisition.*cc_retention.*entity_b"
+    ):
+        _check_shared_definition([own, other])
 
 
 @pytest.mark.parametrize(
     "change, field",
     [
-        ({"entities": {"entity_a": ONE_SOURCE}}, "entities.entity_a.sources.features"),
+        ({"data": ONE_SOURCE}, "data.sources.features"),
         ({"data": {"keys": {"unit_id": "customer_id", "period": "snapshot_month"}}}, "data.keys"),
         ({"data": {"model_input": "other_input"}}, "data.model_input"),
         ({"time": {"period": "week"}}, "time.period"),
@@ -210,15 +227,15 @@ def test_configs_must_share_the_data_definition(
     env = write_sources(sources)
     other = _other(variant, **change)
     with pytest.raises(ValueError, match=f"'cc_acquisition' and 'cc_retention' differ in {field}"):
-        load_panel([_config(variant), other], "entity_a", env, spark)
+        load_panel([_config(variant), other], env, spark)
     with pytest.raises(ValueError, match=r"distinct ignoring case .*repeated: \['cc_acquisition'"):
-        load_panel([_config(variant), _config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant), _config(variant)], env, spark)
     upper = _config(variant).model_copy(update={"use_case": "CC_Acquisition"})
     with pytest.raises(
         ValueError,
         match=r"distinct ignoring case .*repeated: \['CC_Acquisition', 'cc_acquisition'\]",
     ):
-        load_panel([_config(variant), upper], "entity_a", env, spark)
+        load_panel([_config(variant), upper], env, spark)
 
 
 def test_target_column_colliding_with_a_source_column_is_refused(
@@ -231,7 +248,7 @@ def test_target_column_colliding_with_a_source_column_is_refused(
     sources["extra"] = sources["extra"].withColumn(target_column(OWN), F.lit(1))
     env = write_sources(sources)
     with pytest.raises(ValueError, match="'target_cc_acquisition' of use case 'cc_acquisition' is"):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_panel_keeps_periods_from_the_window_only(
@@ -244,7 +261,7 @@ def test_panel_keeps_periods_from_the_window_only(
     earlier = _spine(spark, {"a": (1.0, 0, "x")}, [date(2024, 10, 31)])
     sources["retail_mart"] = sources["retail_mart"].unionByName(earlier)
     env = write_sources(sources)
-    panel, _, _ = load_panel([_config(variant)], "entity_a", env, spark)
+    panel, _, _ = load_panel([_config(variant)], env, spark)
     assert panel.agg(F.min("period")).collect()[0][0] == MONTHS[0]
 
 
@@ -258,7 +275,7 @@ def test_shared_feature_column_is_refused(
     sources["extra"] = sources["extra"].withColumn("income", F.lit(1.0))
     env = write_sources(sources)
     with pytest.raises(ValueError, match=r"'extra' shares the columns \['income'\]"):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_feature_column_differing_in_case_only_is_refused(
@@ -272,7 +289,7 @@ def test_feature_column_differing_in_case_only_is_refused(
     sources["extra"] = sources["extra"].withColumn("Income", F.lit(1.0))
     env = write_sources(sources)
     with pytest.raises(ValueError, match=r"'extra' shares the columns \['Income \(as income\)'\]"):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_feature_source_with_its_own_key_names_joins_alike(
@@ -287,10 +304,10 @@ def test_feature_source_with_its_own_key_names_joins_alike(
     extract = extract.withColumnRenamed("period", "as_of_date")
     env = write_sources({**sources, "extract": extract})
     entry = {"source": "extract", "keys": {"unit_id": "customer_no", "period": "as_of_date"}}
-    expected, _, _ = build_panel(_config(variant), "entity_a", env, spark)
+    expected, _, _ = build_panel(_config(variant), env, spark)
     keyed = _config(variant, features=["retail_mart", entry])
-    panel, log, _ = build_panel(keyed, "entity_a", env, spark)
-    _, _, meta = load_panel([keyed], "entity_a", env, spark)
+    panel, log, _ = build_panel(keyed, env, spark)
+    _, _, meta = load_panel([keyed], env, spark)
     assert panel.columns == expected.columns
     assert panel.exceptAll(expected).count() == expected.exceptAll(panel).count() == 0
     assert log[1]["source"] == "extract" and log[1]["matched_share"] == pytest.approx(2 / 3)
@@ -307,7 +324,7 @@ def test_spine_with_a_gap_before_the_validation_period_is_refused(
     sources["retail_mart"] = sources["retail_mart"].where(F.col("period") != MONTHS[2])
     env = write_sources(sources)
     with pytest.raises(ValueError, match=r"spine 'retail_mart' lacks the periods \['2025-01'\]"):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_feature_source_matching_no_spine_row_is_refused(
@@ -326,7 +343,7 @@ def test_feature_source_matching_no_spine_row_is_refused(
         ValueError,
         match="feature source 'extra' matched no spine row: .* its id is int, the spine's string",
     ):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_target_source_matching_no_spine_row_is_refused(
@@ -340,7 +357,7 @@ def test_target_source_matching_no_spine_row_is_refused(
     sources["retail_holdings"] = _flags(spark, {"A": [0, 0, 1, 1, 1, 1, 1, 1]})
     env = write_sources(sources)
     with pytest.raises(ValueError, match=r"no known target of use case 'cc_acquisition' in the"):
-        load_panel([_config(variant)], "entity_a", env, spark)
+        load_panel([_config(variant)], env, spark)
 
 
 def test_second_config_window_is_checked_for_labels_on_its_own(
@@ -358,13 +375,13 @@ def test_second_config_window_is_checked_for_labels_on_its_own(
     later = _other(
         variant,
         time={"observation_window": {"first": date(2024, 12, 1), "last": date(2025, 1, 1)}},
-        entities={"entity_a": {"sources": features}},
+        data={"sources": features},
     )
     with pytest.raises(
         ValueError,
         match=r"of use case 'cc_retention' in the window's periods \['2024-12', '2025-01'\]",
     ):
-        load_panel([_config(variant), later], "entity_a", env, spark)
+        load_panel([_config(variant), later], env, spark)
 
 
 def test_other_use_case_upstream_source_column_is_dropped(
@@ -386,17 +403,16 @@ def test_other_use_case_upstream_source_column_is_dropped(
     features = {"features": ["retail_mart", "extra"], "targets": None}
     upstream = _other(
         variant,
-        data={"target": {"column": "cc_flag", "rule": None}},
-        entities={"entity_a": {"sources": features}},
+        data={"target": {"column": "cc_flag", "rule": None}, "sources": features},
     )
     own = _config(variant)
-    panel, _, meta = load_panel([own, upstream], "entity_a", env, spark)
+    panel, _, meta = load_panel([own, upstream], env, spark)
     assert meta["targets"][OTHER]["upstream"] and not meta["targets"][OWN]["upstream"]
     assert meta["targets"][OWN]["target_last"] == "2025-06-30"
-    prepared, _, prepared_meta = prepare_panel(panel, own, "entity_a", meta["targets"])
+    prepared, _, prepared_meta = prepare_panel(panel, own, meta["targets"])
     assert "cc_flag" not in prepared.columns and target_column(OTHER) not in prepared.columns
     assert prepared_meta["candidates"] == ["income", "segment", "score"]
-    prepared, _, prepared_meta = prepare_panel(panel, upstream, "entity_a", meta["targets"])
+    prepared, _, prepared_meta = prepare_panel(panel, upstream, meta["targets"])
     assert "cc_flag" not in prepared.columns and prepared_meta["lineage"] == ["cc_flag"]
     assert prepared_meta["candidates"] == ["income", "segment", "score"]
 
@@ -421,7 +437,7 @@ def test_source_columns_named_like_the_helper_columns_are_read_as_source_columns
     env = write_sources(sources)
     flagged = {"name": "flagged", "filter": "source_eligible = 1", "reason": "r"}
     cfg = _config(variant, eligibility={"analysis": [flagged], "modelling": []})
-    panel, log, meta = build_panel(cfg, "entity_a", env, spark)
+    panel, log, meta = build_panel(cfg, env, spark)
     rows = {r.unit_id: r for r in panel.where(F.col("period") == MONTHS[0]).collect()}
     assert sorted(rows) == ["a", "b"]  # c dropped by `source_eligible = 1`
     assert rows["a"].source_target == 7 and rows["a"].target == 1 and rows["b"].target == 0
@@ -458,8 +474,13 @@ def _upstream(variant: Callable[..., UseCaseConfig], column: str, **data: object
     target = {"column": column, "rule": None}
     return variant(
         time=TIME,
-        entities={"entity_a": {"sources": features}},
-        data={"eligibility": EMPTY, "target": target, "model_input": None, **data},
+        data={
+            "sources": features,
+            "eligibility": EMPTY,
+            "target": target,
+            "model_input": None,
+            **data,
+        },
     )
 
 
@@ -476,7 +497,7 @@ def test_upstream_target_column_named_target_is_the_label(
     raw = _labelled_spine(sources["retail_mart"], "target")
     sources["retail_mart"] = raw
     env = write_sources(sources)
-    panel, log, meta = build_panel(_upstream(variant, "target"), "entity_a", env, spark)
+    panel, log, meta = build_panel(_upstream(variant, "target"), env, spark)
     assert panel.columns == [*KEYS_AND_CANDIDATES, "eligible", "target", "split"]
     assert meta["lineage"] == ["target"] and "rename" not in [entry["step"] for entry in log]
     reason = "this use case's label: its values are `target`'s"
@@ -499,7 +520,7 @@ def test_eligibility_never_names_the_own_upstream_target_column(
     peek = {"name": "peek", "filter": "label_fwd = 1", "reason": "r"}
     cfg = _upstream(variant, "label_fwd", eligibility={"analysis": [], "modelling": [peek]})
     with pytest.raises(ValueError, match="eligibility step 'peek'.*sources' columns"):
-        build_panel(cfg, "entity_a", env, spark)
+        build_panel(cfg, env, spark)
 
 
 def test_a_lineage_entry_naming_no_source_column_is_refused(
@@ -516,9 +537,9 @@ def test_a_lineage_entry_naming_no_source_column_is_refused(
     upstream = {"column": "target", "rule": None}
     misspelt = _upstream(variant, "target", target={**upstream, "lineage": ["incme"]})
     with pytest.raises(ValueError, match=r"lineage of 'cc_acquisition' names \['incme'\]"):
-        build_panel(misspelt, "entity_a", env, spark)
+        build_panel(misspelt, env, spark)
     cased = _upstream(variant, "target", target={**upstream, "lineage": ["Income"]})
-    _, _, meta = build_panel(cased, "entity_a", env, spark)
+    _, _, meta = build_panel(cased, env, spark)
     assert "income" not in meta["candidates"] and "segment" in meta["candidates"]
 
 
@@ -540,20 +561,20 @@ def test_built_target_over_a_spine_column_named_target_keeps_it_as_lineage(
     features = {"features": ["carded", "extra"], "targets": None}
     cfg = variant(
         time=TIME,
-        entities={"entity_a": {"sources": features}},
         data={
+            "sources": features,
             "eligibility": {"analysis": [], "modelling": [holders]},
             "target": {"column": "target", "rule": "flag_goes_up"},
             "model_input": None,
         },
     )
     assert cfg.features.candidates.include == ["*"]
-    panel, _, meta = build_panel(cfg, "entity_a", env, spark)
+    panel, _, meta = build_panel(cfg, env, spark)
     assert meta["lineage"] == ["source_target"]  # the read name, as the frames carry it
     assert meta["candidates"] == ["income", "cc_flag", "segment", "score"]
     rows = {r.unit_id: r for r in panel.where(F.col("period") == MONTHS[0]).collect()}
     assert {u: r.non_holders for u, r in rows.items()} == {"a": 1, "b": 0, "c": 1}
-    reference, _, _ = build_panel(_config(variant), "entity_a", env, spark)
+    reference, _, _ = build_panel(_config(variant), env, spark)
     labels = {(r.unit_id, r.period): r.target for r in reference.collect()}
     assert {(r.unit_id, r.period): r.target for r in panel.collect()} == labels
 
@@ -635,9 +656,9 @@ def test_join_entry_records_a_source_column_read_under_another_name(
     rows = [(u, m, 0.5, 7) for u in ("a", "b") for m in MONTHS]
     schema = "client_id string, snapshot_month date, score double, period int"
     spark.createDataFrame(rows, schema).write.parquet(path)
-    extra = {**env.sources["entity_a"], "extra": Source(format="parquet", path=path)}
-    env = env.model_copy(update={"sources": {"entity_a": extra}})
-    panel, log, _ = load_panel([_config(variant)], "entity_a", env, spark)
+    extra = {**env.sources, "extra": Source(format="parquet", path=path)}
+    env = env.model_copy(update={"sources": extra})
+    panel, log, _ = load_panel([_config(variant)], env, spark)
     assert "source_period" in panel.columns
     assert log[1]["renamed"] == {"period": "source_period"} and "renamed" not in log[0]
     assert log[1]["columns"] == ["score", "source_period"]
@@ -656,7 +677,7 @@ def test_build_panel_prepares_the_one_config(
     meta's keys; a name in `features.excluded` that no source has, or that
     is the framework's own column, fails loud."""
     env = write_sources(sources)
-    panel, log, meta = build_panel(_config(variant), "entity_a", env, spark)
+    panel, log, meta = build_panel(_config(variant), env, spark)
     assert panel.columns == [*KEYS_AND_CANDIDATES, "eligible", "target", "split"]
     rows = {r.unit_id: r for r in panel.where(F.col("period") == MONTHS[0]).collect()}
     assert rows["a"].target == 1 and rows["c"].target == 0 and rows["a"].eligible == 1
@@ -669,10 +690,10 @@ def test_build_panel_prepares_the_one_config(
     cfg = _config(variant).model_copy(deep=True)
     cfg.features.excluded = ["incom"]
     with pytest.raises(ValueError, match=r"features.excluded names columns .* \['incom'\]"):
-        build_panel(cfg, "entity_a", env, spark)
+        build_panel(cfg, env, spark)
     cfg.features.excluded = ["target"]
     with pytest.raises(ValueError, match=r"excluded names \['target'\], the framework's own"):
-        build_panel(cfg, "entity_a", env, spark)
+        build_panel(cfg, env, spark)
 
 
 def test_model_input_on_a_file_uri_is_saved_and_read_back(
@@ -687,12 +708,12 @@ def test_model_input_on_a_file_uri_is_saved_and_read_back(
     and candidates."""
     env = write_sources(sources)
     uri = f"file://{tmp_path}/model_input"
-    env.sources["entity_a"]["model_input"] = Source(format="parquet", path=uri)
+    env.sources["model_input"] = Source(format="parquet", path=uri)
     cfg = _config(variant, model_input="model_input")
-    assert save_model_input(cfg, "entity_a", env, spark) == uri
+    assert save_model_input(cfg, env, spark) == uri
     assert (tmp_path / "model_input" / METADATA_FILE).is_file()
-    panel, _, meta = read_model_input(cfg, "entity_a", env, spark)
-    built, _, built_meta = build_panel(cfg, "entity_a", env, spark)
+    panel, _, meta = read_model_input(cfg, env, spark)
+    built, _, built_meta = build_panel(cfg, env, spark)
     assert sorted(panel.collect()) == sorted(built.collect())
     assert meta["candidates"] == built_meta["candidates"]
 
@@ -893,3 +914,61 @@ def test_candidates_follow_the_patterns_minus_the_reserved_names(
     assert resolve_candidates(columns, patterns, ["cc_flag"]) == ["segment", "score"]
     with pytest.raises(ValueError, match=r"matches none of \[\]; never candidates: .*'cc_flag'"):
         resolve_candidates(["unit_id", "period", "cc_flag", "target"], cfg, ["cc_flag"])
+
+
+def test_a_candidate_pattern_matching_no_column_is_refused_naming_it(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A wrong-case `exclude: ["CC_*"]` would silently leave `cc_limit` a candidate: every
+    unmatched include and exclude pattern is named in one error with the field, the case rule and
+    the closest columns; a pattern matching only a lineage column still matches, and the default
+    patterns pass."""
+    columns = ["unit_id", "period", "cc_limit", "income", "segment"]
+
+    def patterns(include: list[str], exclude: list[str]) -> UseCaseConfig:
+        """The config with these candidate patterns."""
+        return variant(features={"candidates": {"include": include, "exclude": exclude}})
+
+    with pytest.raises(ValueError, match="case-sensitive") as refused:
+        check_patterns_match(columns, patterns(["inc*", "ghost_*"], ["CC_*", "segmnt"]))
+    text = str(refused.value)
+    assert "features.candidates.include: 'ghost_*' matches no column" in text
+    assert "features.candidates.exclude: 'CC_*' matches no column" in text
+    assert "features.candidates.exclude: 'segmnt' matches no column (closest: 'segment')" in text
+    assert "'inc*'" not in text
+    check_patterns_match(columns, patterns(["*"], []))
+    check_patterns_match(columns, patterns(["*"], ["cc_*"]))  # matches the lineage column only
+
+
+def test_candidate_patterns_are_matched_on_the_columns_as_read(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    variant: Callable[..., UseCaseConfig],
+    sources: dict[str, DataFrame],
+) -> None:
+    """Needs the `spark` fixture. An `exclude` naming a column the read side drops (another use
+    case's upstream target, `cc_flag`) passes in `prepare_panel`; one matching nothing is
+    refused there."""
+    units = {"a": (1000.0, 0, "x"), "b": (None, 1, "y"), "c": (50.0, 0, "x")}
+    unflagged = {unit: (income, None, segment) for unit, (income, _, segment) in units.items()}
+    sources["retail_mart"] = _spine(spark, units, MONTHS[:6]).unionByName(
+        _spine(spark, unflagged, MONTHS[6:])
+    )  # no upstream label in the last w periods
+    env = write_sources(sources)
+    features = {"features": ["retail_mart", "extra"], "targets": None}
+    upstream = _other(
+        variant, data={"target": {"column": "cc_flag", "rule": None}, "sources": features}
+    )
+    own = _config(variant)
+    panel, _, meta = load_panel([own, upstream], env, spark)
+
+    def excluding(*patterns: str) -> UseCaseConfig:
+        """`own` with these exclude patterns."""
+        raw = own.model_dump()
+        raw["features"]["candidates"]["exclude"] = list(patterns)
+        return UseCaseConfig.model_validate(raw)
+
+    prepared, _, prepared_meta = prepare_panel(panel, excluding("cc_flag"), meta["targets"])
+    assert "cc_flag" not in prepared.columns and "cc_flag" not in prepared_meta["candidates"]
+    with pytest.raises(ValueError, match=r"exclude: 'CC_FLAG' matches no column"):
+        prepare_panel(panel, excluding("CC_FLAG"), meta["targets"])

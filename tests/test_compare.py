@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from cells_oracle import cells_from_rows
-from conftest import ENTITY, with_evaluation, with_training
+from conftest import with_evaluation, with_training
 from pyspark.sql import SparkSession
 from scipy.special import expit
 
@@ -281,8 +281,8 @@ def second_run(
         update={"roots": trained_env.roots.model_copy(update={"data": str(root)})}
     )
     cfg = with_training(card_quick, seed=7)
-    second = run_training(cfg, ENTITY, env, spark).meta["run_id"]
-    run_evaluation(cfg, ENTITY, env, spark, run=second)
+    second = run_training(cfg, env, spark).meta["run_id"]
+    run_evaluation(cfg, env, spark, run=second)
     return env, evaluated_card.meta["run_id"], second
 
 
@@ -296,7 +296,7 @@ def test_a_run_against_itself_differs_by_zero_on_all_its_rows(
     alike (the scores table's null-target rows are no part of a comparison), every difference 0
     with a zero-width interval, no feature moved."""
     run = evaluated_card.meta["run_id"]
-    result = compare_runs(card_quick, ENTITY, trained_env, spark, run, run)
+    result = compare_runs(card_quick, trained_env, spark, run, run)
     scores = models_dir(trained_env, card_quick, run, "evaluation", SCORES_FOLDER)
     known = spark.read.parquet(scores).where("target IS NOT NULL")
     counted = known.groupBy("part").count().toPandas()
@@ -316,7 +316,7 @@ def test_two_runs_differ_on_test_only_and_report_validation_side_by_side(
     sits side by side with no difference under "reported, never chosen on", and the budgets
     name both runs, one chosen family each."""
     env, first, second = second_run
-    result = compare_runs(card_quick, ENTITY, env, spark, first, second)
+    result = compare_runs(card_quick, env, spark, first, second)
     # another seed scores every part otherwise, so a broken count or difference would show
     assert (result["rows"]["scored_differently"] > 0).all()
     assert (result["differences"]["difference"] != 0).any()
@@ -343,7 +343,7 @@ def test_runs_of_two_data_definitions_are_refused(
     """The card run against the regression variant's run is refused, naming both hashes."""
     card, regression = trained_card.meta, trained_regression.meta
     with pytest.raises(ValueError, match="two data definitions") as refused:
-        compare_runs(card_quick, ENTITY, trained_env, spark, card["run_id"],
+        compare_runs(card_quick, trained_env, spark, card["run_id"],
                      regression["run_id"])  # fmt: skip
     for meta in (card, regression):
         assert short(meta["data_definition_hash"]) in str(refused.value)
@@ -365,4 +365,4 @@ def test_a_run_without_evaluation_is_refused(
     run = evaluated_card.meta["run_id"]
     shutil.rmtree(local_path(models_dir(env, card_quick, run, "evaluation")))
     with pytest.raises(ValueError, match="run Evaluation on it first"):
-        compare_runs(card_quick, ENTITY, env, spark, run, run)
+        compare_runs(card_quick, env, spark, run, run)

@@ -5,6 +5,8 @@
 # the workspace machine, D-144 (e)), an hdfs:// shared root and Hive tables: the bank block at the
 # end shows them. A key not listed here is refused, so a modelling setting can't hide in this file.
 schema_version: 1              # the schema this file follows; older files migrate at load
+entity: entity_a               # the one entity whose data this file maps; a config of another
+                               # entity is refused, and another entity is another file (D-034)
 spark:
   master: "local[*]"         # a local master, on a laptop and inside the bank alike
   driver_memory: 2g          # the driver's memory; the collect budget below must fit in it
@@ -24,22 +26,21 @@ roots:
                              # One entity's: versions are numbered per use case and a score row
                              # carries no entity, so two entities under one shared root interleave
   production: null           # reserved for M3: leave null (a value is refused)
-sources:                     # entity → logical name (as the use-case config says it) → physical
-  entity_a:
-    # format: parquet → path: a folder of month-partitioned parquet: absolute (the workspace's
-    # disk, also inside the bank) or a URI (hdfs://… for HDFS);
-    # a relative path is refused. The synthetic dev dataset comes from `python -m synthetic --preset dev`.
-    # Two synthetic presets: dev (20k clients) for quick tries and tests, canonical (100k) for the
-    # notebooks: replace synthetic_dev with synthetic_canonical in the three paths below.
-    retail_mart:              {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/mart}
-    retail_holdings:          {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/holdings}
-    retail_fs_extract:        {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/fs_extract}
-    # the saved model input shared by cc_acquisition and td_acquisition (save_model_input writes it)
-    retail_acquisition_input: {format: parquet, path: /ABSOLUTE/PATH/data/05_model_input/retail_acquisition/entity_a}
-    # Inside the bank a source is usually a Hive table:
-    # retail_mart:        {format: table, table: database.table}
-    # A feature_store format arrives with OD-26; until then it is refused at load:
-    # retail_features:    {format: feature_store}
+sources:                     # logical name (as the use-case config says it) → physical
+  # format: parquet → path: a folder of month-partitioned parquet: absolute (the workspace's
+  # disk, also inside the bank) or a URI (hdfs://… for HDFS);
+  # a relative path is refused. The synthetic dev dataset comes from `python -m synthetic --preset dev`.
+  # Two synthetic presets: dev (20k clients) for quick tries and tests, canonical (100k) for the
+  # notebooks: replace synthetic_dev with synthetic_canonical in the three paths below.
+  retail_mart:              {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/mart}
+  retail_holdings:          {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/holdings}
+  retail_fs_extract:        {format: parquet, path: /ABSOLUTE/PATH/data/01_raw/synthetic_dev/fs_extract}
+  # the saved model input shared by cc_acquisition and td_acquisition (save_model_input writes it)
+  retail_acquisition_input: {format: parquet, path: /ABSOLUTE/PATH/data/05_model_input/retail_acquisition/entity_a}
+  # Inside the bank a source is usually a Hive table:
+  # retail_mart:        {format: table, table: database.table}
+  # A feature_store format arrives with OD-26; until then it is refused at load:
+  # retail_features:    {format: feature_store}
 collect_budget_gb: 1.5       # above this estimated size, collecting a frame to pandas prints the callout
 threads: null                # the model libraries' threads in Training; null: every core of the
                              # machine. On a shared node set the cores the run is given
@@ -60,5 +61,4 @@ theme: null                  # the report theme is not built yet: leave null (a 
 #   data: /<workspace>/<area>                          # the workspace's disk
 #   shared: hdfs://<namenode>/<shared_area>            # registered versions and published scores
 # sources:
-#   entity_a:
-#     retail_acquisition_input: {format: parquet, path: hdfs://<namenode>/<model_input_area>/retail_acquisition/entity_a}
+#   retail_acquisition_input: {format: parquet, path: hdfs://<namenode>/<model_input_area>/retail_acquisition/entity_a}

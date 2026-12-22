@@ -48,7 +48,7 @@ from core_modelling.evaluation.metrics.tables import (
     part_cells,
 )
 from core_modelling.run_artifacts import RunFolder, open_run_folder, train_level
-from core_modelling.runs import read_run
+from core_modelling.runs import check_trained_by, read_run
 from core_modelling.sources import KEYS
 from core_modelling.statistics.bootstrap import replicate_values
 from core_modelling.statistics.score_cells import PARTS, pool_cells
@@ -72,14 +72,13 @@ FEATURE_COLUMNS = ["feature", "contribution_share", "contribution_rank"]
 
 def compare_runs(
     cfg: UseCaseConfig,
-    entity: str,
     env: EnvironmentConfig,
     spark: SparkSession,
     run_a: str,
     run_b: str,
 ) -> dict[str, pd.DataFrame]:
-    """Did `run_b` help against `run_a`? Two evaluated runs of the config's data definition on
-    `entity`, measured on the rows both scored, the intervals at `evaluation.intervals`.
+    """Did `run_b` help against `run_a`? Two evaluated runs of the config's data definition,
+    measured on the rows both scored, the intervals at `evaluation.intervals`.
 
     Returns small tables by name: `rows` (`ROWS_COLUMNS`, per part), `metrics` (`SIDE_COLUMNS`,
     the test part), `differences` (`DIFFERENCE_COLUMNS`, the test part only), `validation`
@@ -89,7 +88,7 @@ def compare_runs(
     Spark runs one aggregate for the rows, then a quantile sketch and one aggregate per run;
     nothing is collected but counts and cells.
     """
-    records = _check_runs(cfg, entity, env, run_a, run_b)
+    records = _check_runs(cfg, env, run_a, run_b)
     runs = {role: record["run_id"] for role, record in records.items()}
     folders = {role: models_dir(env, cfg, run) for role, run in runs.items()}
     opened = {role: open_run_folder(folder) for role, folder in folders.items()}
@@ -125,19 +124,22 @@ def compare_runs(
 
 
 def _check_runs(
-    cfg: UseCaseConfig, entity: str, env: EnvironmentConfig, run_a: str, run_b: str
+    cfg: UseCaseConfig, env: EnvironmentConfig, run_a: str, run_b: str
 ) -> dict[str, dict]:
     """Each role's `run.json` (`run_id` in its canonical form, `r007`), once only the two are
-    read: a run trained on another entity, two runs of two data definitions (naming both
+    read: a run trained by another framework major or minor version (`check_trained_by`), a run
+    trained on another entity, two runs of two data definitions (naming both
     hashes), runs of another data definition than the config's, and a run without
     `evaluation/` are refused."""
     named = dict(zip(RUNS, (run_a, run_b), strict=True))
     records = {role: read_run(env, cfg, run) for role, run in named.items()}
+    for record in records.values():  # first: an older run's files fail this version's reads
+        check_trained_by(record, "compared")
     runs = {role: record["run_id"] for role, record in records.items()}
-    other = [runs[role] for role in RUNS if records[role]["entity"] != entity]
+    other = [runs[role] for role in RUNS if records[role]["entity"] != cfg.entity]
     if other:
         raise ValueError(
-            f"compare_runs: the runs {other} were trained on another entity than {entity!r}"
+            f"compare_runs: the runs {other} were trained on another entity than {cfg.entity!r}"
         )
     hashes = {role: records[role]["data_definition_hash"] for role in RUNS}
     if hashes["a"] != hashes["b"]:
@@ -146,11 +148,11 @@ def _check_runs(
             f"{runs['b']} of {short(hashes['b'])}: runs of two data definitions score other rows "
             "against other targets and are never compared"
         )
-    expected = data_definition_hash(cfg, entity)
+    expected = data_definition_hash(cfg)
     if hashes["a"] != expected:
         raise ValueError(
             f"compare_runs: the runs are of data definition {short(hashes['a'])}, the config's "
-            f"on {entity!r} is {short(expected)}: pass the config the runs were trained with"
+            f"on {cfg.entity!r} is {short(expected)}: pass the config the runs were trained with"
         )
     for run in runs.values():
         if not (local_path(models_dir(env, cfg, run, "evaluation")) / "evaluation.json").is_file():

@@ -16,8 +16,8 @@ Status values: `legacy-only` (exists only in legacy) · `designing` · `stub` (i
 |---|---|---|
 | Repo bootstrap (docs, skills, agents, requirements, package skeleton) | built | |
 | Design baseline (docs rebuilt after three review rounds + Lead DS notes) | built | 2026-10-12; milestone M0 |
-| Environment adapter (Spark session, compat shim, transport, paths, sources, the environment check) | built (2026-12-15) | The environment file, the session and its check against the file, the sources per entity, the local and shared paths, the transport on the disk and on HDFS, scoring on the driver or on Spark's workers (`spark.python_on`) and `check_environment` with the CLI `check` are built (M2.1; M2.4 step 1, D-144). What inference puts under the shared root comes with M2.4 step 3, the production root with M3. `components/environment.md`, `context/environment.md` |
-| Config spine (single file, automation levels, decision, entities, identities, migrations) | built | One YAML file per use case with `schema_version`, two automation levels, the identities (hashes), the decision audit log and the fields of every stage built so far, up to Evaluation. `components/config.md` |
+| Environment adapter (Spark session, compat shim, transport, paths, sources, the environment check) | built (2026-12-15) | The environment file, the session and its check against the file, the file's one entity and its sources, the local and shared paths, the transport on the disk and on HDFS, scoring on the driver or on Spark's workers (`spark.python_on`) and `check_environment` with the CLI `check` are built (M2.1; M2.4 step 1, D-144). What inference puts under the shared root comes with M2.4 step 3, the production root with M3. `components/environment.md`, `context/environment.md` |
+| Config spine (single file, automation levels, decision, entity, identities, migrations) | built | One YAML file per use case with `schema_version`, two automation levels, the identities (hashes), the decision audit log and the fields of every stage built so far, up to Evaluation. `components/config.md` |
 | Synthetic data (`synthetic/`, ~100k × 24 months) + local-Spark harness | tested (0.6.0, 2026-11-10) | A feature mart of 166 columns, a feature-store extract stand-in, an oracle, and a trap and a control for every Feature Checks finding; the `dev` (20k) and canonical datasets pass every check row. It goes into the bank as code, never as data (D-041). `components/test_harness.md` |
 | Target Factory (targets only, optional) | built (thin; M2.1) | `run_target_factory` builds one target column per use case from the rule families `flag_goes_up`, `flag_goes_down` and `forward_sum`, on month, week or day data, and labels every period that has a complete forward window. `components/target_factory.md` |
 | Dataset: observation window, client-grouped split, OOT validation, sampling | built (thin; M2.1, extended in M2.3) | The model input is the sources joined plus one target column per use case; eligibility, candidates, the contract and the client split are derived on read (D-131). `build_frames` gives each stage its frame, with client folds for Training and the test split and validation period for Evaluation. Advanced sampling in Phase 3 (D-117); window ablation OD-17. `components/dataset.md` |
@@ -33,7 +33,7 @@ Status values: `legacy-only` (exists only in legacy) · `designing` · `stub` (i
 | Monitoring (four layers: frame deep, content light) | designing; its drift reference is built with Evaluation | The frame is M3's (D-022). Frame vs content (D-040); no data observability feed (D-021); tooling and dashboards are the platform / MLOps team's (D-079); downstream design still largely open |
 | Feature store integration (upstream) | designing | First release, limited to M2.1 Foundation in Phase 2 (D-021). Leaning: an example notebook inside the bank loads features and saves them as a dataset joined like any other source, with little build outside (OD-26) |
 | Data observability (at deploy) | designing | Nothing to build: every deploy points the model's source tables at that framework, a step of the change request (D-021) |
-| CLI / Python API / guided notebooks / experiment sweeps | built (thin) | `run` takes one or several configs and runs the asked stages in order, from Target Factory to Evaluation (each training call takes a run number); also `decide`, `runs`, `show-run`, `check`, `register`, `registered` and `init` (a new use case's folder). Guided notebooks 01–05 and three dev-only helper notebooks; experiment sweeps later (D-024, D-039). `architecture.md` → Public API |
+| CLI / Python API / guided notebooks / experiment sweeps | built (thin) | `run` takes one or several configs and runs the asked stages in order, from Target Factory to Evaluation (each training call takes a run number); also `decide`, `runs`, `show-run`, `check`, `register`, `registered` and `init` (a new use case's folder). Guided notebooks 01–07, `00_audit_log` and `00_environment_check`; three review notebooks under `notebooks/review/`; experiment sweeps later (D-024, D-039). `architecture.md` → Public API |
 | Second task type: regression | built from Target Factory to Inference | The regression side of every per-task spec entry up to Evaluation is built (D-020, D-050), and a regression run registers and is scored; the later stages follow with M3 and M4 |
 | LLM-assisted modelling branch | designing | Phase 3 (D-017) |
 | Full test coverage + CI/Sonar readiness | designing | By release 1.0 (M5, D-014) |
@@ -45,6 +45,40 @@ together with the topics to raise with the Chief DS.
 
 ## Log (a timeline, newest first)
 
+- **2026-12-21 — The pre-move round, after the LDS's review of the notebooks up to Evaluation
+  (0.8.0).** Four changes, built together and reviewed by the EDS on 2026-12-22:
+  - **One entity per config and per environment file** (D-034, D-129, D-130, D-136). The config
+    names its `entity` at the top and its sources under `data.sources`; the environment file
+    names one `entity` with a flat `sources`; no function or CLI command takes an entity
+    (`init --entity` writes the config's line). A config under another entity's environment
+    file is refused, and so is a model input another entity saved. The data-definition and
+    target-spec hashes keep their values, so EDA and Feature Checks folders and audit logs
+    stay; the config hash moves.
+  - **Names and choices are checked where they are entered** (D-125 (h)). A `set` naming an
+    unknown column is refused when it is recorded, every stage checks the config's column
+    names before its first Spark job (`config/names.py`), `evaluation.skip_views` and
+    `training.search_space` parameter names are checked at config load, and a candidate
+    pattern that matches no column is refused. Every recorded decision prints its number and
+    the call that undoes it.
+  - **For a first-time user** (D-043 (e)). Two templates kept in step by a test: the short
+    `conf/base/TEMPLATE.yml` to copy and `TEMPLATE_reference.yml` with every field explained.
+    Notebook `00_audit_log` teaches the audit log on its own, the decision sections of 02 to
+    05 shrank to their calls, and the guide cells of 01 to 07 are bullets. The baselines
+    table shows the model's train (out-of-fold) numbers, and an unregistered card says its
+    sign-off and lifecycle are filled on the registered copy. The notebooks for reviewing the
+    framework itself (the two code-reading helpers, the synthetic-data tour) moved to
+    `notebooks/review/`, which `init` does not copy.
+  - **Evaluation warns when the `decision` changed since the run was trained**
+    (`decision_changed_after_training`, in the report and on the card; no refusal): a
+    baseline or a metric edited after training results existed no longer passes silently.
+  - **Docs.** A new top-level `README.md` and `docs/guides/identities.md`, the guide to the
+    hashes and what a change reruns (the one doc with diagrams, D-072 (aa)).
+
+  After the upgrade from 0.7.0: change the config and the environment file to the new shape
+  (the refusal says how), rerun Feature Checks (its stored proposed calls still carry
+  `entity=`) and train again: a run is evaluated, compared and registered by the major and
+  minor number that trained it, so a 0.7.0 run is passed over and a 0.7.0 version is refused
+  at scoring. No migration before release 1.0 (D-007 (c)).
 - **2026-12-17 — The EDS's review of M2.4's steps 3 and 4: the fix round.** The training budget
   is 60 trials at both levels (D-132). The sign-off gate compares entry numbers only, an
   exclusion is recorded once and `update_reason` corrects a person's reason in place (D-142 (a),

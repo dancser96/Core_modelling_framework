@@ -29,7 +29,9 @@ def test_every_check_passes_on_the_laptop(spark: SparkSession, tmp_path: Path) -
     """With both roots on the disk, every row passes, the publishing rows run on the shared root
     only, and the check's folders are gone."""
     roots = Roots(data=str(tmp_path / "data"), shared=f"file://{tmp_path}/shared")
-    table = check_environment(EnvironmentConfig(schema_version=1, roots=roots), spark)
+    table = check_environment(
+        EnvironmentConfig(schema_version=1, entity="entity_a", roots=roots), spark
+    )
     assert table[~table["passed"]].empty, table[~table["passed"]].to_string()
     checks = set(table["check"])
     assert {"roots.data removal", "roots.shared removal", "python workers"} <= checks
@@ -45,7 +47,9 @@ def test_a_root_that_cannot_be_written_gives_failed_rows(
     message, and leaves the data root's rows passing."""
     (tmp_path / "file").write_text("not a folder")
     roots = Roots(data=str(tmp_path / "data"), shared=str(tmp_path / "file" / "shared"))
-    table = check_environment(EnvironmentConfig(schema_version=1, roots=roots), spark)
+    table = check_environment(
+        EnvironmentConfig(schema_version=1, entity="entity_a", roots=roots), spark
+    )
     shared = table[table["check"].str.startswith("roots.shared")]
     assert len(shared) == 7 and not shared["passed"].any()
     assert shared["found"].iloc[0].split(":")[0].endswith("Exception")

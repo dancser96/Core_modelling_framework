@@ -2,17 +2,19 @@
 
 Framework code never checks where it runs; it asks this module, and the environment file decides
 (`conf/local/environment.yml`, gitignored; the example is `conf/base/environment.example.yml`,
-D-130). The file has its own schema, so a modelling setting can't hide in it: the Spark settings,
-the storage roots, the physical source behind every logical name per entity, the collect budget,
-the model libraries' thread count, the scores table's names and the report theme. From it come
-the Spark session, source reading and path construction. `roots.data` is the workspace's disk;
+D-130). The file has its own schema, so a modelling setting can't hide in it: the one entity it
+serves, the Spark settings, the storage roots, the physical source behind every logical name, the
+collect budget, the model libraries' thread count, the scores table's names and the report theme.
+From it come the Spark session, source reading and path construction; `check_entity` refuses a
+config of another entity. `roots.data` is the workspace's disk;
 `roots.shared` holds what leaves the workspace (registered versions, published scores), and files
 move there through `transport.py` (D-144); `roots.production` is reserved for M3.
 
 The adapter keeps its own `extra="forbid"` base instead of importing `config.schema.StrictModel`:
 its schema must not build on the config schema, so an environment fact can never be validated as
 a modelling setting or the reverse. The shared pieces are the version-migration mechanics in
-`config.migrations` and, for the paths, the config's use case and data-definition hash.
+`config.migrations`, the name rule for an entity and, for the paths, the config's use case and
+data-definition hash.
 """
 
 import os
@@ -35,7 +37,7 @@ from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.config.identities import data_definition_hash, short
 from core_modelling.config.migrations import migrate
-from core_modelling.config.schema import UseCaseConfig
+from core_modelling.config.schema import UseCaseConfig, check_entity_name
 
 ENVIRONMENT_VARIABLE = "CORE_MODELLING_ENVIRONMENT"
 ENVIRONMENT_SCHEMA_VERSION = 1
@@ -173,9 +175,10 @@ class EnvironmentConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     schema_version: int
+    entity: str  # the one entity whose data the roots and sources hold (D-034)
     spark: SparkSettings = SparkSettings()
     roots: Roots
-    sources: dict[str, dict[str, Source]] = {}  # entity → logical name → physical source
+    sources: dict[str, Source] = {}  # logical name → physical source
     collect_budget_gb: Annotated[float, Field(gt=0)] = 1.5
     # The model libraries' threads in Training's search, fits and predicts; None: the machine's
     # cores, which on a shared node or in a container may be more than the run is given. Strict:
@@ -183,6 +186,30 @@ class EnvironmentConfig(BaseModel):
     threads: Annotated[int, Field(strict=True, gt=0)] | None = None
     scores: ScoreSettings = ScoreSettings()
     theme: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_sources_by_entity(cls, data: object) -> object:
+        """Refuse `sources` keyed by entity (an entry whose values are all mappings) by name: the
+        file now names one `entity` and lists its sources flat."""
+        sources = data.get("sources") if isinstance(data, dict) else None
+        nested = isinstance(sources, dict) and any(
+            isinstance(entry, dict) and entry and all(isinstance(v, dict) for v in entry.values())
+            for entry in sources.values()
+        )
+        if nested:
+            raise ValueError(
+                "sources are no longer keyed by entity (0.8.0): the file names one entity, as "
+                "`entity: <name>` at its top, and lists its sources flat, `sources.<logical "
+                "name>: {format, path | table}`; another entity is another environment file"
+            )
+        return data
+
+    @field_validator("entity")
+    @classmethod
+    def _check_entity_name(cls, value: str) -> str:
+        """The config's name rule for an entity (`check_entity_name`)."""
+        return check_entity_name(value)
 
     @field_validator("theme")
     @classmethod
@@ -309,21 +336,26 @@ def _check_shared_file_system(session: SparkSession, shared: str | None) -> None
         )
 
 
-def find_source(env: EnvironmentConfig, entity: str, name: str) -> Source:
-    """`env.sources[entity][name]`; an unknown entity or name fails naming the known ones."""
-    if entity not in env.sources:
+def check_entity(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:
+    """Refuse a config of another entity than the environment file's: its sources and roots
+    hold that entity's data only, and data is never merged across entities (D-034)."""
+    if cfg.entity != env.entity:
         raise ValueError(
-            f"unknown entity {entity!r}: the environment file has {sorted(env.sources)}"
+            f"the config {cfg.use_case!r} is for entity {cfg.entity!r}, the environment file for "
+            f"{env.entity!r}: use the environment file of entity {cfg.entity!r}"
         )
-    if name not in env.sources[entity]:
-        known = sorted(env.sources[entity])
-        raise ValueError(f"unknown source {name!r} for entity {entity!r}: the file has {known}")
-    return env.sources[entity][name]
 
 
-def read_source(spark: SparkSession, env: EnvironmentConfig, entity: str, name: str) -> DataFrame:
-    """The logical source `name` of `entity` as a Spark DataFrame, as the environment maps it."""
-    source = find_source(env, entity, name)
+def find_source(env: EnvironmentConfig, name: str) -> Source:
+    """`env.sources[name]`; an unknown name fails naming the known ones."""
+    if name not in env.sources:
+        raise ValueError(f"unknown source {name!r}: the environment file has {sorted(env.sources)}")
+    return env.sources[name]
+
+
+def read_source(spark: SparkSession, env: EnvironmentConfig, name: str) -> DataFrame:
+    """The logical source `name` as a Spark DataFrame, as the environment maps it."""
+    source = find_source(env, name)
     if source.format == "parquet":
         return spark.read.parquet(spark_path(source.path))
     return spark.table(source.table)
@@ -364,17 +396,17 @@ def scores_dir(env: EnvironmentConfig, use_case: str, *parts: str) -> str:
     return shared_path(env, use_case, "07_model_output", *parts)
 
 
-def feature_dir(env: EnvironmentConfig, cfg: UseCaseConfig, entity: str, *parts: str) -> str:
+def feature_dir(env: EnvironmentConfig, cfg: UseCaseConfig, *parts: str) -> str:
     """`<use_case>/04_feature/<ddh>`, the folder of one data definition, or a folder in it
     (`decisions`, `eda`, `feature_checks`; the ledger sits in it). The entity enters only through
     the hash."""
-    definition = short(data_definition_hash(cfg, entity))
+    definition = short(data_definition_hash(cfg))
     return data_path(env, cfg.use_case, "04_feature", definition, *parts)
 
 
-def audit_log_dir(env: EnvironmentConfig, cfg: UseCaseConfig, entity: str) -> str:
+def audit_log_dir(env: EnvironmentConfig, cfg: UseCaseConfig) -> str:
     """Where the decision audit log of one use case and data definition lives."""
-    return feature_dir(env, cfg, entity, "decisions")
+    return feature_dir(env, cfg, "decisions")
 
 
 def models_dir(env: EnvironmentConfig, cfg: UseCaseConfig, *parts: str) -> str:

@@ -81,19 +81,18 @@ None open.
 ## Last 2 working days (11-19 to 11-20)
 - **The Chief DS joins the repo (11-20).** He asked to be a collaborator: he reads everything
   and may raise pull requests. A one-page status was written for him: what is built beside what
-  it replaced in the crunch, the code's size, the key features and the decisions behind them. —
-  look at: `worknotes/cds_pulse_check.md`
+  it replaced in the crunch, the code's size, the key features and the decisions behind them.
 - **Training and Evaluation are on `main` (11-20).** Both run from the notebooks and the CLI,
-  and the run guide has the steps. The EDS's joint review of the two is open, and a contract it
-  changes is fixed in both. — look at: `worknotes/lds_run_guide.md`
+  as `docs/guides/getting_started.md` → "The notebooks, in order" lists them. The EDS's joint
+  review of the two is open, and a contract it changes is fixed in both.
 
 ## To try
-- Training and Evaluation — `worknotes/lds_run_guide.md`, steps 8–9
+- Training and Evaluation — `worknotes/lds_run_guide.md`, steps 10–11
   (`notebooks/04_training.ipynb`, then `notebooks/05_evaluation.ipynb`) · the sign-off table
   (could you defend every feature?), the search view (how close the four families land), the
   model against each baseline in the report's summary, the metrics per period with the
   validation period beside them, the reliability view.
-- EDA and Feature Checks — the same guide, steps 1–7 · the held list: the planted traps (`trap`
+- EDA and Feature Checks — the same guide, steps 7–9 · the held list: the planted traps (`trap`
   in the name) should be there, and few honest features.
 
 ## Last 7 working days (11-12 to 11-18)

@@ -18,7 +18,7 @@ table per use case, for others to build on. It registers, promotes and deploys n
 - **Registered versions only.** Models are named by use case; the latest version scores unless a
   mapping names another. No config is read: a version carries its own resolved config. An
   unregistered run is scored only by [Evaluation](evaluation.md#scoring-and-the-scores-table).
-- **One call** is one named period, one entity and the use cases it names. Each use case's batch
+- **One call** is one named period and the use cases it names, on the environment file's entity. Each use case's batch
   id is the call's time and the version that scored (`20261217T010203Z-v001`). Use-case names
   are read ignoring case. Each version scores its own definition: eligibility and
   features from its resolved config, the sources as the environment file has them that day.
@@ -30,7 +30,7 @@ table per use case, for others to build on. It registers, promotes and deploys n
   new batch and history is kept. A failing use case leaves the others published, and the call
   ends as an error.
 - **How to run it:** `run_inference` and `read_scores` (`core_modelling.inference`), or
-  `python -m core_modelling infer USE_CASE… --period YYYY-MM-DD --entity E
+  `python -m core_modelling infer USE_CASE… --period YYYY-MM-DD
   [--version USE_CASE=VERSION] [--source NAME=TABLE] [--env FILE]`, where `--version` and
   `--source` repeat; `--from-batch BATCH` takes the place of the use cases.
 
@@ -72,7 +72,7 @@ table per use case, for others to build on. It registers, promotes and deploys n
      framework number, a reinference whose model is gone, and an override naming a source none
      of the chosen versions was trained on.
 3. **What is to be scored is printed** (`print_choice`), opening with `To score:`: the period,
-   the entity, the call's time (and on a reinference the stored call's), where the Python steps
+   the entity (the environment file's), the call's time (and on a reinference the stored call's), where the Python steps
    run, each source the call overrides, and per use case its version, how it was chosen, when
    and by whom it was registered, and where the period lies for it.
 4. **Per use case,** inside `open_version`, which copies the version and verifies it:
@@ -222,7 +222,7 @@ table per use case, for others to build on. It registers, promotes and deploys n
   - an override of a source that scoring does not read (the target source, the model input) is
     a recorded warning of the use case;
   - an override naming a source none of the chosen versions was trained on is refused while
-    the versions are chosen, and one naming a logical name the environment file lacks for the entity is refused
+    the versions are chosen, and one naming a logical name the environment file lacks is refused
     when the rows are read.
 - A source that differs from the one the model was trained on is never refused: at scoring,
   newer data is the point. Evaluation refuses it, since there it means other data for the same
@@ -243,7 +243,7 @@ checks no window and assigns no split.
 - **Its log** gives `sources` (per feature source its physical entry, `overridden`, `period_tag`
   and `id_type`), `rows` per feature source, `matched_share` per joined source, `eligibility`
   and `eligible_rows` (the field meanings: [the contract](#the-contract-of-m24-the-scores-and-the-batchs-record)).
-- **Refused, naming the source or the step:** a version's config that does not list the entity;
+- **Refused, naming the source or the step:** a version's config of another entity than the environment file's;
   a feature source with no row at the period, every such source named, since an all-null source
   gives scores that look valid and are not; duplicate keys or a null unit id in a source; a
   joined source matching no spine row at the period; and a period with no eligible row, naming
@@ -379,7 +379,7 @@ it. The alternative, all or nothing with every refusal named before any scoring,
   that may have come after the rename carries a note saying the batch may be published. A
   staging folder left by a killed call is named by the next call and never deleted.
 - **Entities never share a table** (D-034): the shared root has the data root's shape, one
-  entity's area (D-136, D-144 (c)).
+  entity's area, which the environment file names (D-136, D-144 (c)).
 - **What a row carries:** what a consumer needs to use a score and to trace it. Everything else
   about a batch is in its record, found by the batch id: the entity, the domain, the task and
   the version's hashes. A row names a version, never a run (D-142 (c)), and carries the
@@ -466,7 +466,7 @@ unit; a later task with several adds `score_component` at the end, and the row's
 
 | Function | Does |
 |---|---|
-| `run_inference(env, spark, period, entity, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame` | refuses a call that names no use case and no `from_batch`, prints what it will score, scores each use case, publishes those that pass, prints the outcome table and returns it; when a use case failed it raises an `ExceptionGroup` instead, naming every failed one, after the others are published |
+| `run_inference(env, spark, period, use_cases=None, versions=None, sources=None, from_batch=None) -> pd.DataFrame` | refuses a call that names no use case and no `from_batch`, prints what it will score, scores each use case, publishes those that pass, prints the outcome table and returns it; when a use case failed it raises an `ExceptionGroup` instead, naming every failed one, after the others are published |
 | `read_scores(env, spark, use_cases, period=None) -> DataFrame` | the fourteen columns of one or more use cases, each named once: per use case and period (`period` alone, when given) its newest batch, read from that batch's folder after its record is checked |
 
 - `read_scores` refuses:
@@ -571,7 +571,7 @@ Reading order for review: `inference/run.py`, `inference/choice.py`, `dataset/sc
     (the record as far as it is known when the rows are read), `_add_scores` (the description
     and `rows_scored`), the warnings (`_warn` prints each when found), the printing.
 - `inference/choice.py`: choosing the versions, beside `run.py`.
-  - `Call`: what a call fixes for every use case (the period, the entity, the source
+  - `Call`: what a call fixes for every use case (the period, the source
     overrides, `from_batch` as the stored call's time, the start time); `Call.time` is the
     call's time each batch id opens with.
   - `Chosen`: one use case of the call (its version, `how` it was chosen, the version's
@@ -580,7 +580,7 @@ Reading order for review: `inference/run.py`, `inference/choice.py`, `dataset/sc
     and their versions, with what it refuses ([how one call flows](#how-one-call-flows),
     step 2).
   - `print_choice(env, chosen, call)`: what is to be scored, opening with `To score:`.
-- `dataset/scoring_rows.py`: `build_scoring_rows(resolved, entity, env, spark, period,
+- `dataset/scoring_rows.py`: `build_scoring_rows(resolved, env, spark, period,
   sources=None) -> tuple[DataFrame, dict]`, the rows and their log. It uses the panel's
   `join_feature_sources`, `apply_read_side`, `read_side_target` and `check_sources_matched`
   (`dataset/panel.py`), and `apply_eligibility` and `modelling_tags` (`dataset/eligibility.py`).

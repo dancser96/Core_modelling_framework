@@ -16,7 +16,6 @@ import pandas as pd
 import pytest
 import yaml
 from conftest import (
-    ENTITY,
     QUICK_SEARCH,
     with_evaluation,
     with_training,
@@ -77,7 +76,7 @@ META_KEYS = {"run_id", "summary", "best", "search", "search_space", "metrics",
              "timings", "judged_model", "threads", "library_versions", "pruning"}  # fmt: skip
 LIBRARIES = {"flaml", "lightgbm", "xgboost", "catboost", "numpy", "scikit-learn"}
 VIEWS = {"opening", "warnings", "search", "selection", "calibration", "signoff", "explanation"}
-A_FEW_CANDIDATES = ["age", "income", "segment", "onboarding_channel", "tenure_months"]
+A_FEW_CANDIDATES = ["age", "income", "segment", "onboarding_channel", "residence_days"]
 
 
 @pytest.fixture(params=["trained_card", "trained_regression"])
@@ -145,9 +144,9 @@ def test_the_run_folder_holds_every_artifact(
     assert unused.loc[final, "outcome"].isin(["passed", "protected"]).all()
     step = next(entry for entry in trained.log if entry.get("step") == "selection_unused")
     assert (step["entered"], step["final"]) == (len(unused), len(final))
-    listed = list_runs(cfg, ENTITY, trained_env).set_index("run").loc[run_id]
+    listed = list_runs(cfg, trained_env).set_index("run").loc[run_id]
     assert listed["trained"] and listed["family"] == "lgbm" and not listed["signed_off"]
-    assert meta["summary"]["model_hash"] in show_run(cfg, ENTITY, trained_env, run_id)
+    assert meta["summary"]["model_hash"] in show_run(cfg, trained_env, run_id)
 
 
 def test_the_run_keeps_its_analysis_versions_and_the_report_blocks(
@@ -189,10 +188,10 @@ def test_an_eda_rerun_leaves_the_reports_the_run_trained_against(
     cfg = card_quick
     copies = Path(models_dir(env, cfg, trained_card.meta["run_id"])) / "analysis"
     copy = {stage: (copies / name).read_bytes() for stage, name in ANALYSIS_REPORTS.items()}
-    reports = {stage: Path(feature_dir(env, cfg, ENTITY, stage)) / "report.html"
+    reports = {stage: Path(feature_dir(env, cfg, stage)) / "report.html"
                for stage in ANALYSIS_REPORTS}  # fmt: skip
     assert all(copy[stage] == reports[stage].read_bytes() for stage in ANALYSIS_REPORTS)
-    run_eda(with_evaluation(cfg, slices={"top_pct": [0.5]}), ENTITY, env, spark)
+    run_eda(with_evaluation(cfg, slices={"top_pct": [0.5]}), env, spark)
     assert reports["eda"].read_bytes() != copy["eda"]
     assert (copies / ANALYSIS_REPORTS["eda"]).read_bytes() == copy["eda"]
 
@@ -302,7 +301,7 @@ def test_training_sees_the_feature_set_in_force_and_no_held_feature(
     opening = next(entry for entry in trained_card.log if entry.get("step") == "feature_set")
     definition = cfg.housekeeping["data_definition_hash"]
     folder = Path(models_dir(trained_env, cfg, trained_card.meta["run_id"]))
-    analysis = read_ledger(feature_dir(trained_env, cfg, ENTITY), definition, _run_tokens(folder))
+    analysis = read_ledger(feature_dir(trained_env, cfg), definition, _run_tokens(folder))
     held = set(opening["held"])
     entered = set(trained_card.ledger["feature"])
     assert opening["step"] == "feature_set" and held and len(entered) == opening["features"]
@@ -315,7 +314,7 @@ def test_the_run_entry_names_the_run_and_no_periods(
 ) -> None:
     """A Training run never blocks moving the validation period (D-088): its `run` entry holds
     the run number and no periods."""
-    entries = read_entries(audit_log_dir(trained_env, trained.config, ENTITY))
+    entries = read_entries(audit_log_dir(trained_env, trained.config))
     runs = [entry for entry in entries if entry.stage == "training"]
     assert [(entry.op, entry.run_id) for entry in runs] == [("run", trained.meta["run_id"])]
     assert runs[0].periods is None
@@ -337,11 +336,11 @@ def test_a_second_run_repeats_the_model_and_reads_train_only(
     def recording(*arguments: object, **keywords: object) -> Frames:
         """`build_frames`, recording the stage asked for and the frames returned."""
         frames = build_frames(*arguments, **keywords)
-        asked.append((arguments[4], frames))
+        asked.append((arguments[3], frames))
         return frames
 
     monkeypatch.setattr(training_run, "build_frames", recording)
-    again = run_training(card_quick, ENTITY, env, spark)
+    again = run_training(card_quick, env, spark)
     first, second = trained_card.meta["summary"], again.meta["summary"]
     assert again.meta["run_id"] != trained_card.meta["run_id"]
     for key in ("model_hash", "recipe_hash", "feature_signature", "oof_log_loss"):
@@ -360,7 +359,7 @@ def test_the_judged_model_check_runs_at_two_dealings(
 ) -> None:
     """With `fold_repeats: 2` FLAML averages each trial over both dealings, and the run fits
     the second dealing's fold models too, so `training.json` records the check over both."""
-    trained = run_training(with_training(card_quick, fold_repeats=2), ENTITY, env, spark)
+    trained = run_training(with_training(card_quick, fold_repeats=2), env, spark)
     judged = trained.meta["judged_model"]
     assert judged["dealings"] == 2 and judged["agrees"]
     assert judged["fold_models_loss"] == pytest.approx(judged["search_loss"], abs=1e-9)
@@ -374,8 +373,8 @@ def test_a_crash_after_the_number_is_reserved_leaves_an_incomplete_run(
 ) -> None:
     """A run that fails after `create_run` keeps its folder and number, is listed as not
     trained and writes no `run` entry: `training/` is the commit marker (D-136)."""
-    before = read_entries(audit_log_dir(env, card_quick, ENTITY))
-    known = list_runs(card_quick, ENTITY, env)["run"].tolist()
+    before = read_entries(audit_log_dir(env, card_quick))
+    known = list_runs(card_quick, env)["run"].tolist()
 
     def failing(*arguments: object) -> None:
         """A step that crashes."""
@@ -383,13 +382,13 @@ def test_a_crash_after_the_number_is_reserved_leaves_an_incomplete_run(
 
     monkeypatch.setattr(training_run, "finish_selection", failing)
     with pytest.raises(RuntimeError, match="the machine went away"):
-        run_training(card_quick, ENTITY, env, spark)
-    listed = list_runs(card_quick, ENTITY, env).set_index("run")
+        run_training(card_quick, env, spark)
+    listed = list_runs(card_quick, env).set_index("run")
     (crashed,) = listed.index.difference(known)  # the one run this test's call reserved
     folder = Path(models_dir(env, card_quick, crashed))
     assert not listed.loc[crashed, "trained"] and (folder / "run.json").is_file()
     assert not (folder / "training").exists()
-    assert read_entries(audit_log_dir(env, card_quick, ENTITY)) == before
+    assert read_entries(audit_log_dir(env, card_quick)) == before
 
 
 def test_a_screen_that_leaves_no_feature_takes_no_run_number(
@@ -400,11 +399,11 @@ def test_a_screen_that_leaves_no_feature_takes_no_run_number(
     entry behind."""
     cfg = with_training(card_quick, selection={"floor_z": 50.0})
     folders = sorted(Path(models_dir(env, cfg)).iterdir())
-    before = read_entries(audit_log_dir(env, cfg, ENTITY))
+    before = read_entries(audit_log_dir(env, cfg))
     with pytest.raises(ValueError, match="the floor rule left no feature"):
-        run_training(cfg, ENTITY, env, spark)
+        run_training(cfg, env, spark)
     assert sorted(Path(models_dir(env, cfg)).iterdir()) == folders
-    assert read_entries(audit_log_dir(env, cfg, ENTITY)) == before
+    assert read_entries(audit_log_dir(env, cfg)) == before
 
 
 def _config_file(folder: Path, level: str, **training: object) -> Path:
@@ -432,11 +431,11 @@ def test_run_adds_the_missing_stages_at_autonomous_and_training_alone_refuses(
     env = load_environment(env_file)
     for level in ("assisted", "autonomous"):
         with pytest.raises(FileNotFoundError, match="needs the artifacts of eda and feature_ch"):
-            run_training(load_config(_config_file(tmp_path, level)), ENTITY, env, spark)
+            run_training(load_config(_config_file(tmp_path, level)), env, spark)
     with pytest.raises(FileNotFoundError, match="run --stages eda feature_checks training"):
         run(_config_file(tmp_path, "assisted"), env_path=env_file, stages=["training"])
     out = run(_config_file(tmp_path, "autonomous"), env_path=env_file, stages=["training"])
-    paths = out[ENTITY]["training"]["cc_acquisition"]
+    paths = out["training"]["cc_acquisition"]
     meta = json.loads(Path(paths["training.json"]).read_text())
     tokens = _run_tokens(Path(paths["training.json"]).parents[1])
     assert meta["run_id"] == "r001" and sorted(tokens) == ["eda", "feature_checks"]
@@ -460,8 +459,8 @@ def test_xgboost_and_catboost_complete_the_stage_on_the_unit_preset(
     inside it passed; its bundle loads with the family and the final features, and the model
     the search judged is the one kept."""
     path = _config_file(tmp_path, "autonomous", estimator_list=[family], max_iter=2, folds=2)
-    out = run(path, env_path=unit_env_file, stages=["training"], entity=ENTITY)
-    folder = Path(out[ENTITY]["training"]["cc_acquisition"]["folder"])
+    out = run(path, env_path=unit_env_file, stages=["training"])
+    folder = Path(out["training"]["cc_acquisition"]["folder"])
     meta = read_stage_meta(str(folder), "training")
     bundle = load_bundle(str(folder.parent / "bundle"))
     assert meta["best"]["family"] == bundle.family == family
@@ -498,8 +497,8 @@ def test_every_family_trains_end_to_end_on_dev(
     )  # fmt: skip
     path = tmp_path / "config.yml"
     path.write_text(yaml.safe_dump(raw))
-    out = run(path, env_path=family_env_file, stages=["training"], entity=ENTITY)
-    meta, tables = read_stage(out[ENTITY]["training"]["cc_acquisition"]["folder"], "training")
+    out = run(path, env_path=family_env_file, stages=["training"])
+    meta, tables = read_stage(out["training"]["cc_acquisition"]["folder"], "training")
     oof, trials = tables["oof"], tables["trials"]
     assert meta["best"]["family"] == family and len(trials) == 3
     assert {"age", "segment"} <= set(meta["final_features"])

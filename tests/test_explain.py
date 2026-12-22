@@ -239,7 +239,7 @@ def test_spark_the_samples_repeat_and_the_waterfall_rows_are_marked(
     monkeypatch.setattr(explain, "PERMUTATION_ROWS", 120)
     bundle = _bundle(tmp_path)
     _, rows = _spark_rows(spark, bundle)
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    env = EnvironmentConfig(schema_version=1, entity="entity_a", roots=Roots(data=str(tmp_path)))
     folder = str(tmp_path / "bundle_lgbm_binary")
     scores, _ = score_rows(env, spark, folder, rows, [*KEYS, "part"])
     test = scores.where("part = 'test'").toPandas()
@@ -284,7 +284,7 @@ def test_spark_encoding_shares_equal_a_pandas_count(spark: SparkSession, tmp_pat
     rating train never had) equal a count on the collected rows."""
     bundle = _bundle(tmp_path)
     frame, rows = _spark_rows(spark, bundle)
-    env = EnvironmentConfig(schema_version=1, roots=Roots(data=str(tmp_path)))
+    env = EnvironmentConfig(schema_version=1, entity="entity_a", roots=Roots(data=str(tmp_path)))
     folder = str(tmp_path / "bundle_lgbm_binary")
     _, counts = score_rows(env, spark, folder, rows, KEYS, group="part")
     shares = encoding_shares(counts).set_index(["part", "feature"])

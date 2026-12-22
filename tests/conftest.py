@@ -1,6 +1,6 @@
 """Shared fixtures: one real local Spark session (never a stub, T15), the synthetic datasets, the
 config variants several modules read, EDA's frames and EDA's runs on the unit preset, the
-trained runs, and an audit-log entry builder.
+trained runs, an audit-log entry builder and the helpers both config-template tests read.
 
 The unit preset is generated in memory once and written to disk once. The dev preset is written
 once per session by a separate process, with an environment file on it, and run through Target
@@ -24,6 +24,7 @@ shared value is read-only; a test that changes one, or a file under it, works on
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,16 +32,20 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import get_args
 
 import pandas as pd
 import pytest
 import yaml
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig, load_config
 from core_modelling.config.audit_log import DEFINITION, LOG_SCHEMA_VERSION, read_resolved_config
 from core_modelling.config.identities import HASH_VERSION, resolved_input_hash
+from core_modelling.config.levels import LEVEL_DEFAULTS
 from core_modelling.config.replay import Entry, dump_resolved
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.eda import run_eda
@@ -71,11 +76,29 @@ DEV_CONFIGS = [Path(__file__).resolve().parent / "conf" / name
                for name in ("cc_acquisition.yml", "td_acquisition.yml")]  # fmt: skip
 QUICK_SEARCH = {"estimator_list": ["lgbm"], "max_iter": 4}  # a search of seconds, for the tests
 QUICK_INTERVALS = {"intervals": {"replicates": 20}}  # the fewest replicates the schema allows
+# a valid value for each placeholder of the two config templates in `conf/base/`
+PLACEHOLDERS = {
+    "<use_case>": "cc_acquisition",
+    "<domain>": "retail",
+    "<entity>": "entity_a",
+    "<feature_source>": "retail_mart",
+    "<target_source>": "retail_holdings",
+    "<unit_id_column>": "client_id",
+    "<period_column>": "snapshot_month",
+    "<step_name>": "non_holders",
+    "<spark_sql>": "cc_flag = 0",
+    "<reason>": "scored for non-holders",
+    "<target_column>": "cc_flag",
+    "<first_period>": "2025-03-01",
+    "<last_period>": "2025-08-01",
+    "<validation_period>": "2025-11-01",
+    "<strata_variable>": "segment",
+}
 # The regression variant's sections: card spend summed forward for holders, on the mart alone.
 REGRESSION = {
     "task": "regression",
-    "entities": {ENTITY: {"sources": {"features": ["retail_mart"], "targets": None}}},
     "data": {
+        "sources": {"features": ["retail_mart"], "targets": None},
         "model_input": None,
         "target": {"rule": "forward_sum", "column": "spend_cc_vol"},
         "eligibility": {
@@ -92,7 +115,7 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
     """A local Spark session shared by the whole test run, built through the adapter with its local
     defaults and stopped at the end."""
     env = EnvironmentConfig(
-        schema_version=1, roots=Roots(data=str(tmp_path_factory.mktemp("data")))
+        schema_version=1, entity=ENTITY, roots=Roots(data=str(tmp_path_factory.mktemp("data")))
     )
     session = get_spark_session(env)
     yield session
@@ -116,7 +139,7 @@ def unit_output(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, dict]:
 def unit_env(
     unit_output: tuple[str, dict], tmp_path_factory: pytest.TempPathFactory
 ) -> EnvironmentConfig:
-    """An environment whose `entity_a` sources are the written unit mart, holdings and
+    """An environment of `entity_a` whose sources are the written unit mart, holdings and
     feature-store extract, with the local Spark defaults and a temporary data root."""
     tables = {
         "retail_mart": "mart",
@@ -129,8 +152,9 @@ def unit_env(
     }
     return EnvironmentConfig(
         schema_version=1,
+        entity=ENTITY,
         roots=Roots(data=str(tmp_path_factory.mktemp("data"))),
-        sources={"entity_a": sources},
+        sources=sources,
     )
 
 
@@ -187,7 +211,7 @@ def eda_frames(
     spark: SparkSession, unit_env: EnvironmentConfig, in_memory: UseCaseConfig
 ) -> Frames:
     """EDA's frames of `in_memory` on the unit preset, built once for every module."""
-    return build_frames(in_memory, ENTITY, unit_env, spark, "eda")
+    return build_frames(in_memory, unit_env, spark, "eda")
 
 
 @pytest.fixture(scope="session")
@@ -203,10 +227,10 @@ def _run_with_stale_checks(
     cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
 ) -> StageResult:
     """EDA after planting a Feature Checks folder, as an earlier run would have left it."""
-    stale = Path(feature_dir(env, cfg, ENTITY, "feature_checks"))
+    stale = Path(feature_dir(env, cfg, "feature_checks"))
     stale.mkdir(parents=True, exist_ok=True)
     (stale / "feature_checks.json").write_text("{}")
-    return run_eda(cfg, ENTITY, env, spark)
+    return run_eda(cfg, env, spark)
 
 
 @pytest.fixture(scope="session")
@@ -258,7 +282,7 @@ def trained_env(
     roots = eda_env.roots.model_copy(update={"data": str(root)})
     env = eda_env.model_copy(update={"roots": roots})
     for cfg in (in_memory, regression_cfg):
-        run_feature_checks(cfg, ENTITY, env, spark)
+        run_feature_checks(cfg, env, spark)
     return env
 
 
@@ -279,7 +303,7 @@ def trained_card(
     spark: SparkSession, trained_env: EnvironmentConfig, card_quick: UseCaseConfig
 ) -> StageResult:
     """The card config's first Training run on `trained_env` (`r001` of its use case)."""
-    return run_training(card_quick, ENTITY, trained_env, spark)
+    return run_training(card_quick, trained_env, spark)
 
 
 @pytest.fixture(scope="session")
@@ -287,7 +311,7 @@ def trained_regression(
     spark: SparkSession, trained_env: EnvironmentConfig, regression_quick: UseCaseConfig
 ) -> StageResult:
     """The regression variant's Training run on `trained_env`."""
-    return run_training(regression_quick, ENTITY, trained_env, spark)
+    return run_training(regression_quick, trained_env, spark)
 
 
 @pytest.fixture(scope="session")
@@ -298,7 +322,7 @@ def evaluated_card(
     trained_card: StageResult,
 ) -> StageResult:
     """The card run's Evaluation on `trained_env`, its run named."""
-    return run_evaluation(card_quick, ENTITY, trained_env, spark, trained_card.meta["run_id"])
+    return run_evaluation(card_quick, trained_env, spark, trained_card.meta["run_id"])
 
 
 @pytest.fixture(scope="session")
@@ -309,9 +333,7 @@ def evaluated_regression(
     trained_regression: StageResult,
 ) -> StageResult:
     """The regression variant's run's Evaluation on `trained_env`, its run named."""
-    return run_evaluation(
-        regression_quick, ENTITY, trained_env, spark, trained_regression.meta["run_id"]
-    )
+    return run_evaluation(regression_quick, trained_env, spark, trained_regression.meta["run_id"])
 
 
 @dataclass(frozen=True)
@@ -347,8 +369,8 @@ def _register_copy(
 ) -> Registered:
     """Sign off and register run `run_id` of `cfg` on a copy of `env`'s data root (`folder`)."""
     copied = copy_workspace(env, folder)
-    sign_off(cfg, ENTITY, copied, run_id, "every final feature is defensible")
-    return Registered(copied, cfg, run_id, register(cfg, ENTITY, copied, spark, run_id))
+    sign_off(cfg, copied, run_id, "every final feature is defensible")
+    return Registered(copied, cfg, run_id, register(cfg, copied, spark, run_id))
 
 
 @pytest.fixture(scope="session")
@@ -425,7 +447,7 @@ def scored_batch(
     roots = registered_card.env.roots.model_copy(update={"shared": f"file://{shared}"})
     env = registered_card.env.model_copy(update={"roots": roots})
     period = registered_card.cfg.time.validation_period
-    return env, run_inference(env, spark, period, ENTITY, sorted(copies))
+    return env, run_inference(env, spark, period, sorted(copies))
 
 
 def build_entry(seq: int, op: str, **fields: object) -> Entry:
@@ -441,7 +463,7 @@ def build_entry(seq: int, op: str, **fields: object) -> Entry:
 @pytest.fixture
 def write_sources(spark: SparkSession, tmp_path: Path) -> Callable[..., EnvironmentConfig]:
     """A function writing keyed panels (`unit_id`, `period`, …) to parquet under the config's key
-    names (`client_id`, `snapshot_month`) as `entity_a`'s sources of a new environment on the
+    names (`client_id`, `snapshot_month`) as the sources of a new `entity_a` environment on the
     test's folder; other keywords are environment settings (`collect_budget_gb=…`)."""
 
     def write(panels: dict[str, DataFrame], **settings: object) -> EnvironmentConfig:
@@ -454,8 +476,9 @@ def write_sources(spark: SparkSession, tmp_path: Path) -> Callable[..., Environm
             sources[name] = Source(format="parquet", path=path)
         return EnvironmentConfig(
             schema_version=1,
+            entity=ENTITY,
             roots=Roots(data=str(tmp_path)),
-            sources={"entity_a": sources},
+            sources=sources,
             **settings,
         )
 
@@ -495,7 +518,7 @@ def dev_output(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, dict]:
 
 
 def write_environment_file(out_dir: str, root: Path) -> Path:
-    """Write `root/environment.yml`: `entity_a`'s sources are the mart, holdings and
+    """Write `root/environment.yml` of `entity_a`: its sources are the mart, holdings and
     feature-store extract written to `out_dir` and the model input under the data root
     `root/data`, with the local Spark defaults (so `run` reuses the `spark` session)."""
     data = str(root / "data")
@@ -506,7 +529,7 @@ def write_environment_file(out_dir: str, root: Path) -> Path:
     model_input = f"{data}/05_model_input/retail_acquisition"
     sources["retail_acquisition_input"] = {"format": "parquet", "path": model_input}
     path = root / "environment.yml"
-    content = {"schema_version": 1, "roots": {"data": data}, "sources": {"entity_a": sources}}
+    content = {"schema_version": 1, "entity": ENTITY, "roots": {"data": data}, "sources": sources}
     path.write_text(yaml.safe_dump(content))
     return path
 
@@ -527,7 +550,7 @@ def dev_analysis(spark: SparkSession, dev_env_file: str) -> dict[str, str]:
     folders = {}
     for config in DEV_CONFIGS:
         paths = run(config, env_path=dev_env_file, stages=["eda", "feature_checks"])
-        for use_case, written in paths[ENTITY]["feature_checks"].items():
+        for use_case, written in paths["feature_checks"].items():
             folders[use_case] = written["folder"]
     return folders
 
@@ -548,3 +571,21 @@ def canonical_checks(
         return pd.read_parquet(path)
 
     return check_family
+
+
+def section_model(field: FieldInfo) -> type[BaseModel] | None:
+    """The section model a config field holds (`Sampling | None`, `Quality | None`, `Sources`),
+    else None."""
+    for arg in (field.annotation, *get_args(field.annotation)):
+        if isinstance(arg, type) and issubclass(arg, BaseModel):
+            return arg
+    return None
+
+
+def level_problem(path: str, value: object, text: str) -> str | None:
+    """A config template's level path is null, and its own line names both levels' values."""
+    levels, name = LEVEL_DEFAULTS[path], path.rsplit(".", 1)[-1]
+    named = f"autonomous {levels['autonomous']} · assisted {levels['assisted']}"
+    if value is None and re.search(rf"\b{name}: null\b.*{re.escape(named)}", text):
+        return None
+    return f"{path}: must be null with `{named}` in its line's comment"

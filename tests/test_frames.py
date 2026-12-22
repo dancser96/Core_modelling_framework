@@ -13,16 +13,17 @@ after the contract and whatever the features, the saved model input gives
 the same frames back, a model input saved from two configs serves each and refuses a save
 dropping one of them, a changed eligibility,
 window, split or candidate list is prepared on read while a changed target spec, a validation
-period the saved target source can't label, a missing use case, an older sidecar or uncovered
-periods are refused, and the printout turns into the callout worded for the frame above a tiny
-budget; a saved spine's `eligible` column is a candidate as `source_eligible` in both lists.
-Regression runs through the same path with client sampling; a weekly panel runs through it
-with `YYYY-Www` labels and an unsupported date column dropped; an EDA-only config (a null
-validation period) compares the window and the latest period; EDA's frames refuse a candidate
-list with no supported column and a snapshot period without rows.
+period the saved target source can't label, a missing use case, an older sidecar, uncovered
+periods or another entity's table are refused, and the printout turns into the callout worded
+for the frame above a tiny budget; a saved spine's `eligible` column is a candidate as
+`source_eligible` in both lists. Regression runs through the same path with client sampling; a
+weekly panel runs through it with `YYYY-Www` labels and an unsupported date column dropped; an
+EDA-only config (a null validation period) compares the window and the latest period; EDA's
+frames refuse a candidate list with no supported column and a snapshot period without rows.
 """
 
 import json
+import re
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -45,12 +46,15 @@ from core_modelling.dataset.frames import (
     collect_frame,
     estimate_collect,
 )
-from core_modelling.dataset.model_input import METADATA_FILE, saved_candidates
+from core_modelling.dataset.model_input import (
+    METADATA_FILE,
+    read_model_input_metadata,
+    saved_candidates,
+)
 from core_modelling.dataset.panel import read_side_columns
 from core_modelling.environment import EnvironmentConfig, Source
 from core_modelling.periods import PERIODS
 
-ENTITY = "entity_a"
 INPUT = "retail_acquisition_input"
 WEEK = PERIODS["week"]
 SUNDAYS = [date(2025, 1, 5) + timedelta(days=7 * i) for i in range(10)]  # 2025-W01 … W10
@@ -62,9 +66,9 @@ CARRIED = ["age", "onboarding_channel", "income"]  # Evaluation's `carry`: new, 
 @pytest.fixture(scope="module")
 def env(unit_env: EnvironmentConfig, tmp_path_factory: pytest.TempPathFactory) -> EnvironmentConfig:
     """The unit environment with the model input mapped to a temporary folder."""
-    path = str(tmp_path_factory.mktemp("model_input") / "retail_acquisition" / ENTITY)
-    sources = {**unit_env.sources[ENTITY], INPUT: Source(format="parquet", path=path)}
-    return unit_env.model_copy(update={"sources": {ENTITY: sources}})
+    path = str(tmp_path_factory.mktemp("model_input") / "retail_acquisition" / "entity_a")
+    sources = {**unit_env.sources, INPUT: Source(format="parquet", path=path)}
+    return unit_env.model_copy(update={"sources": sources})
 
 
 @pytest.fixture(scope="module")
@@ -90,8 +94,8 @@ def training_frames(
     spark: SparkSession, env: EnvironmentConfig, in_memory: UseCaseConfig, candidates: list[str]
 ) -> Frames:
     """Training's frames on every candidate, built once for the module."""
-    resolved = resolve_config(in_memory, ENTITY, env)
-    return build_frames(resolved, ENTITY, env, spark, "training", features=candidates)
+    resolved = resolve_config(in_memory, env)
+    return build_frames(resolved, env, spark, "training", features=candidates)
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +103,7 @@ def evaluation_frames(
     spark: SparkSession, env: EnvironmentConfig, in_memory: UseCaseConfig, candidates: list[str]
 ) -> Frames:
     """Evaluation's frames on every candidate, built once for the module."""
-    return build_frames(in_memory, ENTITY, env, spark, "evaluation", features=candidates)
+    return build_frames(in_memory, env, spark, "evaluation", features=candidates)
 
 
 @pytest.fixture(scope="module")
@@ -114,7 +118,7 @@ def downsampled(variant: Callable[..., UseCaseConfig], env: EnvironmentConfig) -
     """The skeleton's config in memory with negative downsampling declared, resolved."""
     sampling = {"method": "negative_downsampling", "keep_fraction": 0.3}
     cfg = variant(data={"model_input": None}, training={"sampling": sampling})
-    return resolve_config(cfg, ENTITY, env)
+    return resolve_config(cfg, env)
 
 
 @pytest.fixture(scope="module")
@@ -122,7 +126,7 @@ def downsampled_frames(
     spark: SparkSession, env: EnvironmentConfig, downsampled: UseCaseConfig, candidates: list[str]
 ) -> Frames:
     """Training's frames of the downsampled config on every candidate."""
-    return build_frames(downsampled, ENTITY, env, spark, "training", features=candidates)
+    return build_frames(downsampled, env, spark, "training", features=candidates)
 
 
 @pytest.fixture(scope="module")
@@ -130,21 +134,21 @@ def pruned_frames(
     spark: SparkSession, env: EnvironmentConfig, downsampled: UseCaseConfig
 ) -> Frames:
     """Training's frames of the downsampled config on three features (`PRUNED`)."""
-    return build_frames(downsampled, ENTITY, env, spark, "training", features=PRUNED)
+    return build_frames(downsampled, env, spark, "training", features=PRUNED)
 
 
 @pytest.fixture(scope="module")
 def pruned_rows(spark: SparkSession, env: EnvironmentConfig, in_memory: UseCaseConfig) -> Frames:
     """Evaluation's frames on three features (`PRUNED`): the stratum `onboarding_channel` is
     not among them; `CARRIED` names a feature, the stratum and `age`, which rides along."""
-    return build_frames(in_memory, ENTITY, env, spark, "evaluation", features=PRUNED, carry=CARRIED)
+    return build_frames(in_memory, env, spark, "evaluation", features=PRUNED, carry=CARRIED)
 
 
 @pytest.fixture(scope="module")
 def saved_input(spark: SparkSession, env: EnvironmentConfig, cc_config: UseCaseConfig) -> str:
     """The card config's model input, saved once at `env`'s path for the tests that only read
     it; a test that saves another table or changes it uses its own folder (`_with_input`)."""
-    return save_model_input(cc_config, ENTITY, env, spark)
+    return save_model_input(cc_config, env, spark)
 
 
 def _sorted(frame: pd.DataFrame) -> pd.DataFrame:
@@ -245,7 +249,7 @@ def test_an_eda_only_config_compares_the_window_and_the_latest_period(
     """`time.validation_period: null`: the snapshot is built and `rows` holds the window and the
     latest period after it (the spine's last), no gap, the label inside the window only."""
     eda_only = variant(data={"model_input": None}, time={"validation_period": None})
-    frames = build_frames(eda_only, ENTITY, env, spark, "eda")
+    frames = build_frames(eda_only, env, spark, "eda")
     assert frames.snapshot["period"].unique().tolist() == [eda_only.time.observation_window.last]
     entry = next(entry for entry in frames.log if entry["step"] == "compared_periods")
     assert entry == {"step": "compared_periods", "window": WINDOW_LABELS, "gap": [],
@@ -491,29 +495,29 @@ def test_features_are_required_by_the_modelling_stages_and_refused_by_eda(
     `carry` is refused for EDA and Training before the panel is built."""
     for stage in ("eda", "training"):
         with pytest.raises(ValueError, match=rf"`carry` is Evaluation's .* the {stage} frames"):
-            build_frames(in_memory, ENTITY, env, spark, stage, features=["income"], carry=[])
+            build_frames(in_memory, env, spark, stage, features=["income"], carry=[])
     message = r"carry names \['cc_flag', 'target'\], which are not candidates of the panel"
     with pytest.raises(ValueError, match=message):
-        build_frames(in_memory, ENTITY, env, spark, "evaluation", ["income"], ["cc_flag", "target"])
+        build_frames(in_memory, env, spark, "evaluation", ["income"], ["cc_flag", "target"])
     for stage in ("training", "evaluation"):
         with pytest.raises(ValueError, match=rf"the {stage} frames need `features`: pass resolve_"):
-            build_frames(in_memory, ENTITY, env, spark, stage)
+            build_frames(in_memory, env, spark, stage)
         with pytest.raises(ValueError, match=r"`features` is empty: .* resolve_features\(ledger"):
-            build_frames(in_memory, ENTITY, env, spark, stage, features=[])
+            build_frames(in_memory, env, spark, stage, features=[])
         with pytest.raises(ValueError, match=r"`features` repeats \['income'\]: pass each name"):
-            build_frames(in_memory, ENTITY, env, spark, stage, features=["income", "income"])
+            build_frames(in_memory, env, spark, stage, features=["income", "income"])
     with pytest.raises(ValueError, match="eda reads every candidate: build its frames without"):
-        build_frames(in_memory, ENTITY, env, spark, "eda", features=["income"])
+        build_frames(in_memory, env, spark, "eda", features=["income"])
     with pytest.raises(ValueError, match="build_frames for training needs the resolved config"):
-        build_frames(in_memory, ENTITY, env, spark, "training", features=["income"])
-    resolved = resolve_config(in_memory, ENTITY, env)
+        build_frames(in_memory, env, spark, "training", features=["income"])
+    resolved = resolve_config(in_memory, env)
     message = r"features names \['cc_flag', 'target'\], which are not candidates of the panel"
     with pytest.raises(ValueError, match=message):
-        build_frames(resolved, ENTITY, env, spark, "training", ["income", "cc_flag", "target"])
+        build_frames(resolved, env, spark, "training", ["income", "cc_flag", "target"])
     resolved.features.held, resolved.features.excluded = ["income"], ["age"]
     resolved.housekeeping["resolved_input_hash"] = resolved_input_hash(resolved)
     with pytest.raises(ValueError, match=r"names \['income', 'age'\], held or excluded"):
-        build_frames(resolved, ENTITY, env, spark, "training", features=["income", "age", "tenure"])
+        build_frames(resolved, env, spark, "training", features=["income", "age", "tenure"])
 
 
 def test_model_input_round_trip_gives_the_same_frames(
@@ -530,7 +534,7 @@ def test_model_input_round_trip_gives_the_same_frames(
     partition is a date, the label of every period with a complete forward window; its
     metadata holds the join definition, the use case's target and the join log."""
     path = saved_input
-    assert path == env.sources[ENTITY][INPUT].path
+    assert path == env.sources[INPUT].path
     saved = spark.read.parquet(path)
     assert isinstance(saved.schema["period"].dataType, DateType)
     assert not {"eligible", "split", "target", "non_holders"} & set(saved.columns)
@@ -545,12 +549,12 @@ def test_model_input_round_trip_gives_the_same_frames(
     assert target["lineage"] == ["cc_flag"] and target["null_in_window_share"] == 0.0
     assert [entry["step"] for entry in metadata["log"]] == ["join", "join", "join"]
     assert set(metadata["columns"]) == set(saved.columns)  # Spark lists the partition last
-    from_input = build_frames(cc_config, ENTITY, env, spark, "evaluation", features=candidates)
+    from_input = build_frames(cc_config, env, spark, "evaluation", features=candidates)
     read = _sorted(from_input.rows.toPandas())
     pd.testing.assert_frame_equal(collected_rows, read[collected_rows.columns])
     assert from_input.meta["candidates"] == evaluation_frames.meta["candidates"]
     assert from_input.meta["column_sources"] == evaluation_frames.meta["column_sources"]
-    assert saved_candidates(cc_config, ENTITY, env) == evaluation_frames.meta["candidates"]
+    assert saved_candidates(cc_config, env) == evaluation_frames.meta["candidates"]
 
 
 def test_model_input_saved_from_two_configs_serves_each(
@@ -566,33 +570,36 @@ def test_model_input_saved_from_two_configs_serves_each(
     the second its own snapshot with its own eligibility, neither seeing the other's target; a
     use case the table lacks is refused naming `save_model_input`."""
     env = _with_input(env, tmp_path)
-    path = save_model_input([cc_config, td_config], ENTITY, env, spark)
+    path = save_model_input([cc_config, td_config], env, spark)
     saved = spark.read.parquet(path)
     assert {"target_cc_acquisition", "target_td_acquisition"} <= set(saved.columns)
     metadata = json.loads(Path(path, METADATA_FILE).read_text())
     assert metadata["use_cases"] == ["cc_acquisition", "td_acquisition"]
-    resolved = resolve_config(cc_config, ENTITY, env)
-    cc = build_frames(resolved, ENTITY, env, spark, "training", features=candidates)
+    resolved = resolve_config(cc_config, env)
+    cc = build_frames(resolved, env, spark, "training", features=candidates)
     pd.testing.assert_frame_equal(_sorted(training_frames.train), _sorted(cc.train))
-    td = build_frames(td_config, ENTITY, env, spark, "eda")
+    td = build_frames(td_config, env, spark, "eda")
     assert "target_cc_acquisition" not in td.snapshot.columns
     assert "td_flag" not in td.snapshot.columns
     assert "target_cc_acquisition" not in td.meta["candidates"] and td.meta["lineage"] == [
         "td_flag"
     ]
     assert td.snapshot["eligible"].equals(td.snapshot["non_holders"])
-    assert saved_candidates(td_config, ENTITY, env) == td.meta["candidates"]
+    assert saved_candidates(td_config, env) == td.meta["candidates"]
     unsaved = cc_config.model_copy(update={"use_case": "fx_activation"})
     with pytest.raises(
         ValueError, match="no target for use case 'fx_activation'.*save_model_input"
     ):
-        build_frames(unsaved, ENTITY, env, spark, "eda")
+        build_frames(unsaved, env, spark, "eda")
 
 
 @pytest.mark.parametrize(
     ("saved", "match"),
     [
-        ({"use_cases": ["cc_acquisition", "td_acquisition"]}, r"use cases \['td_acquisition'\]"),
+        (
+            {"entity": "entity_a", "use_cases": ["cc_acquisition", "td_acquisition"]},
+            r"use cases \['td_acquisition'\]",
+        ),
         ({"schema_version": 2}, "lists no use_cases.*remove the folder"),
     ],
 )
@@ -611,7 +618,7 @@ def test_save_dropping_a_saved_use_case_is_refused(
     sidecar.parent.mkdir()
     sidecar.write_text(json.dumps(saved))
     with pytest.raises(ValueError, match=match):
-        save_model_input(cc_config, ENTITY, env, spark)
+        save_model_input(cc_config, env, spark)
     assert json.loads(sidecar.read_text()) == saved
     assert [p.name for p in sidecar.parent.iterdir()] == [METADATA_FILE]
 
@@ -625,11 +632,11 @@ def test_changed_settings_after_the_join_are_prepared_on_read(
     """A changed eligibility, snapshot, split, candidate list or kind is not refused: the saved
     table is prepared again from the reader's config."""
     everyone = variant(data={"eligibility": {"modelling": []}})
-    frames = build_frames(everyone, ENTITY, env, spark, "eda")
+    frames = build_frames(everyone, env, spark, "eda")
     assert (frames.snapshot["eligible"] == 1).all()
     assert "non_holders" not in frames.snapshot.columns
     earlier = variant(eda={"snapshot": "2025-04-01"}, data={"split": {"seed": 7}})
-    frames = build_frames(earlier, ENTITY, env, spark, "eda")
+    frames = build_frames(earlier, env, spark, "eda")
     assert frames.snapshot["period"].unique().tolist() == [date(2025, 4, 30)]
     assert frames.meta["snapshot_period"] == "2025-04"
     assert set(frames.snapshot["split"]) == {"train", "test"}
@@ -637,9 +644,9 @@ def test_changed_settings_after_the_join_are_prepared_on_read(
         features={"candidates": {"include": ["*"], "exclude": ["income"]},
                   "kinds": {"product_cnt": "categorical"}},
     )  # fmt: skip
-    frames = build_frames(narrowed, ENTITY, env, spark, "eda")
+    frames = build_frames(narrowed, env, spark, "eda")
     assert "income" not in frames.snapshot.columns and "income" not in frames.rows.columns
-    assert "income" not in saved_candidates(narrowed, ENTITY, env)
+    assert "income" not in saved_candidates(narrowed, env)
     assert frames.meta["kinds"]["product_cnt"] == "categorical"
 
 
@@ -653,25 +660,49 @@ def test_stale_or_missing_model_input_is_refused(
     """Another target spec, periods the table doesn't cover, another feature source list, an
     older sidecar schema (by name) or no saved table each fail naming `save_model_input`."""
     env = _with_input(env, tmp_path)
-    path = save_model_input(cc_config, ENTITY, env, spark)
+    path = save_model_input(cc_config, env, spark)
     shorter = variant(time={"target_window": 2})
     with pytest.raises(ValueError, match="built from another target spec; rebuild it with save_"):
-        build_frames(shorter, ENTITY, env, spark, "eda")
+        build_frames(shorter, env, spark, "eda")
     earlier = variant(time={"observation_window": {"first": "2025-02-01"}})
     with pytest.raises(ValueError, match=r"covers the periods 2025-03 … \d{4}-\d{2}, not 2025-02"):
-        build_frames(earlier, ENTITY, env, spark, "eda")
+        build_frames(earlier, env, spark, "eda")
     sources = {"features": ["retail_mart", "retail_holdings"], "targets": "retail_holdings"}
     with pytest.raises(ValueError, match="built with sources .*; rebuild it with save_model_input"):
-        build_frames(variant(entities={ENTITY: {"sources": sources}}), ENTITY, env, spark, "eda")
+        build_frames(variant(data={"sources": sources}), env, spark, "eda")
     sidecar = Path(path, METADATA_FILE)
     sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "schema_version": 3}))
     stale = r"schema_version 3 \(written by framework .*\); this version reads 4: rebuild it with"
     with pytest.raises(ValueError, match=stale):
-        build_frames(cc_config, ENTITY, env, spark, "eda")
-    none = {**env.sources[ENTITY], INPUT: Source(format="parquet", path=str(tmp_path / "none"))}
-    empty = env.model_copy(update={"sources": {ENTITY: none}})
+        build_frames(cc_config, env, spark, "eda")
+    none = {**env.sources, INPUT: Source(format="parquet", path=str(tmp_path / "none"))}
+    empty = env.model_copy(update={"sources": none})
     with pytest.raises(ValueError, match="no model input at .*: save it with save_model_input"):
-        build_frames(cc_config, ENTITY, empty, spark, "eda")
+        build_frames(cc_config, empty, spark, "eda")
+
+
+def test_model_input_of_another_entity_is_refused_on_read_and_save(
+    spark: SparkSession,
+    env: EnvironmentConfig,
+    saved_input: str,
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A config and an environment file of another entity whose model input path was left at
+    the first entity's table are refused on read and on save, naming the path to change, and
+    the saved table is left as it was (D-034)."""
+    sidecar = Path(saved_input, METADATA_FILE)
+    before = sidecar.read_text()
+    other = variant(entity="entity_b")
+    other_env = env.model_copy(update={"entity": "entity_b"})
+    message = re.escape(
+        f"model input at {saved_input} holds entity 'entity_a', the config is for 'entity_b': "
+        f"map {INPUT} to this entity's own path in the environment file"
+    )
+    with pytest.raises(ValueError, match=message):
+        read_model_input_metadata(other, other_env, spark)
+    with pytest.raises(ValueError, match=message):
+        save_model_input(other, other_env, spark)
+    assert sidecar.read_text() == before
 
 
 def test_validation_period_beyond_the_saved_labels_is_refused(
@@ -697,7 +728,7 @@ def test_validation_period_beyond_the_saved_labels_is_refused(
         f"{month.label(month.from_index(month.index(last) + 1))}; rebuild"
     )
     with pytest.raises(ValueError, match=message):
-        build_frames(later, ENTITY, env, spark, "eda")
+        build_frames(later, env, spark, "eda")
 
 
 def test_collect_printout_becomes_a_callout_worded_for_the_frame_above_the_budget(
@@ -710,7 +741,7 @@ def test_collect_printout_becomes_a_callout_worded_for_the_frame_above_the_budge
     the callout appears with it and the frame is still collected: the snapshot's names
     `eda.snapshot` and the hash, never sampling; a training frame's names `training.sampling`."""
     tiny = env.model_copy(update={"collect_budget_gb": 1e-6})
-    frames = build_frames(in_memory, ENTITY, tiny, spark, "eda")
+    frames = build_frames(in_memory, tiny, spark, "eda")
     out = capsys.readouterr().out
     snapshot = frames.snapshot
     assert f"collect snapshot: {len(snapshot):,} rows × {snapshot.shape[1]} columns" in out
@@ -735,8 +766,8 @@ def test_regression_runs_through_the_same_path_with_client_sampling(
     only (their `cc_flag` passed as a feature), the record with the rows before and after, the
     regression contract entries."""
     cfg = variant(**REGRESSION, training={"sampling": {"method": "client_sample", "share": 0.5}})
-    cfg = resolve_config(cfg, ENTITY, env)
-    frames = build_frames(cfg, ENTITY, env, spark, "training", features=["cc_flag", "income"])
+    cfg = resolve_config(cfg, env)
+    frames = build_frames(cfg, env, spark, "training", features=["cc_flag", "income"])
     record = frames.meta["sampling"]
     assert record["method"] == "client_sample" and record["rows_after"] < record["rows_before"]
     assert len(frames.train) == record["rows_after"]
@@ -773,8 +804,8 @@ def _weekly_config(variant: Callable[..., UseCaseConfig], **data: object) -> Use
             "target_window": 2,
             "validation_period": SUNDAYS[5],
         },
-        entities={ENTITY: {"sources": {"features": ["retail_mart"], "targets": None}}},
         data={
+            "sources": {"features": ["retail_mart"], "targets": None},
             "model_input": None,
             "eligibility": {
                 "analysis": [],
@@ -799,7 +830,7 @@ def test_weekly_panel_runs_end_to_end_with_week_labels(
     mart = _weekly_mart(spark).withColumn("opened_on", F.lit(date(2024, 6, 1)))
     env = write_sources({"retail_mart": mart})
     cfg = _weekly_config(variant)
-    eda = build_frames(cfg, ENTITY, env, spark, "eda")
+    eda = build_frames(cfg, env, spark, "eda")
     join = [entry for entry in eda.log if entry["step"] == "join"]
     assert [entry["source"] for entry in join] == ["retail_mart", "retail_mart"]
     assert list(join[0]["rows"]) == [f"2025-W{week:02d}" for week in range(1, 11)]
@@ -820,7 +851,7 @@ def test_weekly_panel_runs_end_to_end_with_week_labels(
     assert sorted(r.period for r in eda.rows.select("period").distinct().collect()) == [
         *SUNDAYS[:5], SUNDAYS[9]
     ]  # fmt: skip
-    evaluation = build_frames(cfg, ENTITY, env, spark, "evaluation", features=["income"])
+    evaluation = build_frames(cfg, env, spark, "evaluation", features=["income"])
     rows = evaluation.rows.toPandas()
     validation, test = rows[rows["part"] == "validation"], rows[rows["part"] == "test"]
     assert validation["period"].unique().tolist() == [SUNDAYS[5]]
@@ -833,7 +864,7 @@ def test_weekly_panel_runs_end_to_end_with_week_labels(
 def _with_input(env: EnvironmentConfig, tmp_path: Path) -> EnvironmentConfig:
     """The environment with the model input mapped to the test's `input` folder."""
     saved = Source(format="parquet", path=str(tmp_path / "input"))
-    return env.model_copy(update={"sources": {ENTITY: {**env.sources[ENTITY], INPUT: saved}}})
+    return env.model_copy(update={"sources": {**env.sources, INPUT: saved}})
 
 
 def test_read_side_clash_is_refused_at_save(
@@ -848,7 +879,7 @@ def test_read_side_clash_is_refused_at_save(
     env = _with_input(write_sources({"retail_mart": mart}), tmp_path)
     cfg = _weekly_config(variant, model_input=INPUT)
     with pytest.raises(ValueError, match="the panel has both 'target' and 'source_target'"):
-        save_model_input(cfg, ENTITY, env, spark)
+        save_model_input(cfg, env, spark)
     assert not Path(tmp_path, "input").exists()
 
 
@@ -863,10 +894,10 @@ def test_saved_candidates_read_a_source_eligible_like_the_frames(
     env = write_sources({"retail_mart": _weekly_mart(spark).withColumn("eligible", F.lit(1))})
     env = _with_input(env, tmp_path)
     cfg = _weekly_config(variant, model_input=INPUT)
-    save_model_input(cfg, ENTITY, env, spark)
-    frames = build_frames(cfg, ENTITY, env, spark, "eda")
+    save_model_input(cfg, env, spark)
+    frames = build_frames(cfg, env, spark, "eda")
     assert frames.meta["candidates"] == ["income", "source_eligible"]
-    assert saved_candidates(cfg, ENTITY, env) == frames.meta["candidates"]
+    assert saved_candidates(cfg, env) == frames.meta["candidates"]
 
 
 def test_saved_candidates_leave_out_a_built_target_column_named_target(
@@ -887,9 +918,9 @@ def test_saved_candidates_leave_out_a_built_target_column_named_target(
         target={"column": "target"},
         eligibility={"analysis": [], "modelling": [holders]},
     )
-    save_model_input(cfg, ENTITY, env, spark)
-    assert saved_candidates(cfg, ENTITY, env) == ["income"]
-    assert build_frames(cfg, ENTITY, env, spark, "eda").meta["candidates"] == ["income"]
+    save_model_input(cfg, env, spark)
+    assert saved_candidates(cfg, env) == ["income"]
+    assert build_frames(cfg, env, spark, "eda").meta["candidates"] == ["income"]
 
 
 def test_unknown_stage_null_validation_period_and_empty_frame_are_refused(
@@ -902,11 +933,11 @@ def test_unknown_stage_null_validation_period_and_empty_frame_are_refused(
     validation period, refused before the panel is built), and a frame with no row to collect
     fail loud."""
     with pytest.raises(ValueError, match="unknown stage 'scoring'; the frames serve"):
-        build_frames(in_memory, ENTITY, env, spark, "scoring")
+        build_frames(in_memory, env, spark, "scoring")
     eda_only = variant(data={"model_input": None}, time={"validation_period": None})
     for stage in ("training", "evaluation"):
         with pytest.raises(ValueError, match="time.validation_period is null: an EDA-only config"):
-            build_frames(eda_only, ENTITY, env, spark, stage)
+            build_frames(eda_only, env, spark, stage)
     with pytest.raises(ValueError, match="the frame 'x' is empty"):
         estimate_collect(spark.createDataFrame([], "unit_id int"), "x")
 

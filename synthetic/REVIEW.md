@@ -53,7 +53,7 @@ pytest -m slow         # canonical size, each check family in its own process, â
   generator version, so a stale `data/01_raw/` fails loudly.
 
 ## 3. The review, in order
-### 3.1 The notebook (`notebooks/00_synthetic_data.ipynb`, committed with outputs)
+### 3.1 The notebook (`notebooks/review/00_synthetic_data.ipynb`, committed with outputs)
 A visual tour first (sections 1â€“8, following Level 2 of the spec), then an appendix with the check
 tables and the tables behind each chart. Its first cell prints the check status: 1,374 of 1,374
 rows pass in 10 families (its committed outputs, from 0.6.0 before the oracle family gained its

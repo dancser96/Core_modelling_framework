@@ -42,8 +42,6 @@ from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, Roots, Source, feature_dir
 from core_modelling.sources import feature_source_names
 
-ENTITY = "entity_a"
-
 
 def _result(config: UseCaseConfig, run: int = 1) -> StageResult:
     """A small stage result: two tables (one with list and nullable-int columns), a meta with
@@ -299,6 +297,10 @@ def test_read_stage_refuses_a_missing_stage_and_another_version(
     folder = str(tmp_path / "eda")
     with pytest.raises(FileNotFoundError, match="run the eda stage first"):
         read_stage(folder, "eda")
+    with pytest.raises(
+        ValueError, match=r"'edaa' is no stage with artifacts; the stages are \['eda'"
+    ):
+        read_stage(folder, "edaa")
     write_stage(_result(cc_config), folder, "eda")
     path = tmp_path / "eda" / "eda.json"
     current, other = f'"schema_version": {STAGE_SCHEMA_VERSIONS["eda"]}', '"schema_version": 3'
@@ -338,9 +340,8 @@ def _resolved(variant: Callable[..., UseCaseConfig], **sections: object) -> UseC
     resolved = variant(**sections)
     resolved.housekeeping = {
         **resolved.housekeeping,
-        "entity": ENTITY,
         "config_hash": config_hash(resolved),
-        "data_definition_hash": data_definition_hash(resolved, ENTITY),
+        "data_definition_hash": data_definition_hash(resolved),
         "resolved_input_hash": resolved_input_hash(resolved),
         "hash_version": HASH_VERSION,
         "replayed_to": 0,
@@ -349,12 +350,14 @@ def _resolved(variant: Callable[..., UseCaseConfig], **sections: object) -> UseC
 
 
 def _env(cfg: UseCaseConfig, root: str = "/data") -> EnvironmentConfig:
-    """An environment mapping every source `cfg` reads for `ENTITY` to a parquet folder under
+    """An environment mapping every source `cfg` reads to a parquet folder under
     `root`, plus one source it does not read."""
-    names = [*feature_source_names(cfg, ENTITY), cfg.entities[ENTITY].sources.targets,
+    names = [*feature_source_names(cfg), cfg.data.sources.targets,
              cfg.data.model_input, "unread_source"]  # fmt: skip
     sources = {n: Source(format="parquet", path=f"{root}/{n}") for n in names if n is not None}
-    return EnvironmentConfig(schema_version=1, roots=Roots(data=root), sources={ENTITY: sources})
+    return EnvironmentConfig(
+        schema_version=1, entity=cfg.entity, roots=Roots(data=root), sources=sources
+    )
 
 
 def _eda_meta(resolved: UseCaseConfig) -> dict:
@@ -372,11 +375,11 @@ def test_stage_identity_opens_the_meta_with_the_hashes_and_the_settings(
     refused; run tokens are short and fresh."""
     resolved = _resolved(variant)
     identity = stage_identity(resolved, "feature_checks", _env(resolved))
-    assert list(identity) == [*HOUSEKEEPING_KEYS, "settings_digest", "settings",
+    assert list(identity) == ["entity", *HOUSEKEEPING_KEYS, "settings_digest", "settings",
                               "sources_digest", "sources"]  # fmt: skip
     assert list(identity["settings"]) == SETTINGS_PATHS_BY_STAGE["feature_checks"]
     assert SETTINGS_PATHS_BY_STAGE["feature_checks"][:-1] == SETTINGS_PATHS_BY_STAGE["eda"]
-    read = [*feature_source_names(resolved, ENTITY), "retail_holdings", "retail_acquisition_input"]
+    read = [*feature_source_names(resolved), "retail_holdings", "retail_acquisition_input"]
     assert list(identity["sources"]) == read
     assert identity["sources"]["retail_mart"] == {
         "format": "parquet", "path": "/data/retail_mart", "table": None,
@@ -425,17 +428,17 @@ def test_read_upstream_reads_and_checks_the_stage_folder(
     resolved = _resolved(variant)
     env = _env(resolved, str(tmp_path))
     with pytest.raises(FileNotFoundError, match="run the eda stage first"):
-        read_upstream(env, resolved, ENTITY, "eda")
+        read_upstream(env, resolved, "eda")
     result = _result(resolved)
     result.meta = {**stage_identity(resolved, "eda", env), "run_token": new_run_token()}
-    write_stage(result, feature_dir(env, resolved, ENTITY, "eda"), "eda")
-    meta, tables = read_upstream(env, resolved, ENTITY, "eda")
+    write_stage(result, feature_dir(env, resolved, "eda"), "eda")
+    meta, tables = read_upstream(env, resolved, "eda")
     assert meta["settings_digest"] == result.meta["settings_digest"] and set(tables) == {
         "ranking", "cells",
     }  # fmt: skip
     slices = _resolved(variant, evaluation={"slices": {"top_pct": [0.05]}})
     with pytest.raises(ValueError, match=r"evaluation\.slices"):
-        read_upstream(env, slices, ENTITY, "eda")
+        read_upstream(env, slices, "eda")
 
 
 def test_check_upstream_refuses_artifacts_read_from_moved_sources(
@@ -447,10 +450,10 @@ def test_check_upstream_refuses_artifacts_read_from_moved_sources(
     resolved = _resolved(variant)
     meta, env = _eda_meta(resolved), _env(resolved)
     unread = env.model_copy(deep=True)
-    unread.sources[ENTITY]["unread_source"] = Source(format="table", table="db.other")
+    unread.sources["unread_source"] = Source(format="table", table="db.other")
     check_upstream(meta, resolved, unread)
     moved = env.model_copy(deep=True)
-    moved.sources[ENTITY]["retail_mart"] = Source(format="parquet", path="/elsewhere/mart")
+    moved.sources["retail_mart"] = Source(format="parquet", path="/elsewhere/mart")
     with pytest.raises(ValueError, match=r"retail_mart was .*/data/retail_mart.*/elsewhere/mart"):
         check_upstream(meta, resolved, moved)
 
@@ -489,15 +492,15 @@ def test_list_data_definitions_puts_the_one_in_use_first(
     follows with the times its stage jsons stored."""
     cfg = variant()
     env = _env(cfg, str(tmp_path))
-    other = Path(feature_dir(env, cfg, ENTITY)).parent / "0123456789ab" / "eda"
+    other = Path(feature_dir(env, cfg)).parent / "0123456789ab" / "eda"
     other.mkdir(parents=True)
     ran = "2026-11-01T00:00:00+00:00"
-    (other / "eda.json").write_text(json.dumps({"entity": ENTITY, "written_at": ran}))
-    table = list_data_definitions(env, cfg, ENTITY)
+    (other / "eda.json").write_text(json.dumps({"entity": cfg.entity, "written_at": ran}))
+    table = list_data_definitions(env, cfg)
     assert table["in_use"].tolist() == [True, False] and table.at[0, "eda_run"] == ""
-    assert table.at[0, "entity"] == ENTITY
+    assert table.at[0, "entity"] == cfg.entity
     columns = ["data_definition", "entity", "eda_run", "feature_checks_run"]
-    assert table.loc[1, columns].tolist() == ["0123456789ab", ENTITY, ran, ""]
+    assert table.loc[1, columns].tolist() == ["0123456789ab", cfg.entity, ran, ""]
 
 
 def test_remove_stage_removes_the_folder(cc_config: UseCaseConfig, tmp_path: Path) -> None:

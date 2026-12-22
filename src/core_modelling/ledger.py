@@ -24,7 +24,12 @@ import pandas as pd
 from core_modelling import __version__
 from core_modelling.artifacts import local_path, read_parquet, utc_now, write_json, write_parquet
 from core_modelling.config.identities import short
-from core_modelling.config.replay import Entry, check_resolved, decisions_in_force
+from core_modelling.config.replay import (
+    REVERT_HINT,
+    Entry,
+    check_resolved,
+    decisions_in_force,
+)
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, feature_dir
 
@@ -51,14 +56,14 @@ COLUMNS_BY_STAGE: dict[str, list[str]] = {
 STAGES = ("eda", "feature_checks")  # the keys `add_columns` takes, in run order
 
 
-def missing_analysis(resolved: UseCaseConfig, entity: str, env: EnvironmentConfig) -> list[str]:
+def missing_analysis(resolved: UseCaseConfig, env: EnvironmentConfig) -> list[str]:
     """The stages of `STAGES`, in run order, without a `<stage>.json` for the resolved config's
     data definition: the ones that have not run on it (a stale one is not missing), which
     `run` reads at `autonomous` and Training's gate refuses on."""
     return [
         stage
         for stage in STAGES
-        if not (local_path(feature_dir(env, resolved, entity, stage)) / f"{stage}.json").is_file()
+        if not (local_path(feature_dir(env, resolved, stage)) / f"{stage}.json").is_file()
     ]
 
 
@@ -297,7 +302,7 @@ def _check_named_features(ledger: pd.DataFrame, resolved: UseCaseConfig) -> None
     if unknown:
         raise ValueError(
             f"the resolved config names features that are not candidates of this data "
-            f"definition (no ledger row): {unknown}; correct the entries' feature names"
+            f"definition (no ledger row): {unknown}; {REVERT_HINT}"
         )
 
 

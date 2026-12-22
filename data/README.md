@@ -1,16 +1,15 @@
 # data — local data folders (gitignored)
 
 Kedro-style numbered layers, used as a naming convention only (no Kedro dependency). The root is
-`roots.data` in the environment file (`conf/local/environment.yml`, D-130): one path, one
-entity's area, and inside the bank the workspace's disk. The environment adapter builds every
+`roots.data` in the environment file (`conf/local/environment.yml`, D-130): the area of the
+file's one entity, and inside the bank the workspace's disk. The environment adapter builds every
 path under it, and code never hardcodes them (`docs/components/environment.md`).
 
 Under the root, the use case comes first and the layer second, with no entity segment (D-136).
-A laptop root may hold the local tier of several entities: their `04_feature` folders are kept
-apart by the data-definition hash (`<ddh>`, its 12-character short form, D-088), which carries
-the entity, and each run's `run.json` records its entity. A second entity's registered versions
-and scores need a `roots.shared` of their own, since a null one means this root (see below).
-Reports live beside their artifacts.
+A data definition's folder is named by its hash (`<ddh>`, its 12-character short form, D-088),
+which carries the entity, and each run's `run.json` records its entity, so several environment
+files may share one laptop root (`docs/components/environment.md`, requirement 3). Reports live
+beside their artifacts.
 
 | Path under `roots.data` | Holds |
 |---|---|
@@ -20,8 +19,8 @@ Reports live beside their artifacts.
 
 What leaves a workspace goes under `roots.shared`, in the same shape (D-142, D-143, D-144). On a
 laptop it is null and means this root; inside the bank it is an `hdfs://` path. A shared root
-holds one entity's versions and scores: versions are numbered per use case and a score row
-carries no entity (`docs/components/inference.md`, "The folders, and why").
+holds one entity's versions and scores, so a second entity on the same laptop root needs a
+`roots.shared` of its own (`docs/components/environment.md`, requirement 3).
 
 | Path under `roots.shared` | Holds |
 |---|---|

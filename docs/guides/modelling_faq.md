@@ -11,7 +11,7 @@ the Expert DS's joint review of both closed on 2026-12-10 (0.6.0); the stage is 
 formulas, the hashes) · [reporting](../components/reporting.md) (the views, the model card) · [monitoring](../components/monitoring.md) (the drift reference) ·
 [config](../components/config.md#the-modelling-fields) · [feature
 ledger](../components/feature_ledger.md) · [EDA and Feature Checks
-FAQ](eda_fc_faq.md) · `notebooks/00_modelling_helper.ipynb` (each artifact's grain and columns,
+FAQ](eda_fc_faq.md) · `notebooks/review/00_modelling_helper.ipynb` (each artifact's grain and columns,
 beside the function that wrote it)
 
 ## Runs, stages and reruns

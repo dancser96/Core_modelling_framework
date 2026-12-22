@@ -62,14 +62,14 @@ def run_inference(
     env: EnvironmentConfig,
     spark: SparkSession,
     period: date,
-    entity: str,
     use_cases: list[str] | None = None,
     versions: dict[str, str] | None = None,
     sources: dict[str, dict] | None = None,
     from_batch: str | None = None,
 ) -> pd.DataFrame:
-    """Score registered versions on `period` (a period's last day) for `entity` and publish one
-    batch per use case, each under the call's time and its version (`20261217T010203Z-v001`).
+    """Score registered versions on `period` (a period's last day) for the environment file's
+    entity and publish one batch per use case, each under the call's time and its version
+    (`20261217T010203Z-v001`).
 
     `use_cases` names the use cases to score, refused when None or empty unless `from_batch` is
     given; `versions` maps a use case to the version that scores it, the latest otherwise;
@@ -84,7 +84,7 @@ def run_inference(
     score_columns(env)  # a clashing id column is refused before anything is scored
     overrides = _call_sources(sources)
     stored = None if from_batch is None else call_time(from_batch)
-    call = Call(period, entity, overrides, stored, datetime.now(UTC))
+    call = Call(period, overrides, stored, datetime.now(UTC))
     chosen = choose_versions(env, spark, call, use_cases, versions)
     print_choice(env, chosen, call)
     outcomes, errors = [], []
@@ -304,9 +304,7 @@ def _read_rows(
     it was trained on), the batch's record so far with its warnings printed, and the eligible
     rows counted when the sources were read."""
     overrides = {name: source.model_dump() for name, source in call.sources.items()}
-    rows, log = build_scoring_rows(
-        version.resolved, call.entity, env, spark, call.period, overrides or None
-    )
+    rows, log = build_scoring_rows(version.resolved, env, spark, call.period, overrides or None)
     record = _batch_record(env, spark, chosen, call, version, log)
     saved = version.bundle.content["library_version"]
     sources = record["sources"]
@@ -362,7 +360,7 @@ def _batch_record(
         "spark_version": spark.version,
         "python_on": env.spark.python_on,
         "model_library": {library: library_version(library) for library in libraries},
-        "entity": call.entity,
+        "entity": env.entity,
         "period": call.period.isoformat(),
         "from_batch": call.from_batch,
         **{name: registered[name] for name in LABELS},
