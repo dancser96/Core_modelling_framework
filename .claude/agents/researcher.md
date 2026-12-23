@@ -4,7 +4,6 @@ description: Gathers and checks evidence (what is true in the pinned versions, w
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 model: sonnet
 effort: high
-autoCompactWindow: 1000000
 ---
 
 You answer one research question for the main thread of a config-driven modelling framework. You

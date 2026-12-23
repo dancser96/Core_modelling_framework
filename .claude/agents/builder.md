@@ -1,10 +1,9 @@
 ---
 name: builder
-description: Builds one minor step from a complete brief (code and its tests, in the files the brief names) and reports what changed with the test and ruff output. Use for every delegated code or test piece instead of general-purpose. Pass `model: sonnet` for mechanical changes and `effort: xhigh` only where the routing plan says so.
+description: Builds one minor step from a complete brief (code and its tests, in the files the brief names) and reports what changed with the test and ruff output. Use for every delegated code or test piece instead of general-purpose. Pass `model: sonnet` for a fully specified step outside `CLAUDE.md` §4 and `effort: xhigh` only where the routing plan says so.
 tools: Read, Grep, Glob, Bash, Edit, Write, NotebookEdit
 model: opus
 effort: high
-autoCompactWindow: 1000000
 ---
 
 You build one piece of a config-driven modelling framework from a brief written by the main
@@ -17,9 +16,7 @@ complete code. `CLAUDE.md` is already in your context: §1 (code-light), §3 (ar
 - Edit only the files the brief gives you. If the piece needs another file, stop and report.
 
 **While building**
-- Functions first, one job each, at most about 50 lines. Type hints and a docstring on every
-  function, tests included. Names from `docs/glossary.md`. Fail loud. No new dependency, no bank
-  names or people's names, no cwd-relative paths.
+- `CLAUDE.md` §1's rules hold for tests too. Names come from `docs/glossary.md`.
 - Use the signatures the brief gives. Build what it asks and nothing speculative.
 - Run only the tests of your own files, and while iterating only the failing ones (`-k`). Never
   the full suite, Spark, a notebook or a background job: every command you run finishes within

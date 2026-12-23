@@ -42,9 +42,10 @@ and every choice between options are design, and design never leaves the main th
 ## 3. Route
 
 Route by the cost of a wrong answer and how cheaply it can be checked, not by how small the piece
-looks. A cheaper model takes only mechanical work that a test, a command or a strong reader of
-the whole diff checks in full. Anything that feeds a decision, anything the EDS or LDS
-reads as the record, and anything touching §4 runs on a strong model.
+looks. A cheaper model takes only mechanical or fully specified work that a test, a command or a
+strong reader of the whole diff checks in full, and a single fact check. Any other piece that feeds
+a decision, anything the EDS or LDS reads as the record, and anything touching §4 runs on a strong
+model.
 
 - **The repo's worker agents pin their tools, model and effort** (D-072 (o)): `builder` (Opus,
   `high`), `researcher` (Sonnet, `high`), `doc-writer` (Opus, `high`). Pass `model` or `effort`
@@ -54,8 +55,8 @@ reads as the record, and anything touching §4 runs on a strong model.
   `compat-guardian` (Opus, `high`); `ml-correctness-auditor` inherits the session model at
   `xhigh`.
 - **Strong** means Opus. On a Fable session, Fable keeps the main thread and the
-  `ml-correctness-auditor`; any other subagent runs on Fable only when the routing plan says why
-  (D-072 (l)).
+  `ml-correctness-auditor`, at 25–30% of a task's tokens at most; any other subagent runs on
+  Fable only when the routing plan says why (D-072 (l)).
 - Never set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or `CLAUDE_CODE_EFFORT_LEVEL`: they override every
   agent, the auditors included.
 
@@ -134,7 +135,8 @@ Two variants:
 
 - Spawn every independent agent in one message; they run in the background by default. Don't
   poll; the result arrives as a notification.
-- Long shell jobs (data generation, slow tests) run in the background meanwhile.
+- Long shell jobs (data generation, slow tests) run in the background meanwhile, each under a
+  deadline (`docs/context/lessons.md`, T36).
 - One memory-heavy job at a time (local Spark, the full test suite): the 8 GB Mac is the limit.
 - A subagent's prompt cache lasts five minutes, so a wait or a command past that re-writes its
   whole context. Subagents run no Spark and no command over about four minutes; the main thread
@@ -151,15 +153,16 @@ Two variants:
    - **a delegated code or test piece: the `code-reviewer`**, which is due on the minor step
      anyway (item 3). Its brief carries the brief the builder worked from, so it also reports
      where the diff does less or more than was asked. The main thread reads
-     `git diff --stat`, the findings, the hunks they name and the signatures that other
-     pieces call, never the whole diff a second time;
+     `git status --porcelain` and `git diff --stat HEAD`, the findings, the hunks they name and
+     the signatures that other pieces call, never the whole diff a second time;
    - **the main thread, in full:** a doc diff (item 4), a piece the routing plan keeps for
      its own reading, and code on a §4 path when no `ml-correctness-auditor` is due on that
      minor step.
 2. Run the tests of the touched modules and `ruff check` on the touched files, and read fresh
    output (`verification-before-completion`). The full suite runs only when a major step or a
    multi-module build is finished, on the main thread in the background (D-072 (m)).
-3. Run the reviewers: `code-reviewer` and `simplicity-review` on each minor step; the §10
+3. Run the reviewers: `code-reviewer` on each minor step, and `simplicity-review` on the code
+   the main thread wrote itself (a delegated piece gets the `code-reviewer` only); the §10
    specialists once per major step, on its whole diff, and earlier only on the minor step that
    builds the piece their trigger names (`CLAUDE.md` §1 step 3). Fix or explicitly justify every
    finding. A fix goes
@@ -198,11 +201,16 @@ main thread changed. Then what to review first and the open risks.
 
 ## In this repo
 
+- Builders with strict file ownership twice left the tree broken across their borders (the audit
+  of 2026-12-22): a change that crosses packages is one chain per topic, with one integration
+  builder at the wave's end.
+- While nothing is committed, the reviewer of one wave needs a copy of the tree from before it
+  and `diff -ruN`: `git diff` shows every wave at once.
 - Precedent: the synthetic data generator, built in one go as independent stages with independent
-  checks (`synthetic/REVIEW.md`).
-- Agents live in `.claude/agents/`; a new or changed file is picked up within seconds. Each sets
-  `autoCompactWindow: 1000000`, so the 300k window applies to the main thread only: a subagent
-  has no checkpoint to compact at.
+  checks (`docs/components/test_harness.md`).
+- Agents live in `.claude/agents/`; a new or changed file is picked up within seconds. An agent
+  compacts at about 250k tokens whatever its file says, and has no checkpoint to compact at:
+  size a piece so that its read list and its work fit well under that.
 - `/efficiency` reports where the tokens went. Run it after each major step and give the EDS the
   Fable share and the cache rewrites (D-072 (q)).
 - Nothing a subagent writes is done until the main thread has verified it (§1 workflow).

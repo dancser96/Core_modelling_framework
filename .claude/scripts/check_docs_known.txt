@@ -1,0 +1,104 @@
+# Accepted hits of check_docs.py: KIND<TAB>token, grouped by why. A wrong doc is never added here.
+
+# Legacy files and names: the Legacy line of a component doc and the port map in lessons.md
+PATH	configs/_schema.py
+PATH	notebooks/Data_Creation.ipynb
+PATH	notebooks/EDA.ipynb
+PATH	notebooks/Feature_Checks.ipynb
+PATH	notebooks/Inference.ipynb
+PATH	run_product.py
+PATH	src/_compat.py
+PATH	src/analysis.py
+PATH	src/calibration.py
+PATH	src/card.py
+PATH	src/contract.py
+PATH	src/dataset.py
+PATH	src/evaluate.py
+PATH	src/feature_stats.py
+PATH	src/importance.py
+PATH	src/inference.py
+PATH	src/io.py
+PATH	src/leakage.py
+PATH	src/plots.py
+PATH	src/rollups.py
+PATH	src/run.py
+PATH	tests/smoke_test.py
+SNAKE	_fetch_dir
+SNAKE	_is_hdfs
+SNAKE	_put_file
+SNAKE	_read
+SNAKE	_read_text
+SNAKE	features_exclude
+SNAKE	features_include
+SNAKE	prior_shift
+SNAKE	promote_model
+SNAKE	signal_persistence
+SNAKE	verify_model
+
+# Library names and files: FLAML, PySpark, pandas, parquet and the standard library
+CALL	add_months(
+CALL	memory_usage(
+DOTCALL	col.isNotNull(
+DOTCALL	dict.get(
+DOTCALL	shutil.disk_usage(
+DOTCALL	tempfile.gettempdir(
+DOTTED	automl.config_history
+DOTTED	automl.predict
+DOTTED	warnings.catch_warnings
+DOTTED	warnings.filterwarnings
+PATH	flaml/automl/state.py
+PATH	flaml/automl/task/generic_task.py
+PATH	pyspark/context.py
+SNAKE	_common_metadata
+SNAKE	best_config
+SNAKE	retrain_final
+SNAKE	retrain_full
+
+# Claude Code's hook input fields
+SNAKE	tool_input
+SNAKE	tool_name
+
+# Files and folders a run or the synthetic generator writes, not files of the repo
+DOTTED	eda.old
+DOTTED	eda.tmp
+DOTTED	evaluation.scores
+PATH	06_models/r007/run.json
+PATH	bundle/model.json
+PATH	evaluation/_drift_reference.json
+PATH	fs_extract/part-0.parquet
+PATH	training/resolved_config.yml
+
+# Columns and keys of stored tables and records, written `table.column`
+DOTTED	metrics.stratum
+DOTTED	selection.represented_by
+DOTTED	summary.model_hash
+
+# A column planned for a later task (D-016 (d))
+SNAKE	score_component
+
+# Synthetic targets whose names the code builds (`f"{key}_acquire"`, `f"{key}_open"`)
+SNAKE	ebanking_acquire
+SNAKE	loan_auto_open
+SNAKE	loan_home_open
+SNAKE	wealth_digital_acquire
+SNAKE	wealth_trad_acquire
+
+# A symbol of a formula
+SNAKE	m_i
+
+# Paths shortened after the folder or the full path is named beside them
+PATH	records/card.py
+PATH	review/00_synthetic_data.ipynb
+
+# Placeholders and naming examples
+PATH	helpers.py
+PATH	tests/test_x.py
+PATH	utils.py
+SNAKE	compute_psi
+SNAKE	load_snapshot
+SNAKE	verb_noun
+
+# Docs over their cap that the audit's review guide names; the count is part of the entry, so a
+# doc that changes length is looked at again
+CAP	docs/components/test_harness.md file 702 > 600
+CAP	docs/components/training.md file 663 > 600

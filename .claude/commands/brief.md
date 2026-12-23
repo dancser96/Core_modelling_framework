@@ -21,14 +21,8 @@ memory, so it works in a fresh chat.
    - **Discuss:** the open questions for this sync, most blocking first (OD-numbers, one line of
      context each, plus our current leaning).
    - **Risks / needs a decision:** anything blocked, unverified or drifting from the goals.
-4. Refresh `sync.md` following the rules in `worknotes/README.md` → "Writing `sync.md` for the LDS":
-   "In short" at the top in plain words without references, focused on the key decisions made,
-   one line pointing to the short-term open decisions above an untagged review list by importance
-   then recency that gives the EDS's recent key decisions as much room as the open ones (tick or
-   remove only items the user says the LDS finished), no timelines anywhere on the page, "last 2 working days" (soft ceiling 40 lines, hard 50) and
-   "last 7 working days" (at most one page) pruned to the important changes, the open-questions
-   table and "To try" updated, and `last sync` set. Don't commit anything; the user
-   commits and pushes.
+4. Refresh `sync.md` as `worknotes/README.md` → "Writing `sync.md` for the LDS" says, and set
+   `last sync`. Don't commit anything; the user commits and pushes.
 
 Keep it skimmable: the user reads it right before a one-hour meeting. Roles only, no names; no bank
 identifiers.

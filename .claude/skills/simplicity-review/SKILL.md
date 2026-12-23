@@ -1,6 +1,6 @@
 ---
 name: simplicity-review
-description: Review a code diff or new code against this repo's code-light rules (CLAUDE.md §1) before presenting it to the user. Use this whenever you have written or changed Python code in src/, tests/ or notebooks, before saying a task is done, when the user asks "is this simple enough", "review this", "can this be smaller", or whenever a change feels large, abstract or clever.
+description: Review a code diff or new code against this repo's code-light rules (CLAUDE.md §1) before presenting it to the user. Use on every minor step's diff of Python code (src/, tests/, notebooks) that the main thread wrote itself (delegated pieces go to the code-reviewer), on a small prompt only as CLAUDE.md §1 → Task sizes says, when the user asks "is this simple enough", "review this", "can this be smaller", or whenever a change feels large, abstract or clever.
 ---
 
 # Simplicity review
@@ -11,9 +11,13 @@ author.
 
 ## Steps
 
-1. Get the diff (`git diff` / `git diff --staged`) and read it top to bottom.
-2. Check every item below. For each finding, record: file:line, rule, and the concrete simpler
-   alternative.
+1. Start with `git status --porcelain`, read the untracked files in scope
+   in full, then `git diff HEAD`, and read the code you wrote top to bottom. On a minor step a
+   delegated piece is not reviewed here (`delegation` §6). At a major step's end the review runs
+   once more on the whole diff, delegated code included, with one question: what can go across
+   the pieces (two checks of one thing, a helper per piece for one job, an option no piece sets).
+2. Check it against `CLAUDE.md` §1 rules 1–13 and the checklist below. For each finding, record:
+   file:line, rule, and the concrete simpler alternative.
 3. Classify each finding as **blocking** (violates a rule) or **suggestion** (taste). Fix the
    blocking ones, or justify each explicitly to the user.
 4. Set no numeric target. A line or word count rewards cosmetic cuts over real simplification:
@@ -22,30 +26,13 @@ author.
 
 ## Checklist
 
-- [ ] **Needed now?** Is every function, parameter and option used by the current task? Remove
-      speculative ones.
-- [ ] **Functions over classes.** Is every class justified by state and behaviour that travel
-      together (Pydantic model, dataclass, scikit-learn-compatible wrapper, small `Protocol`)? Any
-      inheritance beyond a library base class or one shallow level, and is it explained? Any ABC
-      hierarchy, decorator registry, factory or manager class? (`CLAUDE.md` §1 rule 2)
-- [ ] **Size.** Functions longer than ~50 lines, or modules longer than ~300 lines? Split them by
-      responsibility.
-- [ ] **Names.** Does each name say what it does (`verb_noun`)? Vague names (`process`, `handle`,
-      `data2`, `utils`)?
-- [ ] **Types and docstrings.** Does every function (public, private, test) have type hints and a
-      docstring, and does every module open with a docstring that explains what it is for?
-      (`CLAUDE.md` §1 rules 9–10; ruff and `tests/test_code_rules.py` catch most of it)
+What to look for beyond the wording of §1:
+
+- [ ] **Library first.** Is anything hand-rolled that pandas / PySpark / sklearn already does?
 - [ ] **One job each.** Any function mixing IO, computation and reporting?
 - [ ] **Duplication vs abstraction.** Copy-paste twice is fine. Abstracting after one use is not.
-- [ ] **Errors.** Any `except Exception` / bare `except` / silent fallback? Errors must be loud
-      and specific.
-- [ ] **Comments.** Do they explain *why*? No commented-out code, dead code or unlogged TODOs.
-- [ ] **Library first.** Is anything hand-rolled that pandas / PySpark / sklearn already does?
-- [ ] **Dependencies.** Any new import outside `requirements.txt`? That needs approval.
 - [ ] **Notebooks.** Any function definitions or logic in the framework's notebooks? Move them to
       the package. Does any production path depend on notebook code?
-- [ ] **Failure policy.** Is anything skipped by catching an error? Only views declared incompatible
-      up front may be skipped (`CLAUDE.md` §1 rule 8).
 - [ ] **Generality.** Any binary-only assumption leaking into shared shapes (column names, schemas)?
       Conversely, any generic machinery built for a single task?
 

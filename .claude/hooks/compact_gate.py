@@ -32,6 +32,9 @@ The hook input arrives as JSON on stdin and names the session's transcript (`.js
 response is stored as several lines that share `message.id`, one per content block.
 """
 
+# `python3` can be a 3.9, which cannot evaluate `str | None` in a signature.
+from __future__ import annotations
+
 import json
 import sys
 import tempfile

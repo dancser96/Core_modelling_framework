@@ -11,20 +11,29 @@ Every request is priced at API list prices as one unit across models; the total 
 
 import argparse
 import json
+import os
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-# List prices as of 2026-11-16 in $ per million tokens: input, output, cache read. A cache write
-# costs 1.25x (5 minutes) or 2x (1 hour) the input price. Used as one unit across models.
+# The script needs 3.11, and `python3` on a Mac can be the system's 3.9.
+if sys.version_info < (3, 11):
+    os.execvp("python3.11", ["python3.11", __file__, *sys.argv[1:]])
+
+# List prices as of 2026-11-16 (the two 5.6 rows: 2026-12-10) in $ per million tokens: input,
+# output, cache read. A cache write costs 1.25x (5 minutes) or 2x (1 hour) the input price.
+# Used as one unit across models.
 PRICE = {
     "fable-5-2": (8.0, 40.0, 0.20),
     "fable-5-1": (10.0, 50.0, 0.25),
     "fable-5": (10.0, 50.0, 1.00),
+    "opus-5-6": (4.0, 20.0, 0.20),
     "opus-5-5": (4.0, 20.0, 0.20),
     "opus-5": (5.0, 25.0, 0.50),
+    "sonnet-5-6": (2.0, 10.0, 0.10),
     "sonnet-5-5": (2.0, 10.0, 0.10),
     "sonnet-5": (2.0, 10.0, 0.20),
     "haiku-5-5": (0.10, 0.50, 0.01),
@@ -96,11 +105,10 @@ def find_transcript_dir() -> Path:
 
 def short_model(name: str) -> str:
     """Strip the claude- prefix and date suffix, giving a key of PRICE."""
-    name = name.removeprefix("claude-")
-    for key in sorted(PRICE, key=len, reverse=True):
-        if name.startswith(key):
-            return key
-    raise ValueError(f"No list price for model {name!r}; add it to PRICE")
+    key = re.sub(r"-\d{8}$", "", name.removeprefix("claude-"))
+    if key not in PRICE:
+        raise ValueError(f"No list price for model {name!r}; add it to PRICE")
+    return key
 
 
 def read_usage(usage: dict) -> dict[str, int]:

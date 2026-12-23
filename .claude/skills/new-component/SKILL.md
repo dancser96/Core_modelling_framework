@@ -17,18 +17,20 @@ any code exists. A new component is a **major step** (`CLAUDE.md` §1 workflow s
    `docs/components/README.md`. It reads top-down in three levels, the overview before any detail,
    with no flowcharts or ASCII diagrams:
    - Status and **Related** lines (link both ways)
-   - Level 1, the summary: about 4% of the doc, the key things
-   - Level 2, how it fits together: with Level 1 about 20% of the doc; the main relationships, how
-     one run flows, the function structure in brief, how it is checked
+   - Level 1, the summary: at most 40 lines, the key things
+   - Level 2, how it fits together: at most 120 lines; the main relationships, how one run
+     flows, the function structure in brief, how it is checked
    - Level 3, the details: requirements (numbered, testable) and design constraints, one section
-     per area, the code map (planned modules and main functions; the call flow), the interface
-     (planned function signatures)
+     per area, the code map (planned modules and main functions, no signatures; the call flow),
+     the interface (the public functions, the CLI and the config link, one line each)
+   - A rule is stated once; no list of tests, no milestone tags; about 600 lines at most (the
+     template's "Size and what stays out")
    - Open questions (cross-cutting ones as OD rows in `docs/roadmap.md`)
 
-   **Stop and get user approval.**
-2. **Config section.** Add the section to the config schema with `schema_version` handling (new
-   optional fields with defaults are non-breaking). Add an example in `conf/base/`, with when-to-use
-   guidance for every option.
+   **Stop and get user approval** (unless `CLAUDE.md` §9 applies).
+2. **Config section.** Add the section to the config schema, and follow the config-field trigger
+   of the `doc-sync` skill (`config.md`, both templates, the examples) and `CLAUDE.md` §2. Give when-to-use guidance
+   for every option.
 3. **Code.** One module (or a folder only if it genuinely needs several files) under
    `src/core_modelling/`. Plain functions, and one public entry function per stage
    (`run_<stage>(cfg, ...)`). Environment access only through the environment adapter.
@@ -40,8 +42,7 @@ any code exists. A new component is a **major step** (`CLAUDE.md` §1 workflow s
    - public functions in `docs/architecture.md` → Public API;
    - new terms in `docs/glossary.md`;
    - a guided notebook section if users run it interactively.
-6. Run the `simplicity-review` skill, the `code-reviewer` subagent, and `ml-correctness-auditor` if
-   the component touches targets, data, features, training, evaluation or scoring.
+6. End as a major step (`CLAUDE.md` §1 → Task sizes).
 
 ## Consistency rules
 

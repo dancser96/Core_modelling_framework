@@ -15,7 +15,7 @@ stop between them: nothing is changed before the EDS has answered the questions.
 | The memory index (`MEMORY.md`) | every session | 4 KB |
 | `docs/UPDATES.md` (status table, weekly log) | every build step | 15 KB |
 | `docs/roadmap.md` | planning | 37 KB |
-| `docs/decisions.md` | before designing | 88 KB |
+| `docs/decisions.md` | before designing | 87 KB |
 | `docs/glossary.md` | naming | 40 KB |
 | `worknotes/log.md` | when detail is needed | 11 KB |
 
@@ -55,7 +55,7 @@ stop between them: nothing is changed before the EDS has answered the questions.
    sessions edit the same docs. Keep stable what others cite: decision IDs and their letters,
    term names, heading anchors, OD-, T- and D-numbers.
 7. **Verify mechanically, then read.** Every ID and letter cited anywhere in the repo still
-   exists (`grep -rhoE "D-[0-9]{3} \([a-z]\)"`); the row counts match; no Q-, R-, V- or
+   exists (`grep -rhoE "D-[0-9]{3} \([a-z]+\)"`); the row counts match; no Q-, R-, V- or
    A-number is left where they were to go; anchors and relative links resolve; references to
    a deleted file are gone. Read the largest rewritten pieces in full and sample the rest, and
    say which was which.
@@ -70,5 +70,5 @@ stop between them: nothing is changed before the EDS has answered the questions.
   the EDS's answer names it. `worknotes/sync.md` is not touched.
 - The trim changes how much a doc says, never what is decided: a rule that looks wrong or
   dated (a plan's dates, two rows that contradict each other) becomes a question, not an edit.
-- Settled, do not propose again: the update-trigger table stays in `CLAUDE.md` §8; a glossary
+- Settled, do not propose again: the update-trigger table lives in the `doc-sync` skill; a glossary
   entry has no strict length limit, it has to be concise.

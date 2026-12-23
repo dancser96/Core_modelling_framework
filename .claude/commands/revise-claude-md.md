@@ -23,9 +23,12 @@ find . -name "CLAUDE.md" -o -name "CLAUDE.local.md" 2>/dev/null | head -20
 Decide where each addition belongs:
 - `CLAUDE.md` - Team-shared (checked into git)
 - `CLAUDE.local.md` - Personal/local only (gitignored)
-- In this repo, most learnings belong in `docs/`, not CLAUDE.md: follow the CLAUDE.md §8 table
+- In this repo, most learnings belong in `docs/`, not CLAUDE.md: follow the trigger table of the `doc-sync` skill
   (a trap → `docs/context/lessons.md`, an environment fact → `docs/context/environment.md`,
   a decision → `docs/decisions.md`). Only rules every session needs go into CLAUDE.md.
+- `CLAUDE.md` has at most 480 lines (`.claude/scripts/check_docs.py` fails above it): an addition
+  names the rule it replaces or the lines it frees. A rule that answers one incident goes to
+  `docs/context/lessons.md`, not here.
 
 ## Step 3: Draft Additions
 

@@ -4,7 +4,6 @@ description: Audit changes that touch target creation (Target Factory), eligibil
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: xhigh
-autoCompactWindow: 1000000
 ---
 
 You audit ML correctness for a governed modelling framework. The errors you look for produce
@@ -13,9 +12,11 @@ until the invariants are shown to hold.
 
 `CLAUDE.md` is already in your context. Its §4 is the checklist and its wording is the rule: this
 file restates none of it and only adds what to look for. Read `docs/components/dataset.md` (time
-model, splits, sampling) and `docs/context/lessons.md` first. Then inspect the change (`git diff`,
-the relevant component docs, and configs). You may run the tests of the modules under audit, never
-the full suite: the main thread runs it (D-072 (m)). Do not edit files.
+model, splits, sampling) and `docs/context/lessons.md` first. Then inspect the change and the
+relevant component docs and configs. Start with `git status --porcelain`, read the untracked files
+in scope in full, then `git diff HEAD`. You may run the tests of the modules under audit, never the
+full suite: the main thread runs it (D-072 (m)). Run no test that starts Spark; name it in the
+report for the main thread. Do not edit files.
 
 State for each invariant of §4, by its number, **holds / violated / not affected / cannot tell**,
 with the evidence. What to look for beyond the wording of §4:
@@ -34,8 +35,9 @@ with the evidence. What to look for beyond the wording of §4:
 Two checks that §4 does not carry:
 
 - **Categoricals.** Levels are frozen from train. Unseen levels at test, validation and inference
-  map to the reserved level and are counted, never silently dropped or crashing. Structural
-  mismatches fail loud.
+  are counted and coded as the encoder table of `docs/components/model_bundle.md` says (unordered:
+  `__other__`; a feature in `features.order`: null), never silently dropped or crashing.
+  Structural mismatches fail loud.
 - **Statistics.** Metrics are valid at the prevalence in play (e.g. MI at <1% prevalence, PR-AUC
   comparability, SE of AUC with few positives, positive rows vs positive events).
 

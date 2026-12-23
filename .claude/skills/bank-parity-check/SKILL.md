@@ -11,23 +11,18 @@ known traps: `docs/context/environment.md` and `docs/context/lessons.md`.
 
 ## Checklist
 
-- [ ] **Dependencies.** Every import is in `requirements.txt` (bank-parity pins) or the standard
-      library. New package → stop and ask the user whether it exists internally.
-- [ ] **API exists in the pinned version.** Verify signatures against the pinned versions
-      (e.g. `pip show`, `help()` in the venv), not memory.
-- [ ] **numpy 2 / PySpark 3.5.** Entry points import the compat shim before pyspark/flaml (T1).
-      Avoid pandas-on-Spark (`pyspark.pandas`) entirely.
-- [ ] **Paths.** No cwd-relative paths; roots come from config via the environment adapter (T5).
-      `hdfs://` URIs stay strings, never `pathlib` (T2). HDFS reads outside Spark go through the
-      adapter's transport (T3).
+`CLAUDE.md` §5 (pins and known traps), §3 (environment and identifiers) and §2 (no pickle once
+promoted, D-051) are the rules. Beyond their wording, check:
+
+- [ ] **Dependencies.** Every import is in `requirements.txt` or the standard library. New package
+      → stop and ask the user whether it exists internally.
+- [ ] **API exists in the pinned version.** Verify signatures against the installed version
+      (`pip show`, `help()` in the venv), not memory.
+- [ ] **pandas-on-Spark** (`pyspark.pandas`) is not used at all.
+- [ ] **HDFS.** Reads outside Spark go through the environment adapter's transport (T3).
 - [ ] **Local I/O** helpers coerce `Path(x)` at the boundary (T4).
-- [ ] **Spark → pandas.** Prune columns/rows (and sample) in Spark before `toPandas()`.
 - [ ] **Write modes.** No overwrite inside loops; batch-scoped outputs written once (T6, T7).
-- [ ] **No pickle for promoted models.** What is promoted to production uses a lossless non-pickle
-      format, never `pickle` or `joblib` (D-051); sandpit saves may pickle (D-051).
-- [ ] **Identifiers.** No bank names, internal paths, table names or people's names. Physical names
-      belong only in `conf/local/` (gitignored).
-- [ ] **Java 11 / Python 3.11 features only.** No syntax or stdlib features beyond Python 3.11.
+- [ ] **Python 3.11 only.** No syntax or stdlib features beyond it.
 - [ ] **Tests run on local Spark** with the pinned versions (not stubs).
 
 ## Output
