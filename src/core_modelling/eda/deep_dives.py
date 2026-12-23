@@ -19,10 +19,10 @@ import pandas as pd
 from scipy import stats
 
 from core_modelling.config.schema import Strata
-from core_modelling.dataset.counts import LEVEL_CAP, NULL_BIN, cap_levels
 from core_modelling.eda.population import known_rows, strata_frame, summarise_groups
 from core_modelling.statistics.cells import group_of_bins
 from core_modelling.statistics.distributions import bin_labels, bin_orders, merge_bins
+from core_modelling.statistics.levels import LEVEL_CAP, NULL_BIN, cap_levels
 from core_modelling.statistics.scope import scope_statistics
 from core_modelling.tasks import TASK_SPECS
 
@@ -175,9 +175,9 @@ def target_quartiles_by_group(
     edges: np.ndarray | None,
     group_count: int | None,
 ) -> pd.DataFrame:
-    """An amount target's box per group of one feature (eda.md view 6) on the known rows, grouped
-    as `group_table` groups it. Columns: `feature, group`, `BOX_COLUMNS` and `skew`
-    (`box_table`)."""
+    """An amount target's box per group of one feature (eda.md "The views", the deep dive) on the
+    known rows, grouped as `group_table` groups it. Columns: `feature, group`, `BOX_COLUMNS` and
+    `skew` (`box_table`)."""
     groups = _known_groups(snapshot, feature, kind, edges, group_count)
     table = box_table(snapshot.loc[groups.index, "target"].astype(float), groups, "group")
     return table.assign(feature=feature)[["feature", *table.columns]]
@@ -192,7 +192,6 @@ def per_period_concordance(
     prior_rows: float,
     min_events: int,
     sign: int,
-    exact: bool,
 ) -> pd.DataFrame:
     """One feature's concordance per window period, one row each, read in `sign`, the window's
     raw sign (`raw_sign_window`), so a flip reads below 0.5 and noise stays near 0.5; a
@@ -204,7 +203,7 @@ def per_period_concordance(
     if sign not in (1, -1, 0):
         raise ValueError(f"per_period_concordance: sign must be +1, -1 or 0, got {sign}")
     current = cells.loc[(cells["feature"] == feature) & ~cells["lagged"]]
-    args = (task, window_periods, prior_rows, exact, None)
+    args = (task, window_periods, prior_rows, None)
     records = []
     for period in window_periods:
         scope = scope_statistics(current, kind, [period], *args)
@@ -224,14 +223,13 @@ def concordance_per_period(
     window_periods: list[str],
     prior_rows: float,
     min_events: int,
-    exact: bool,
 ) -> pd.DataFrame:
     """`per_period_concordance` of every feature of `ranking` in its order, each read in its
     `raw_sign_window`, stacked (`per_period_concordance`'s columns)."""
     current = cells.loc[~cells["lagged"]]
     by_feature = dict(tuple(current.groupby("feature")))  # one pass, not one filter per feature
     settings = {"task": task, "window_periods": window_periods, "prior_rows": prior_rows,
-                "min_events": min_events, "exact": exact}  # fmt: skip
+                "min_events": min_events}  # fmt: skip
     parts = [
         per_period_concordance(by_feature[row.feature], row.feature, row.kind,
                                sign=int(row.raw_sign_window), **settings)

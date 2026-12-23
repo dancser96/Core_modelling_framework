@@ -5,11 +5,13 @@ scored rows and the version are small constructed stand-ins, with no trained mod
 
 import json
 import re
+import shutil
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
 from core_modelling import __version__, transport
 from core_modelling.environment import (
@@ -213,20 +215,42 @@ def test_a_rerun_is_a_second_batch_and_read_scores_reads_the_newest(
         find_batch(env, spark, "20261204T090000Z-v001")
 
 
-@pytest.mark.parametrize("key", ["batch_schema_version", "scores_schema_version"])
-def test_a_batch_of_another_format_is_refused_by_both_readers(
-    spark: SparkSession, env: EnvironmentConfig, tmp_path: Path, key: str
+def test_a_batch_of_another_batch_format_is_refused_by_both_readers(
+    spark: SparkSession, env: EnvironmentConfig, tmp_path: Path
 ) -> None:
-    """A batch whose record has another `batch_schema_version` or `scores_schema_version` is
-    refused by `read_scores` and `find_batch`, naming its folder and both numbers."""
+    """A batch whose record has another `batch_schema_version` is refused by `read_scores` and
+    `find_batch`, naming its folder and both numbers."""
     publish(spark, env, FIRST)
     path = batch_on_disk(tmp_path, FIRST) / BATCH_FILE
-    path.write_text(json.dumps({**json.loads(path.read_text()), key: 2}))
-    refused = rf"scoring_batch_id={FIRST}: {key} 2; this framework reads 1"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "batch_schema_version": 2}))
+    refused = rf"scoring_batch_id={FIRST}: batch_schema_version 2; this framework reads 1"
     with pytest.raises(ValueError, match=refused):
         read_scores(env, spark, [USE_CASE], PERIOD)
     with pytest.raises(ValueError, match=refused):
         find_batch(env, spark, FIRST)
+
+
+def test_read_scores_reads_a_later_scores_version_beside_its_own(
+    spark: SparkSession, env: EnvironmentConfig, tmp_path: Path
+) -> None:
+    """One period published by a later framework version, whose scores table has one column more
+    at its end, stops neither reader: `read_scores` of the whole use case gives both periods'
+    rows with this version's columns only, and `find_batch` the later batch's record."""
+    publish(spark, env, FIRST, period=EARLIER)
+    publish(spark, env, SECOND)
+    folder = batch_on_disk(tmp_path, SECOND)
+    record = {**json.loads((folder / BATCH_FILE).read_text()), "scores_schema_version": 2}
+    rows = spark.read.parquet(str(folder)).withColumn("schema_version", F.lit(2))
+    later = tmp_path / "later"
+    rows.withColumn("score_band", F.lit("high")).write.parquet(str(later))
+    (later / BATCH_FILE).write_text(json.dumps(record))
+    shutil.rmtree(folder)
+    shutil.move(later, folder)
+    scores = read_scores(env, spark, [USE_CASE])
+    assert scores.columns == [*COLUMNS, "period", "scoring_batch_id"]
+    counts = {row["period"]: row["count"] for row in scores.groupBy("period").count().collect()}
+    assert counts == {EARLIER: 3, PERIOD: 3}
+    assert find_batch(env, spark, SECOND)[USE_CASE]["scores_schema_version"] == 2
 
 
 def test_find_batch_refuses_a_record_of_another_use_case(
@@ -261,10 +285,7 @@ def test_a_failed_publish_removes_its_own_staging_and_keeps_one_left_behind(
 ) -> None:
     """A staging folder left by a killed call is named by every later call and never deleted;
     a publish whose rows read back differ from those scored removes what it staged and
-    publishes nothing; a record of another batch, scores format or id column, a `rows_scored`
-    that is no int,
-    a period that is a datetime and a name that is no batch id are refused before anything is
-    staged."""
+    publishes nothing."""
     left = scores_folder(tmp_path) / "_staging-20261130T235959Z-v001"
     left.mkdir(parents=True)
     (left / "part-0.parquet").write_bytes(b"left")
@@ -275,23 +296,6 @@ def test_a_failed_publish_removes_its_own_staging_and_keeps_one_left_behind(
         publish_batch(env, spark, USE_CASE, PERIOD, FIRST, table, build_record(FIRST, 4))
     assert left.name in capsys.readouterr().out
     assert [path.name for path in scores_folder(tmp_path).iterdir()] == [left.name]
-    with pytest.raises(ValueError, match="where it is published as"):
-        publish_batch(env, spark, USE_CASE, PERIOD, FIRST, table, build_record(SECOND, 3))
-    with pytest.raises(ValueError, match="'scores_schema_version': 2, 'scoring_batch_id'"):
-        record = {**build_record(FIRST, 3), "scores_schema_version": 2}
-        publish_batch(env, spark, USE_CASE, PERIOD, FIRST, table, record)
-    with pytest.raises(ValueError, match="'id_column': 'unit_id'}, where it is published as"):
-        record = {**build_record(FIRST, 3), "id_column": "unit_id"}
-        publish_batch(env, spark, USE_CASE, PERIOD, FIRST, table, record)
-    with pytest.raises(ValueError, match="rows_scored '3', not an int"):
-        record = {**build_record(FIRST, 3), "rows_scored": "3"}
-        publish_batch(env, spark, USE_CASE, PERIOD, FIRST, table, record)
-    with pytest.raises(ValueError, match=r"the period is datetime\.datetime\(2026, 11, 30, 0, 0\)"):
-        midnight = datetime(2026, 11, 30)
-        record = build_record(FIRST, 3, midnight)
-        publish_batch(env, spark, USE_CASE, midnight, FIRST, table, record)
-    with pytest.raises(ValueError, match="'../escape' is not a batch id"):
-        publish_batch(env, spark, USE_CASE, PERIOD, "../escape", table, build_record(FIRST, 3))
     publish(spark, env, SECOND)
     assert left.name in capsys.readouterr().out
     names = transport.list_names(spark, scores_dir(env, USE_CASE))

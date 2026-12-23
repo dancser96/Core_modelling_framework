@@ -2,10 +2,10 @@
 the use cases it scores, which the call names, each one's version and how it was chosen (the
 latest, a named one, a stored batch's), read from the shared root.
 
-Only the chosen version's record has to be readable: the versions are named from the listing,
-which shows a record this framework cannot read without failing on it, so another version's
-record, damaged or of a newer format, blocks nothing. What can be refused before anything is
-scored is refused here, every refusal named in one error. `run.py` scores what was chosen.
+Only the chosen version's record has to be readable: the versions are named from their folders
+alone, so another version's record, damaged or of a newer format, blocks nothing. What can be
+refused before anything is scored is refused here, every refusal named in one error. `run.py`
+scores what was chosen.
 """
 
 import re
@@ -14,12 +14,12 @@ from datetime import date, datetime
 
 from pyspark.sql import SparkSession
 
-from core_modelling import __version__
+from core_modelling import __version__, transport
 from core_modelling.config.identities import short
 from core_modelling.environment import EnvironmentConfig, Source, registered_dir
 from core_modelling.inference.batch import TIME_FORMAT, find_batch
 from core_modelling.inference.checks import period_position
-from core_modelling.lifecycle.versions import STAGING, list_registered, read_record
+from core_modelling.lifecycle.versions import read_record, version_names
 
 RUN_NUMBER = re.compile(r"[rR]?\d+")
 
@@ -67,10 +67,10 @@ def choose_versions(
     whose record this framework cannot read, what `_refusals` refuses, and an override of a
     source none of the versions was trained on."""
     wanted = _wanted_versions(env, spark, call.from_batch, use_cases, versions)
-    listed = _listed_versions(env, spark, list(wanted))
     chosen, refusals = [], []
     for use_case, (asked, how, stored) in wanted.items():
-        version, refusal = _chosen_version(env, use_case, asked, listed[use_case])
+        names = version_names(transport.list_names(spark, registered_dir(env, use_case)))
+        version, refusal = _chosen_version(env, use_case, asked, names)
         if version is None:
             refusals.append(refusal)
             continue
@@ -135,19 +135,6 @@ def _lower_once(names: list[str], what: str) -> list[str]:
     return lowered
 
 
-def _listed_versions(
-    env: EnvironmentConfig, spark: SparkSession, use_cases: list[str]
-) -> dict[str, list[str]]:
-    """Per use case its versions in the order of their numbers, from `list_registered`: every
-    version folder whether this framework reads its record or not (a staging folder is none),
-    so the latest is the highest number whatever its record holds."""
-    listed = list_registered(env, spark, use_cases)
-    names = {use_case: [] for use_case in use_cases}
-    for row in listed.loc[listed["status"] != STAGING].itertuples():
-        names[row.use_case].append(row.version)
-    return names
-
-
 def _chosen_version(
     env: EnvironmentConfig, use_case: str, asked: object, names: list[str]
 ) -> tuple[str | None, str]:
@@ -158,7 +145,10 @@ def _chosen_version(
         return None, f"versions[{use_case!r}] is {asked!r}: name a version as text, e.g. 'v002'"
     if not names:
         folder = registered_dir(env, use_case)
-        return None, f"{use_case} has nothing registered under {folder}: is the name right?"
+        return None, (
+            f"{use_case} has nothing registered under {folder}: is the name right? If it is, "
+            "register a run first (`06_register`)"
+        )
     if asked is not None and RUN_NUMBER.fullmatch(asked):
         return None, (
             f"{use_case}: {asked!r} is a run number; inference scores registered versions "

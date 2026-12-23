@@ -72,6 +72,20 @@ def test_init_leaves_an_existing_config_and_notebook_alone(
     assert capsys.readouterr().out.count("skipped, exists") == len(STAGE_NOTEBOOKS) + 1
 
 
+def test_init_of_a_second_config_says_the_notebooks_keep_the_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A second config in one folder is written; each skipped notebook's line says that it still
+    names the config it was written for."""
+    init_use_case(str(tmp_path), "my_case")
+    capsys.readouterr()
+    written = init_use_case(str(tmp_path), "other_case")
+    assert [Path(path).name for path in written] == ["other_case.yml"]
+    skipped = capsys.readouterr().out.splitlines()
+    assert len(skipped) == len(STAGE_NOTEBOOKS)
+    assert all("still names the config it was written for" in line for line in skipped)
+
+
 def test_init_is_refused_without_a_notebooks_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

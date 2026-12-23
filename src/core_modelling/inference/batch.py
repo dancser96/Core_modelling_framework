@@ -1,5 +1,5 @@
 """One use case's scoring batch: the scores table, its publication whole or not at all, and
-reading batches back (inference.md → The folders, and why; The contract of M2.4).
+reading batches back (inference.md → "The folders, and why", "The scores and the batch's record").
 
 A batch is the folder `<shared>/<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/`:
 the scores table's parquet files and the batch's record, `_batch.json`. The two partition
@@ -23,18 +23,17 @@ from functools import reduce
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StringType
 
 from core_modelling import __version__, transport
 from core_modelling.artifacts import json_text
 from core_modelling.environment import EnvironmentConfig, scores_dir, spark_path
 from core_modelling.lifecycle.versions import STAGING_PREFIX, VERSION_NUMBER, RegisteredVersion
-from core_modelling.model.bundle import OUTPUT_COLUMNS
 
 SCORES_SCHEMA_VERSION = 1
 BATCH_SCHEMA_VERSION = 1
 BATCH_FILE = "_batch.json"
-# The columns after the id, in D-143 (f)'s order (inference.md); only ever added at the end.
+# The columns after the id, in D-143 (f)'s order (inference.md); only ever added at the end, so
+# `read_scores` reads a batch of a later scores version by these names.
 COLUMNS_AFTER_ID = ("product", "activity", "score", "source", "date_refreshed", "use_case",
                  "model_version", "model_hash", "margin", "framework_version",
                  "schema_version")  # fmt: skip
@@ -85,7 +84,6 @@ def scores_table(
     `schema_version` a 32-bit integer; the labels, the use case and the model hash from the
     version's record (null labels when unset), `source` from the environment file."""
     columns = score_columns(env)
-    _check_scored(scored)
     record = version.record
     values = {
         "product": F.lit(record["product"]).cast("string"),
@@ -106,23 +104,6 @@ def scores_table(
     )
 
 
-def _check_scored(scored: DataFrame) -> None:
-    """Refuse rows that are not `score_rows`' output with `keep=["unit_id"]`, or whose
-    `unit_id` is not text: a cast here could change an id (a double's `1.0E7`)."""
-    expected = ["unit_id", *OUTPUT_COLUMNS]
-    if scored.columns != expected:
-        raise ValueError(
-            f"the scored rows hold {scored.columns}; the scores table is built from score_rows' "
-            f"output with keep=['unit_id'], {expected}"
-        )
-    found = scored.schema["unit_id"].dataType
-    if not isinstance(found, StringType):
-        raise ValueError(
-            f"the scored rows' unit_id is {found.simpleString()}, not text: the id is cast to "
-            "text when the sources are read"
-        )
-
-
 def publish_batch(
     env: EnvironmentConfig,
     spark: SparkSession,
@@ -139,14 +120,14 @@ def publish_batch(
     UTC time to the second, ISO), then the exclusive rename into
     `period=<yyyy-MM-dd>/scoring_batch_id=<id>/`. On any failure the call removes its own
     staging folder, and nothing else."""
-    _check_publishable(env, table, record, period, batch_id)
     rows_scored = record["rows_scored"]
     staging = scores_dir(env, use_case, f"{STAGING_PREFIX}{batch_id}")
     target = _batch_folder(env, use_case, period, batch_id)
     _print_staging(spark, scores_dir(env, use_case))
     try:
         table.write.mode("errorifexists").parquet(spark_path(staging))
-        counted = spark.read.parquet(spark_path(staging)).count()
+        # by the files: Spark warns that it ignores a folder whose name starts with _
+        counted = spark.read.parquet(spark_path(f"{staging}/*.parquet")).count()
         if counted != rows_scored:
             raise ValueError(
                 f"{staging}: {counted} rows read back, {rows_scored} scored; nothing was published"
@@ -168,43 +149,6 @@ def publish_batch(
     return target
 
 
-def _check_publishable(
-    env: EnvironmentConfig, table: DataFrame, record: dict, period: date, batch_id: str
-) -> None:
-    """Refuse, before anything is staged: a batch id that is not one (it would also lead a path
-    elsewhere); a period that is not exactly a date, since a datetime names a folder
-    (`period=2026-11-30 00:00:00`) the readers never find; a table without the scores table's
-    columns; a record of another batch or scores format, batch, period or id column than the
-    folder and table it is published as; and a record whose `rows_scored`, which the rows read
-    back are counted against, is not an int."""
-    _check_batch_id(batch_id)
-    if type(period) is not date:  # isinstance would let a datetime through
-        raise ValueError(
-            f"the period is {period!r}, a {type(period).__name__}, not a date; nothing was "
-            "published"
-        )
-    columns = score_columns(env)
-    if table.columns != columns:
-        raise ValueError(
-            f"the table holds {table.columns}, not the scores table's {columns}: build it with "
-            "scores_table; nothing was published"
-        )
-    expected = {"batch_schema_version": BATCH_SCHEMA_VERSION,
-                "scores_schema_version": SCORES_SCHEMA_VERSION, "scoring_batch_id": batch_id,
-                "period": str(period), "id_column": columns[0]}  # fmt: skip
-    found = {key: record.get(key) for key in expected} | {"period": str(record.get("period"))}
-    if found != expected:
-        raise ValueError(
-            f"the batch's record holds {found}, where it is published as {expected}, the id "
-            "column the table's first; nothing was published"
-        )
-    rows = record.get("rows_scored")
-    if type(rows) is not int:  # isinstance would let a bool through
-        raise ValueError(
-            f"the batch's record holds rows_scored {rows!r}, not an int; nothing was published"
-        )
-
-
 def _print_staging(spark: SparkSession, scores: str) -> None:
     """Print the staging folders under the use case's scores folder `scores`, left by a call
     that did not finish or made by one running now: the framework never deletes them."""
@@ -223,9 +167,10 @@ def read_scores(
     newest batch, read from that batch's folder alone after its record is checked
     (`_read_batch_record`). Returns the fourteen columns: the twelve of `score_columns`, the id
     under this environment's `scores.id_column`, then `period` as a date and `scoring_batch_id`
-    as text, from the folder names. A use case with no batch (for `period`) is refused, and so is
-    a batch whose files no longer hold the rows its record read back: each batch read costs one
-    Spark count, answered from the parquet footers."""
+    as text, from the folder names; a column a later scores version added is left out. A
+    use case with no batch (for `period`) is refused, and so is a batch whose files no longer
+    hold the rows its record read back: each batch read costs one Spark count, answered from the
+    parquet footers."""
     id_column = score_columns(env)[0]
     if not use_cases or len({name.lower() for name in use_cases}) < len(use_cases):
         raise ValueError(f"read_scores takes one or more use cases, each once, not {use_cases}")
@@ -339,9 +284,9 @@ def _read_batch_record(
 ) -> dict:
     """The record (`_batch.json`) of the batch `batch_id` published at `folder`, the folder of
     `use_case` and of the period `period` (`yyyy-MM-dd`). A missing one, one that is no JSON
-    object, one of another `batch_schema_version` or `scores_schema_version` (both numbers
-    named), one of another batch, and one `_check_record_folder` refuses are refused, naming the
-    folder."""
+    object, one of another `batch_schema_version` (both numbers named), one of another batch,
+    and one `_check_record_folder` refuses are refused, naming the folder. Any
+    `scores_schema_version` is read: it only ever adds columns."""
     path = f"{folder}/{BATCH_FILE}"
     if not transport.exists(spark, path):
         raise FileNotFoundError(f"{folder} holds no {BATCH_FILE}: it is no published batch")
@@ -351,13 +296,11 @@ def _read_batch_record(
         raise ValueError(f"{path} is not valid JSON ({err})") from err
     if not isinstance(record, dict):
         raise ValueError(f"{path} holds a {type(record).__name__}, not a JSON object")
-    for key, known in (("batch_schema_version", BATCH_SCHEMA_VERSION),
-                       ("scores_schema_version", SCORES_SCHEMA_VERSION)):  # fmt: skip
-        if record.get(key) != known:
-            raise ValueError(
-                f"{folder}: {key} {record.get(key)}; this framework reads {known}: read it with "
-                "the framework version that published it"
-            )
+    if record.get("batch_schema_version") != BATCH_SCHEMA_VERSION:
+        raise ValueError(
+            f"{folder}: batch_schema_version {record.get('batch_schema_version')}; this framework "
+            f"reads {BATCH_SCHEMA_VERSION}: read it with the framework version that published it"
+        )
     if record.get("scoring_batch_id") != batch_id:
         raise ValueError(
             f"{path} records the batch {record.get('scoring_batch_id')}, not {batch_id}: a "
@@ -408,12 +351,3 @@ def _matching(names: list[str], pattern: re.Pattern, folder: str) -> list[str]:
             )
         values.append(match.group(1))
     return values
-
-
-def _check_batch_id(batch_id: str) -> None:
-    """Refuse a name that is not a batch id (`20261217T010203Z-v001`)."""
-    if not isinstance(batch_id, str) or not re.fullmatch(BATCH_ID, batch_id):
-        raise ValueError(
-            f"{batch_id!r} is not a batch id: the call's UTC time to the second and the version, "
-            "such as 20261217T010203Z-v001"
-        )

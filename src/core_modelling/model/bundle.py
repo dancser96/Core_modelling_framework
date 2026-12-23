@@ -8,7 +8,7 @@ the run: a bundle is copied byte for byte into a registered version, and run num
 counted per workspace. `model_hash` is one SHA-256 over the model file and
 `bundle.json` in name order, each file's bytes preceded by its name and byte length, so bytes
 moved from one file to the other cannot keep the hash. `bundle.json` holds no time, run or person
-and is written in one fixed layout, so the same model always has the same hash. `build_bundle`
+and is written in one fixed layout, so the same model always has the same hash. `verify_bundle`
 recomputes the hash on the bytes it is given before it parses `bundle.json`, and the model is
 built from those same bytes: a changed file never scores. `load_bundle` is `build_bundle` on a
 folder's files; on Spark's workers `score_rows` ships those bytes to each partition, never a
@@ -41,10 +41,12 @@ BUNDLE_FILE = "bundle.json"
 MANIFEST_FILE = "manifest.json"
 OUTPUT_COLUMNS = ["margin", "score_raw", "score"]  # what scoring adds to the rows it scores
 CONTENT_KEYS = ("task", "features", "encoder", "calibration", "recipe")  # the caller's part
-# What a retrain repeats; the seed and the tree count are among the `parameters`, and `split` is
-# the config's `data.split`, so a retrain deals the same clients.
-RECIPE_KEYS = ("task", "family", "parameters", "features", "encoder", "monotone", "calibration",
-               "sampling", "split", "data_definition_hash")  # fmt: skip
+# What a retrain repeats is these keys of `bundle.json` and its `recipe` (`full_recipe`), each
+# stored once. In the recipe: the seed and the tree count are among the `parameters`, and `split`
+# is the config's `data.split`, so a retrain deals the same clients.
+MODEL_KEYS = ("task", "family", "features", "encoder")
+RECIPE_KEYS = ("parameters", "monotone", "calibration", "sampling", "split",
+               "data_definition_hash")  # fmt: skip
 RECIPE_CALIBRATION_KEYS = ("method", "folds")  # the spec only, never the fitted numbers
 # A run setting, not part of the model: in the recipe it would give one model two hashes.
 THREAD_PARAMS = ("n_jobs", "thread_count", "nthread", "num_threads")
@@ -52,9 +54,7 @@ IDENTITY_KEYS = ("data_definition_hash", "config_hash", "resolved_input_hash")
 MANIFEST_KEYS = ("manifest_schema_version", "files", "model_hash", "recipe_hash",
                  "feature_signature", "hash_version", *IDENTITY_KEYS, "framework_version",
                  "written_at")  # fmt: skip
-LIBRARY_BY_FAMILY = {"lgbm": "lightgbm", "xgboost": "xgboost", "xgb_limitdepth": "xgboost",
-                     "catboost": "catboost"}  # fmt: skip
-MODEL_FILES = sorted({family.file_name for family in FAMILIES.values()})
+MODEL_FILES = sorted({family.FILE_NAME for family in FAMILIES.values()})
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ def write_bundle(folder: str, family: str, booster: object, content: dict, ident
     folder is made."""
     _check_content(family, content)
     _check_identity(identity)
-    model_file, library = FAMILIES[family].file_name, LIBRARY_BY_FAMILY[family]
+    model_file, library = FAMILIES[family].FILE_NAME, FAMILIES[family].LIBRARY
     bundle = {
         **content,
         "bundle_schema_version": BUNDLE_SCHEMA_VERSION,
@@ -90,7 +90,7 @@ def write_bundle(folder: str, family: str, booster: object, content: dict, ident
     }
     bundle_bytes = _bundle_bytes(bundle, folder)
     signed = signed_features(content["encoder"], content["recipe"]["monotone"])
-    hashes = {"recipe_hash": recipe_hash(content["recipe"]),
+    hashes = {"recipe_hash": recipe_hash(full_recipe(bundle)),
               "feature_signature": feature_signature(signed),
               "hash_version": HASH_VERSION}  # fmt: skip
     target = local_path(folder)
@@ -106,6 +106,12 @@ def write_bundle(folder: str, family: str, booster: object, content: dict, ident
                 "framework_version": __version__, "written_at": utc_now()}  # fmt: skip
     write_json(manifest, target / MANIFEST_FILE, exclusive=True)
     return model_hash
+
+
+def full_recipe(content: dict) -> dict:
+    """What a retrain repeats, from `bundle.json`'s content: its `MODEL_KEYS` and its `recipe`,
+    in one dict. `recipe_hash` is taken over it."""
+    return {**{key: content[key] for key in MODEL_KEYS}, **content["recipe"]}
 
 
 def read_bundle_files(folder: str) -> dict[str, bytes]:
@@ -126,10 +132,27 @@ def load_bundle(folder: str) -> Bundle:
 
 def build_bundle(files: dict[str, bytes], folder: str) -> Bundle:
     """The bundle from its three files' bytes (`read_bundle_files`; `folder` names their origin
-    in messages only): `model_hash` recomputed over the two files before `bundle.json` is parsed
-    and refused when it differs from the manifest's, another schema version or an encoder
-    feature without its raw type refused naming the fix, another library version warned, and
-    the model built from the verified bytes."""
+    in messages only), once `verify_bundle` accepts them: another library version warned, and the
+    model built from the verified bytes."""
+    manifest, content = verify_bundle(files, folder)
+    _warn_library_version(content["library_version"], folder)
+    return Bundle(
+        booster=FAMILIES[content["family"]].load(files[content["model_file"]]),
+        family=content["family"],
+        task=content["task"],
+        encoder=content["encoder"],
+        calibration=content["calibration"],
+        features=content["features"],
+        content=content,
+        model_hash=manifest["model_hash"],
+    )
+
+
+def verify_bundle(files: dict[str, bytes], folder: str) -> tuple[dict, dict]:
+    """`(the manifest, bundle.json's content)` from the bundle's bytes, the model not built:
+    `model_hash` recomputed over the two files before `bundle.json` is parsed and refused when it
+    differs from the manifest's; another schema version, an encoder feature without its raw type
+    or a calibration this version cannot apply refused naming the fix."""
     manifest = _parse_manifest(files[MANIFEST_FILE], folder)
     names = manifest["files"]
     model_hash = _model_hash({name: files[name] for name in names})
@@ -150,17 +173,7 @@ def build_bundle(files: dict[str, bytes], folder: str) -> Bundle:
     check_encoder(content["encoder"])
     check_raw_types(content["encoder"])
     check_calibration(content["calibration"], content["task"])
-    _warn_library_version(content["library_version"], folder)
-    return Bundle(
-        booster=FAMILIES[content["family"]].load(files[content["model_file"]]),
-        family=content["family"],
-        task=content["task"],
-        encoder=content["encoder"],
-        calibration=content["calibration"],
-        features=content["features"],
-        content=content,
-        model_hash=model_hash,
-    )
+    return manifest, content
 
 
 def _check_content(family: str, content: dict) -> None:
@@ -187,28 +200,19 @@ def _check_content(family: str, content: dict) -> None:
             "they must be the same names in the same order"
         )
     check_calibration(content["calibration"], content["task"])
-    _check_recipe(family, content)
+    _check_recipe(content["recipe"])
 
 
-def _check_recipe(family: str, content: dict) -> None:
-    """Fail loud unless the recipe holds exactly `RECIPE_KEYS` (any other key would carry
-    something run-specific into `recipe_hash` and `model_hash`) and describes this model: its
-    task, family, features and encoder are the content's and `family`."""
-    recipe = content["recipe"]
+def _check_recipe(recipe: dict) -> None:
+    """Fail loud unless the recipe holds exactly `RECIPE_KEYS`: any other key would carry
+    something run-specific into `recipe_hash` and `model_hash`, or a second copy of one of
+    `MODEL_KEYS`."""
     if sorted(recipe) != sorted(RECIPE_KEYS):
         raise ValueError(
             f"the recipe must hold exactly {list(RECIPE_KEYS)}: it lacks "
             f"{sorted(set(RECIPE_KEYS) - set(recipe))} and carries "
             f"{sorted(set(recipe) - set(RECIPE_KEYS))}; the seed and the tree count go among "
             "the parameters"
-        )
-    own = {"task": content["task"], "family": family, "features": list(content["features"]),
-           "encoder": content["encoder"]}  # fmt: skip
-    differing = [key for key, value in own.items() if recipe[key] != value]
-    if differing:
-        raise ValueError(
-            f"the recipe's {differing} differ from the bundle's own; a recipe describes the "
-            "model it is saved with"
         )
     _check_recipe_parts(recipe)
 
@@ -243,7 +247,13 @@ def _parse_manifest(data: bytes, folder: str) -> dict:
     """The manifest from its bytes, after checking its version, that it holds exactly
     `MANIFEST_KEYS`, its `hash_version`, and that it lists `bundle.json` and one model file by
     plain name."""
-    manifest = json.loads(data)
+    try:
+        manifest = json.loads(data)
+    except ValueError as err:  # JSONDecodeError and UnicodeDecodeError both are
+        raise ValueError(
+            f"{folder}: {MANIFEST_FILE} is not valid JSON ({err}): restore the bundle or "
+            "train again"
+        ) from err
     _check_version(manifest.get("manifest_schema_version"), MANIFEST_SCHEMA_VERSION,
                    f"{MANIFEST_FILE}'s manifest_schema_version", folder)  # fmt: skip
     if sorted(manifest) != sorted(MANIFEST_KEYS):

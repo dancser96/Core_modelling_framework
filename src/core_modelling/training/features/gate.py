@@ -4,14 +4,15 @@ gate").
 `read_analysis` refuses to go on unless EDA and Feature Checks artifacts exist for the config's
 data definition, with the settings and sources the resolved config has now, and the ledger is
 the one those two runs wrote. `feature_set` gives the feature set in force and what Training
-opens its log with: the held, excluded, kept and protected features with the entries that set
-them.
+opens its log with: the held and protected features, the excluded and the kept ones with the
+entries that set them. A flag in Feature Checks' stored findings that no decision settles holds its
+feature out (`features.held`, D-134): no audit-log entry can release it but a `keep`.
 `check_panel` compares the panel Training reads with what EDA saw (D-088): the per-period counts
 on every client of the window, and each feature's type; `check_target_range`
 refuses a target the objective cannot fit. `save_analysis` writes the run's own copy of what it
 read, exactly the copy's frozen columns (`run_artifacts.ANALYSIS_COLUMNS`, which `read_analysis`
-checks are there before the run number) and the two stages' reports, as `read_analysis` read
-them, and `run_artifacts.read_analysis_copy` reads it back
+checks are there before the run number), the findings it trained under among them, and the two
+stages' reports, as `read_analysis` read them, and `run_artifacts.read_analysis_copy` reads it back
 after checking the copy's own version. Nothing here runs an upstream stage: at `autonomous`
 that is `run`'s job (D-132), so the refusals name `run`.
 """
@@ -23,6 +24,7 @@ import pandas as pd
 from core_modelling.artifacts import local_path, read_upstream, write_json, write_parquet
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.replay import Entry
+from core_modelling.config.schema import column_baselines
 from core_modelling.environment import EnvironmentConfig, feature_dir
 from core_modelling.ledger import (
     LEDGER_SCHEMA_VERSION,
@@ -52,14 +54,15 @@ NON_NEGATIVE_OBJECTIVES = ("tweedie", "poisson")
 
 @dataclass
 class Analysis:
-    """What the gate read: EDA's json and tables, Feature Checks' json, the ledger of the data
-    definition (every candidate's row), the two runs' tokens, `{stage: run_token}`, and their
-    `report.html` bytes, `{stage: bytes}`, read with the rest so the run keeps the reports of the
-    runs it read."""
+    """What the gate read: EDA's json and tables, Feature Checks' json and `findings` table, the
+    ledger of the data definition (every candidate's row), the two runs' tokens, `{stage:
+    run_token}`, and their `report.html` bytes, `{stage: bytes}`, read with the rest so the run
+    keeps the reports of the runs it read."""
 
     eda_meta: dict
     eda_tables: dict[str, pd.DataFrame]
     feature_checks_meta: dict
+    findings: pd.DataFrame
     ledger: pd.DataFrame
     tokens: dict[str, str]
     reports: dict[str, bytes]
@@ -80,12 +83,13 @@ def read_analysis(resolved: UseCaseConfig, env: EnvironmentConfig) -> Analysis:
             "training`, or notebooks 02 and 03 first"
         )
     eda_meta, eda_tables = read_upstream(env, resolved, "eda")
-    feature_checks_meta, _ = read_upstream(env, resolved, "feature_checks")
+    feature_checks_meta, checks_tables = read_upstream(env, resolved, "feature_checks")
     tokens = {"eda": eda_meta["run_token"], "feature_checks": feature_checks_meta["run_token"]}
     ddh = resolved.housekeeping["data_definition_hash"]
     ledger = read_ledger(feature_dir(env, resolved), ddh, tokens)
     reports = _read_reports(resolved, env)
-    analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, ledger, tokens, reports)
+    analysis = Analysis(eda_meta, eda_tables, feature_checks_meta, checks_tables["findings"],
+                        ledger, tokens, reports)  # fmt: skip
     check_analysis_columns(analysis)
     return analysis
 
@@ -103,17 +107,18 @@ def _read_reports(resolved: UseCaseConfig, env: EnvironmentConfig) -> dict[str, 
 
 
 def _copied_tables(analysis: Analysis) -> dict[str, pd.DataFrame]:
-    """The tables the run's copy is taken from, by `ANALYSIS_COLUMNS`' names: the ledger and EDA's
-    `ANALYSIS_TABLES`, whole."""
+    """The tables the run's copy is taken from, by `ANALYSIS_COLUMNS`' names: the ledger, Feature
+    Checks' findings and EDA's `ANALYSIS_TABLES`, whole."""
     return {
         "ledger": analysis.ledger,
+        "findings": analysis.findings,
         **{name: analysis.eda_tables[name] for name in ANALYSIS_TABLES},
     }
 
 
 def check_analysis_columns(analysis: Analysis) -> None:
-    """Fail loud, naming the table and the columns, when the ledger or one of EDA's tables lacks
-    a column of `ANALYSIS_COLUMNS`, the run's copy's frozen columns."""
+    """Fail loud, naming the table and the columns, when a table the copy is taken from lacks a
+    column of `ANALYSIS_COLUMNS`, the run's copy's frozen columns."""
     for name, table in _copied_tables(analysis).items():
         missing = [column for column in ANALYSIS_COLUMNS[name] if column not in table]
         if missing:
@@ -129,15 +134,13 @@ def feature_set(
 ) -> tuple[list[str], dict, list[dict]]:
     """`(the feature set in force, its log entry, the warning records)`.
 
-    The features are `resolve_features`' (candidates − lineage − unsupported − excluded − held).
-    The entry names the held, excluded and kept features with the numbers of the audit-log
-    entries that set them, `training.selection.protect`, and the count Feature Checks' run held.
-    A feature that run held and that now has no decision at all was released by a `revert`: a
-    warning (`held_features_in_training`), never a refusal; so is a protected feature out of
-    the feature set (`protected_feature_not_in_force`).
-    A constraint, a level order or a `protect` on a name that is no candidate fails loud, and so
-    does a feature named like a column Training adds (`check_reserved_names`).
-    """
+    The features are `resolve_features`' (candidates − lineage − unsupported − declared baseline
+    columns − excluded − held). The entry names those baseline columns, the held features, the
+    excluded and kept ones with the numbers of the audit-log entries that set them,
+    `training.selection.protect`, and the count Feature Checks' run held. A protected feature out of
+    the feature set is a warning (`protected_feature_not_in_force`), never a refusal. A constraint,
+    a level order or a `protect` on a name that is no candidate fails loud, and so does a feature
+    named like a column Training adds (`check_reserved_names`)."""
     ledger = analysis.ledger
     selection = resolved.training.selection
     features = resolve_features(ledger, resolved)
@@ -154,17 +157,15 @@ def feature_set(
         verdict: decided.index[decided["verdict"] == verdict].tolist()
         for verdict in ("held", "excluded", "kept")
     }
-    held_then = analysis.feature_checks_meta["held"]
-    released = [name for name in held_then if decided.loc[name, "verdict"] == "pass"]
     entry = {
         "step": "feature_set",
         "features": len(features),
+        "baselines": list(column_baselines(resolved).values()),
         "held": by_verdict["held"],
         "excluded": {name: int(decided.loc[name, "excluded"]) for name in by_verdict["excluded"]},
         "kept": {name: list(decided.loc[name, "kept"]) for name in by_verdict["kept"]},
         "protect": list(selection.protect),
-        "held_by_feature_checks": len(held_then),
-        "released": released,
+        "held_by_feature_checks": len(analysis.feature_checks_meta["held"]),
     }
     warnings = _protected_out_warnings(decided, features, protected_features(resolved))
     for setting, names in (
@@ -172,16 +173,6 @@ def feature_set(
         ("features.order", resolved.features.order),
     ):
         warnings += _setting_out_warnings(setting, decided, features, list(names))
-    if released:
-        warnings.append(build_warning(
-            "held_features_in_training",
-            f"{len(released)} features Feature Checks' run held are in training with no "
-            f"decision: {', '.join(released)}",
-            "a revert undid their flags, so no person has kept or excluded them",
-            "rerun feature_checks to hold them again, or record a `keep` or an `exclude` for "
-            "each in the audit log",
-            features=released,
-        ))  # fmt: skip
     return features, entry, warnings
 
 
@@ -201,7 +192,7 @@ def _way_back(setting: str) -> str:
     return (
         "per verdict: held, decide its open flag with a `keep` or an `exclude` in the audit log; "
         "excluded, an `include` in the audit log brings it back, or leave it out; auto_excluded "
-        f"(a lineage or unsupported column), remove the name from {setting}"
+        f"(a lineage, unsupported or declared baseline column), remove the name from {setting}"
     )
 
 
@@ -238,11 +229,27 @@ def _setting_out_warnings(
         "setting_feature_not_in_force",
         f"{setting} names the features {listed}, which are not in the feature set in force, "
         "so the setting is not applied to them",
-        "a feature held, excluded or unsupported stays out of training, and a setting on it "
-        "does nothing while it is out",
+        "a feature held, excluded, unsupported or declared a baseline stays out of training, and a "
+        "setting on it does nothing while it is out",
         _way_back(setting),
         setting=setting,
         verdicts=out,
+    )]  # fmt: skip
+
+
+def skipped_steps_warning(skipped: list[str]) -> list[dict]:
+    """The warning naming the Feature Checks steps switched off (`steps_skipped`) in the result
+    Training runs under: a step that is off raises no finding, so it holds no feature."""
+    if not skipped:
+        return []
+    return [build_warning(
+        "feature_checks_steps_off",
+        f"Feature Checks ran without its steps {', '.join(skipped)}",
+        "a step that is off flags nothing, so any feature it would have flagged is in training "
+        "without a person's decision",
+        "give the reason at the sign-off, or remove the null of `feature_checks.<step>` from the "
+        "config, rerun feature_checks and train again",
+        steps=skipped,
     )]  # fmt: skip
 
 
@@ -285,19 +292,19 @@ def check_target_range(train: pd.DataFrame, objective: str) -> None:
 def save_analysis(folder: str, analysis: Analysis, final: list[str]) -> None:
     """Write a run's own copy of what it needs from EDA and Feature Checks into `folder` (its
     `analysis/`, which must not exist), so an EDA rerun never changes the run (D-139 (b)): the
-    ledger rows of every candidate (the sign-off table lists the held and the excluded ones too)
-    and, for the `final` features, EDA's cells (the shares per period), its numeric bin edges and
+    ledger rows of every candidate (the sign-off table lists the held and the excluded ones too),
+    every finding Feature Checks raised (why a feature was held) and, for the `final` features,
+    EDA's cells (the shares per period), its numeric bin edges and
     its lift tables (`bins`, `levels`), each with exactly its `ANALYSIS_COLUMNS`
-    (`check_analysis_columns` names a missing one), and the two stages' reports byte for byte
+    (`read_analysis` checked they are there), and the two stages' reports byte for byte
     (`ANALYSIS_REPORTS`), which a registered version ships. `ANALYSIS_FILE` records the copy's
     own `analysis_copy_schema_version`, which a later reader checks, and as provenance the
     versions it is a copy of (EDA's stage version and the ledger's, as read) and the two
     runs' tokens."""
-    check_analysis_columns(analysis)
     target = local_path(folder)
     target.mkdir()
     for name, table in _copied_tables(analysis).items():
-        rows = table if name == "ledger" else table.loc[table["feature"].isin(final)]
+        rows = table.loc[table["feature"].isin(final)] if name in ANALYSIS_TABLES else table
         write_parquet(rows[list(ANALYSIS_COLUMNS[name])], target / f"{name}.parquet")
     for stage, name in ANALYSIS_REPORTS.items():
         (target / name).write_bytes(analysis.reports[stage])

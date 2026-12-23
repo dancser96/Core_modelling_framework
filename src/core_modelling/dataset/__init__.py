@@ -6,9 +6,9 @@ panel prepared for one config: eligibility, the candidates, the contract, the sp
 `eligibility.py` (who is in: the two lists, the SQL guard, the candidates), `split.py` (the
 client split, train-only sampling), `folds.py` (the train clients dealt to the CV folds, and
 their counts), `contract.py` (the contract checks), `frames.py` (the snapshot and `rows` for
-EDA, Training's `train`, Evaluation's `rows`, the kinds, the collect printout),
-`counts.py` (the Spark side of EDA's counts table: the compared periods, the edges and levels,
-the two passes, the client-constant shares, the population counts), `model_input.py` (the
+EDA, Training's `train`, Evaluation's `rows`, the compared periods, the population counts),
+`kinds.py` (the feature kinds), `collect.py` (the collect to the driver, its estimate and
+printout), `model_input.py` (the
 joined panel saved once for one or several use cases, prepared on read by each reader's config)
 and `scoring_rows.py` (a registered version's eligible feature rows at one period, read from the
 sources through the panel's own join, read side and eligibility, for Inference).

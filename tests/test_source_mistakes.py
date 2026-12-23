@@ -1,4 +1,5 @@
-"""Mistake tests: the acceptance list for the source guardrails (test_harness.md, To-do item 2).
+"""Mistake tests: the acceptance list for the source guardrails
+(test_harness.md "Merges and mistake tests").
 
 Each test takes the unit preset's clean feature-store extract (`fs_extract`), plants one mistake
 in it with pandas, writes it to parquet as a new logical source beside the mart and shows what

@@ -5,8 +5,11 @@ pooled, one window period. `scope_statistics` reads a scope's statistics, decidi
 whether the concordance can exist (D-035); its parts (`feature_se`, `concordance_direction`, the
 guards `unavailable_reason` and `cross_fit_unavailable`, `null_concordance`) are written once
 for EDA's ranking and Feature Checks, which also reads the guards on the lagged rows.
+`null_indicator_se` is the null concordance's own SE, for Feature Checks and Training.
 `encoding_prior_rows` gives the level encoding's prior on the window. Pure pandas and numpy.
 """
+
+import math
 
 import numpy as np
 import pandas as pd
@@ -16,28 +19,32 @@ from core_modelling.statistics.cells import (
     pool_periods,
     population_cells,
     shares,
+    support_by_bin,
     target_shares,
 )
 from core_modelling.statistics.concordance import (
     CROSS_FIT_SE_INFLATION,
+    SE_FLOOR,
     concordance_from_table,
     cross_fitted_concordance,
+    kendall_null_se,
 )
 from core_modelling.tasks import TASK_SPECS
 
 NULL_SHARE_RANGE = (0.005, 0.995)  # the missing shares for which EDA reads the null concordance
+# The level encoding's prior, in pseudo-events (regression: rows). Never `strata.min_events`,
+# the floor below which a number reads insufficient: moving it moves no concordance
+ENCODING_PRIOR = 50
 
 
-def encoding_prior_rows(
-    cells: pd.DataFrame, task: str, min_events: int, window_periods: list[str]
-) -> float:
-    """The level encoding's prior weight in rows, the task's `shrinkage_rows`: `min_events`
-    (`strata.min_events`) pseudo-events at the window's base rate (regression: `min_events`
-    rows). `cells` is the counts table; the base is the mean target of the population's
-    labelled cells over `window_periods` (`population_cells`)."""
+def encoding_prior_rows(cells: pd.DataFrame, task: str, window_periods: list[str]) -> float:
+    """The level encoding's prior weight in rows, the task's `shrinkage_rows`: `ENCODING_PRIOR`
+    pseudo-events at the window's base rate (regression: `ENCODING_PRIOR` rows). `cells` is the
+    counts table; the base is the mean target of the population's labelled cells over
+    `window_periods` (`population_cells`)."""
     labelled = pool_periods(population_cells(cells), window_periods).dropna(subset=["target_bin"])
     base = labelled["sum_y"].sum() / labelled["n"].sum()
-    return TASK_SPECS[task]["shrinkage_rows"](min_events, base)
+    return TASK_SPECS[task]["shrinkage_rows"](ENCODING_PRIOR, base)
 
 
 def scope_statistics(
@@ -47,7 +54,6 @@ def scope_statistics(
     task: str,
     window_periods: list[str],
     prior_rows: float,
-    exact: bool,
     clients: dict[str, float] | None,
 ) -> dict:
     """One feature's statistics over the `read` periods of its `cells` (the feature's counts
@@ -63,8 +69,8 @@ def scope_statistics(
       concordance keys are then NaN and `sign` 0.
 
     `clients` given, `read` is a window and the SE is on effective clients; None, `read` is one
-    period and the SE is on its own rows (one per client). `exact`: `eda.bins` is null;
-    `prior_rows`: `encoding_prior_rows`.
+    period and the SE is on its own rows (one per client). `prior_rows`:
+    `encoding_prior_rows`.
     """
     spec = TASK_SPECS[task]
     pooled = pool_periods(cells, read)
@@ -84,7 +90,7 @@ def scope_statistics(
         signed = cross_fitted_concordance(cells, window_periods, prior_rows, read=read)
         value = signed
     else:
-        signed = spec["cells_concordance"](pooled, exact, 1)
+        signed = spec["cells_concordance"](pooled, 1)
         value = max(signed, 1 - signed)
     se = feature_se(
         value, counts["events"], counts["non_events"], target_shares(pooled), kind, task, clients
@@ -158,6 +164,43 @@ def null_concordance(pooled: pd.DataFrame) -> float:
     if _labelled_target_bins(pooled, non_null=False) < 2:
         return np.nan
     return concordance_from_table(null_table(pooled))
+
+
+def null_indicator_se(
+    value: float, pooled: pd.DataFrame, clients: dict[str, float], task: str
+) -> float:
+    """The SE of a null indicator's concordance at `value`, on every labelled row of one
+    feature's pooled window cells in effective clients (`counts.window_clients`), floored at
+    `SE_FLOOR`. An indicator has two values, so most pairs are tied and its concordance varies
+    less than a feature's (`feature_se`)."""
+    table = null_table(pooled)
+    events = float(support_by_bin(pooled).sum())
+    support = TASK_SPECS[task]["client_support"](events, table.sum() - events, clients)
+    return max(NULL_SE_BY_TASK[task](value, table, *support), SE_FLOOR)
+
+
+def _binary_null_se(value: float, table: np.ndarray, events: float, non_events: float) -> float:
+    """`½ √(t1(1 − t1) / events + t0(1 − t0) / non_events)`: the concordance is
+    `½ + |t1 − t0| / 2`, t1 and t0 the null shares of the events and the non-events, taken here
+    where they give `value` at the table's own null share and direction."""
+    share, event_share = table[1].sum() / table.sum(), table[:, 1].sum() / table.sum()
+    null_shares = table[1] / table.sum(axis=0)  # the non-events', the events'
+    gap = (2 * value - 1) * (1 if null_shares[1] >= null_shares[0] else -1)
+    t1, t0 = np.clip([share + (1 - event_share) * gap, share - event_share * gap], 0, 1)
+    return math.sqrt(t1 * (1 - t1) / events + t0 * (1 - t0) / non_events) / 2
+
+
+def _regression_null_se(value: float, table: np.ndarray, events: float, non_events: float) -> float:
+    """Kendall's null SE (`kendall_null_se`, whatever the `value`) times `√(3p(1 − p))`, the ties
+    of an indicator with null share p."""
+    share = table[1].sum() / table.sum()
+    target_bin_shares = table.sum(axis=0) / table.sum()
+    return kendall_null_se(events + non_events, target_bin_shares) * math.sqrt(
+        3 * share * (1 - share)
+    )
+
+
+NULL_SE_BY_TASK = {"binary": _binary_null_se, "regression": _regression_null_se}
 
 
 def _labelled_target_bins(pooled: pd.DataFrame, non_null: bool) -> int:

@@ -3,8 +3,8 @@
 
 `build_views` turns the stored tables and the meta into the Stylers, figures and HTML blocks the
 report embeds and notebook 02 displays; `report_sections` arranges them as summary → core →
-extended → appendix; `eda_warnings` applies eda.md's six warning rules. `group_chart`,
-`strata_chart` and `boxes` are public because `explore.py` draws the same views.
+extended → appendix. The chart builders `explore.py` shares are `charts.py`'s and the warning
+rules `warnings.py`'s.
 Every estimate axis takes the task's `axis_format`; lift and concordance axes stay plain. What
 cannot be drawn is decided before drawing (no lift over a base that is not positive, no log axis
 over a non-positive whisker, T30); an empty section reads "Not available: <reason>" (D-035).
@@ -47,7 +47,7 @@ import plotly.graph_objects as go
 from pandas.io.formats.style import Styler
 
 from core_modelling.config.schema import UseCaseConfig
-from core_modelling.dataset.frames import GB, SNAPSHOT_CALLOUT
+from core_modelling.eda.charts import boxes, group_chart, strata_chart
 from core_modelling.eda.deep_dives import MIN_BIN_SUPPORT
 from core_modelling.eda.population import headline_formats
 from core_modelling.eda.profile import QUANTILES, TOP_LEVELS
@@ -70,10 +70,6 @@ CHOICE_NAMES = ["automation_level", "task", "decision", "slices", "period",
                 "eligibility_modelling", "candidate_count", "candidate_patterns", "kinds_summary",
                 "kind_overrides", "snapshot", "bins", "key_features", "strata", "pairwise_cap",
                 "replayed_to", "config_hash", "data_definition_hash"]  # fmt: skip
-ALL_CLIENTS = (
-    "EDA reads every client of the observation window: feature decisions taken from this report "
-    "have seen the labels of the clients that later form the test split."
-)
 
 
 def _group_table(groups: pd.DataFrame, task: str, caption: str, interval: bool = False) -> Styler:
@@ -146,25 +142,20 @@ def _summary_views(meta: dict, resolved: UseCaseConfig) -> dict:
     }
 
 
-def _how_to_read(
-    bins: int | None, estimate_noun: str, support_name: str, group_support: int
-) -> list[str]:
+def _how_to_read(bins: int, estimate_noun: str, support_name: str, group_support: int) -> list[str]:
     """The five how-to-read notes of a report that shows concordance, lift and intervals
     (reporting.md req. 8).
 
-    `bins` is `eda.bins`; with None every statistic is exact and the binning sentence is left
-    out. `estimate_noun` and `support_name` are the task's words for its estimate (`rate`,
-    `mean`) and its support; `group_support` is the support a key feature's group needs.
+    `bins` is `eda.bins`; `estimate_noun` and `support_name` are the task's words for its
+    estimate (`rate`, `mean`) and its support; `group_support` is the support a key feature's
+    group needs.
     """
     concordance = (
         "Concordance says how well a feature orders clients by the target: 0.5 is no better "
         "than chance, 1 a perfect ordering, whichever way round (the direction column says "
-        "which). For a yes/no target it is the AUC of that feature alone."
+        "which). For a yes/no target it is the AUC of that feature alone. Numerics are read on "
+        f"{bins} quantile bins; pairs inside one bin count half."
     )
-    if bins is not None:
-        concordance += (
-            f" Numerics are read on {bins} quantile bins; pairs inside one bin count half."
-        )
     notes = [
         concordance,
         f"Lift is a group's {estimate_noun} divided by the snapshot's base {estimate_noun}: 1 is "
@@ -293,7 +284,7 @@ def _concordance_row(name: str, tables: dict[str, pd.DataFrame], task: str) -> l
     """The per-period concordance, beside a numeric's boxes by target class when it has them;
     "Not available" with the periods' reasons when no period has one (D-035)."""
     quartiles = _rows_of(tables["quartiles"], name)
-    periods = _rows_of(tables["per_period"], name)
+    periods = _rows_of(tables["concordance_per_period"], name)
     if periods["concordance"].isna().all():
         reasons = periods.loc[periods["unavailable"] != "", "unavailable"]
         why = "; ".join(dict.fromkeys(reasons.str.removeprefix("not available: ")))
@@ -312,64 +303,6 @@ def _concordance_row(name: str, tables: dict[str, pd.DataFrame], task: str) -> l
     if isinstance(chart, str):
         return [by_class, chart]
     return [charts.side_by_side(by_class, chart)]
-
-
-def group_chart(groups: pd.DataFrame, name: str, base: float, task: str) -> go.Figure:
-    """Lift by group of a group table with its interval in lift units, or the estimate when no
-    lift exists over `base` (decided before drawing, D-035)."""
-    spec = TASK_SPECS[task]
-    if spec["lift_available"](base):
-        data = groups.assign(lift_low=groups["low"] / base, lift_high=groups["high"] / base)
-        return charts.lift_chart(data, "group", title=f"Lift by {name}", x_title=name)
-    noun = spec["estimate_noun"]
-    title = f"Target {noun} by {name}<br><sup>no lift: the base is not positive</sup>"
-    return charts.bar_with_intervals(groups, "group", title=title, x_title=name,
-                                     y_title=f"Target {noun}",
-                                     y_format=spec["axis_format"])  # fmt: skip
-
-
-def strata_chart(
-    part: pd.DataFrame,
-    name: str,
-    variable: str,
-    base: float,
-    task: str,
-    level_order: list | None = None,
-) -> go.Figure:
-    """One line per level of `variable` over a feature's groups (`part`: strata rows), in
-    `level_order` (its colours; default the table's order): the lift, or the estimate when no
-    lift exists over `base` (D-035); insufficient points greyed."""
-    spec = TASK_SPECS[task]
-    lift = spec["lift_available"](base)
-    return charts.grouped_lines(
-        part, "feature_group", "lift" if lift else "estimate", group="level",
-        reference=1.0 if lift else None, title=f"{name} by {variable}", x_title=name,
-        y_title=charts.LIFT_TITLE if lift else f"Target {spec['estimate_noun']}",
-        legend_title=variable, group_order=level_order,
-        y_format=None if lift else spec["axis_format"],
-    )  # fmt: skip
-
-
-def boxes(
-    quartiles: pd.DataFrame,
-    group: str,
-    title: str,
-    x_title: str,
-    y_title: str,
-    by_target_class: bool = False,
-) -> go.Figure:
-    """Box plots from quartiles, on a log axis only when skewed above 2 with every whisker
-    positive (decided before drawing: a zero would be clamped silently, T30); with
-    `by_target_class` the groups take the target classes' colours. An empty table fails naming
-    the chart."""
-    if quartiles.empty:
-        raise ValueError(f"boxes: no quartiles to draw for {title!r}")
-    log = bool(quartiles["skew"].iloc[0] > 2 and (quartiles["lower_whisker"] > 0).all())
-    return charts.box_from_quartiles(
-        quartiles, group, lower="lower_whisker", upper="upper_whisker", title=title,
-        x_title=x_title, y_title=y_title + (" (log axis)" if log else ""), log=log,
-        by_target_class=by_target_class,
-    )  # fmt: skip
 
 
 def _stratum_pivot(
@@ -506,13 +439,15 @@ def _represented_view(
 
 def _slices_views(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict:
     """The decision paragraph (`decision_note`), and the key features at the slices with their
-    capture curve (`slices`), "Not available" without a key feature (D-035)."""
+    capture curve (`slices`), "Not available" without a slice or a key feature (D-035)."""
     snapshot = tables["population"].set_index("period").loc[meta["snapshot_period"]]
-    rows, support = int(snapshot["known_target"]), int(snapshot["positive_events"])
+    rows, support = int(snapshot["known_target"]), int(snapshot["positive_rows"])
     note = _decision_paragraph(resolved, rows, support, meta["snapshot_base"])
     slices = tables["slices"]
     if slices.empty:
-        return {"decision_note": note, "slices": [blocks.not_available("no key feature")]}
+        no_slice = "no slice configured, or every count is above the labelled snapshot rows"
+        reason = "no key feature" if meta["slices"] else no_slice
+        return {"decision_note": note, "slices": [blocks.not_available(reason)]}
     curve = _capture_chart(tables["capture_curve"], slices, resolved.task)
     return {"decision_note": note, "slices": [_slices_table(slices, resolved, rows), curve]}
 
@@ -669,53 +604,13 @@ def _appendix_views(
     times = meta["timings"]
     seconds = {**times["seconds"], "association (within statistics)": times["association_seconds"]}
     kinds_caption = "Kinds from the schema (override: features.kinds) and each column's source"
-    estimate = times["cells_estimate"]  # null unless eda.bins is null (exact statistics)
-    estimated = "" if estimate is None else f" ({estimate:,} estimated before the passes)"
-    timed = (f"Seconds per phase; {times['cells']:,} cells counted{estimated}, "
-             f"{times['numeric_null_masks']:,} distinct numeric null masks")  # fmt: skip
+    timed = f"Seconds per phase; {times['cells']:,} cells counted"
     return {
         "kinds": style_table(kinds, caption=kinds_caption),
         "ledger": style_table(ledger, column_formats(ledger, resolved.task), caption="The ledger"),
         "collect": style_table(collect, counts, caption="Collected frames (bytes)"),
         **blocks.appendix(resolved, decisions, seconds, timed),
     }
-
-
-def eda_warnings(
-    tables: dict[str, pd.DataFrame], log: list[dict], resolved: UseCaseConfig, snapshot: str
-) -> list[str]:
-    """The warnings, one per rule that applies, in eda.md's order: few events (the snapshot's,
-    and the window's converting clients and positive rows), a thin window period, a thin stratum
-    level, the contract's null callout, the snapshot collect above its budget, and always the
-    all-client warning (D-030)."""
-    spec, min_events = TASK_SPECS[resolved.task], resolved.strata.min_events
-    support = spec["support_name"]
-    events = tables["population"].set_index("period").loc[snapshot, "positive_events"]
-    per_period = tables["target_per_period"]
-    window = per_period.set_index("period").loc["all"]  # `support`: the distinct clients
-    items = [spec["events_warning"](int(events), int(window["support"]),
-                                    int(window["positive_rows"]))]  # fmt: skip
-    thin = per_period.loc[per_period["insufficient"] & (per_period["period"] != "all"), "period"]
-    if not thin.empty:
-        items.append(
-            f"The window periods {', '.join(thin)} hold fewer than strata.min_events = "
-            f"{min_events} {support}: their per-period statistics are insufficient."
-        )
-    strata = tables["strata"]
-    rare = strata.loc[strata["feature"].isna() & strata["insufficient"]]
-    if not rare.empty:
-        levels = ", ".join(rare["variable"] + " = " + rare["level"].astype(str))
-        items.append(f"Stratum levels below strata.min_events = {min_events} {support}: {levels}.")
-    items += [entry["callout"] for entry in log if entry.get("check") == "null_in_window"]
-    for entry in log:
-        if entry["step"] == "collect" and entry["estimate_bytes"] > entry["budget_bytes"]:
-            items.append(
-                f"The snapshot collect, about {entry['estimate_bytes'] / GB:.2f} GB at "
-                f"the conversion peak, is above the collect budget of "
-                f"{entry['budget_bytes'] / GB:.2f} GB: {SNAPSHOT_CALLOUT}."
-            )
-    # The events rule and a contract entry without a callout give None: that rule does not apply.
-    return [item for item in items if item] + [ALL_CLIENTS]
 
 
 def _nested(views: dict[str, list], reason: str) -> list:

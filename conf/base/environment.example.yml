@@ -42,8 +42,8 @@ sources:                     # logical name (as the use-case config says it) →
   # A feature_store format arrives with OD-26; until then it is refused at load:
   # retail_features:    {format: feature_store}
 collect_budget_gb: 1.5       # above this estimated size, collecting a frame to pandas prints the callout
-threads: null                # the model libraries' threads in Training; null: every core of the
-                             # machine. On a shared node set the cores the run is given
+threads: null                # the model libraries' threads in Training and Evaluation; null: every
+                             # core of the machine. On a shared node set the cores the run is given
 scores:
   id_column: cif_id          # the name of the client id column in the published scores table
   source: null               # the value written in the scores table's source column; null: none
@@ -54,7 +54,11 @@ theme: null                  # the report theme is not built yet: leave null (a 
 # spark:
 #   master: "local[<cores>]"
 #   driver_memory: <memory>g
+#   shuffle_partitions: <two to three times the cores>
+#   time_zone: <Region/City>                           # the zone the sources' timestamps were written in: a
+#                                                      # period column at local midnight is refused under another
 #   extra:
+#     spark.sql.catalogImplementation: hive            # needed to find a source of format table
 #     spark.driver.maxResultSize: <size>g              # the largest result one collect may bring back
 #     spark.driver.extraJavaOptions: "-Xss<size>m"     # the driver's Java option, e.g. its stack size
 # roots:

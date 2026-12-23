@@ -155,7 +155,9 @@ def init_use_case(folder: str, config: str, entity: str | None = None) -> list[s
     written = []
     for target, text in files:
         if target.exists():
-            print(f"skipped, exists: {target}")
+            # its CONFIG is another one's when this is a second config in the folder (D-006)
+            keeps = " (it still names the config it was written for)"
+            print(f"skipped, exists: {target}{keeps if target.suffix == '.ipynb' else ''}")
             continue
         target.write_text(text, encoding="utf-8")
         written.append(str(target))

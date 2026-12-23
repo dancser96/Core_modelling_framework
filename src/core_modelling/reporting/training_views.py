@@ -22,7 +22,7 @@ from core_modelling.config.identities import short
 from core_modelling.config.replay import Entry
 from core_modelling.reporting import blocks
 from core_modelling.reporting.charts import apply_theme
-from core_modelling.reporting.explain_charts import beeswarm, importance_bar
+from core_modelling.reporting.explain_charts import TRAIN_PART, beeswarm, importance_bar
 from core_modelling.reporting.formats import COUNT, SHARE, finding_number, plain_number
 from core_modelling.reporting.html import paragraph, style_table
 from core_modelling.reporting.theme import THEME
@@ -225,7 +225,7 @@ def _binary_line(chosen: pd.Series) -> str:
         f"The bundle's calibration: {chosen['method']}. True rate "
         f"{_number(chosen['true_rate'], '{:.2%}')}, sampled rate "
         f"{_number(chosen['sampled_rate'], '{:.2%}')}, offset {_number(chosen['offset'], '{:.4f}')}"
-        " (zero without sampling and under client_sample)."
+        " (zero without sampling)."
     )
 
 
@@ -331,7 +331,7 @@ def signoff_view(signoff: pd.DataFrame, signed: Entry | None) -> dict:
     else:
         status = paragraph(
             f"This feature list is signed off by entry #{signed.seq} ({signed.by.id}, "
-            f"{signed.time}), which covers feature signature {short(signed.signature)}: "
+            f"{signed.time}), which covers feature signature {short(signed.feature_signature)}: "
             f"{signed.reason}"
         )
     return {
@@ -408,7 +408,7 @@ def training_views(
         },
         "signoff": signoff_view(tables["signoff"], signed),
         "explanation": {
-            "importance": importance_bar(contributions),
+            "importance": importance_bar(contributions, part=TRAIN_PART),
             "beeswarm": beeswarm(contributions, sample[final]),
         },
     }

@@ -9,7 +9,7 @@ numeric by value in the raw sign of its snapshot concordance (`ordered_numeric_b
 categorical per client fold by the level encoding fitted on the other folds, the concordance's
 own (`ordered_categorical_bins`), since an order fitted on the same clients' other periods
 flatters a null code as it did the concordance (D-135). The cut at the slices is
-`statistics/capture.py`'s (`capture_table`, and `capture_curve` on `SLICE_GRID`); `slice_tables`
+`capture.py`'s (`capture_table`, and `capture_curve` on `SLICE_GRID`); `slice_tables`
 stacks both over the key features, a slice greyed below `MIN_BIN_SUPPORT` support.
 
 The view is in sample and descriptive: the key features and a numeric's direction are read on
@@ -22,12 +22,12 @@ import numpy as np
 import pandas as pd
 
 from core_modelling.config import UseCaseConfig
+from core_modelling.eda.capture import SUMMED, capture_curve, capture_table
 from core_modelling.eda.deep_dives import MIN_BIN_SUPPORT
 from core_modelling.eda.ranking import list_key_features
-from core_modelling.statistics.capture import SUMMED, capture_curve, capture_table
 from core_modelling.statistics.cells import pool_periods, population_cells, support_by_bin
 from core_modelling.statistics.concordance import fold_encodings
-from core_modelling.tasks import TASK_SPECS
+from core_modelling.tasks import lift_available
 
 SLICE_GRID = np.arange(1, 101) / 100  # the curve's shares of rows, 1% … 100%
 RANDOM = "random"  # the curve's diagonal group: a random list captures its share
@@ -120,7 +120,7 @@ def _capture_unavailable(labelled: pd.DataFrame, base: float, task: str) -> str:
     """Why no capture exists, decided once from the snapshot's labelled cells: no positive base
     (`NO_BASE`), or a target bin summing below 0 (`SIGNED`: an amount that can be negative has
     no share to capture, lift stays); '' when it can."""
-    if not TASK_SPECS[task]["lift_available"](base):
+    if not lift_available(base):
         return NO_BASE
     if (labelled.groupby("target_bin")["sum_y"].sum() < 0).any():
         return SIGNED

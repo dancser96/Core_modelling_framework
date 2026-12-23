@@ -33,8 +33,8 @@ from core_modelling.artifacts import (
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import resolved_input_hash
 from core_modelling.dataset import Frames
-from core_modelling.dataset.counts import bin_edges
 from core_modelling.eda import compare_sides, lift_by_group, pivot_target, rate_by_period
+from core_modelling.eda.counts import bin_edges
 from core_modelling.eda.deep_dives import (
     dive_group_count,
     group_table,
@@ -48,8 +48,9 @@ from core_modelling.eda.run import (
     _dive_columns,
     _dive_tables,
     _write,
+    run_eda,
 )
-from core_modelling.environment import EnvironmentConfig, feature_dir
+from core_modelling.environment import EnvironmentConfig, Roots, feature_dir
 from core_modelling.ledger import COLUMNS_BY_STAGE, read_ledger
 from core_modelling.periods import period_spec
 from core_modelling.tasks import TASK_SPECS
@@ -57,7 +58,7 @@ from core_modelling.tasks import TASK_SPECS
 SETTINGS = SETTINGS_PATHS_BY_STAGE["eda"]
 TABLES = {"cells", "edges", "client_constant", "population", "funnel", "sources",
           "target_per_period", "ranking", "correlation", "slices", "capture_curve", "profile",
-          "bins", "levels", "quartiles", "per_period", "strata", "reference_groups",
+          "bins", "levels", "quartiles", "strata", "reference_groups",
           "concordance_per_period"}  # fmt: skip
 # The report's sections and subsections in order (a deep dive's and a tag's names between).
 HEADINGS = ["Summary", "Choices", "How to read", "Headline", "Warnings", "Core",
@@ -145,10 +146,9 @@ def test_the_report_has_plotly_once_and_every_section(result: StageResult) -> No
     assert [h for h in headings if h in HEADINGS] == HEADINGS and "Strata pivots" not in headings
     assert set(result.views["deep_dives"]) == set(result.meta["key_features"]) <= set(headings)
     assert isinstance(result.views["timings"], Styler)
-    # with eda.bins set the cells are counted, never estimated (the estimate is one more scan)
     timings = result.meta["timings"]
-    assert timings["cells"] == len(result.tables["cells"]) and timings["cells_estimate"] is None
-    assert f"{timings['cells']:,} cells counted," in text
+    assert timings["cells"] == len(result.tables["cells"])
+    assert f"{timings['cells']:,} cells counted" in text
     print(f"{result.config.task} report: {Path(result.paths['report.html']).stat().st_size:,} B")
 
 
@@ -188,13 +188,49 @@ def test_target_boxes_share_the_deep_dives_groups(eda_regression: StageResult) -
     )
 
 
-def test_a_stratum_named_like_a_framework_column_is_refused(
-    eda_frames: Frames, variant: Callable[..., UseCaseConfig]
+def test_the_named_columns_are_checked_against_the_kinds(
+    variant: Callable[..., UseCaseConfig],
 ) -> None:
-    """A stratum `target` is refused on the collected snapshot, with the `source_<name>` hint."""
-    cfg = variant(data={"model_input": None}, strata={"variables": ["segment", "target"]})
-    with pytest.raises(ValueError, match="'source_target'"):
-        _check_frame_names(cfg, eda_frames)
+    """A stratum or a listed key feature that is no supported candidate (here `target`, a column
+    the framework adds, and a misspelt name) is refused naming its field; a modelling tag as a
+    stratum is refused (constant on the eligible rows); so is a numeric stratum above
+    strata.max_levels values, the message naming the ways out the config has."""
+    snapshot = pd.DataFrame({"income": range(100), "segment": "a", "holders": 1, "target": 0})
+    kinds = {"income": "numeric", "segment": "categorical"}
+    frames = Frames(snapshot, None, None, [], {"kinds": kinds, "tags": ["holders"]})
+    cases = [
+        (["segment", "target"], [], r"strata\.variables: 'target'"),
+        (["segment"], ["incme"], r"eda\.key_features\.include: 'incme' \(closest: 'income'\)"),
+        (["segment", "holders"], [], r"the modelling tags \['holders'\]"),
+        (["income"], [], r"(?s)the numeric strata \{'income': 100\}.*max_levels.*features\.kinds"),
+    ]
+    for variables, include, message in cases:
+        cfg = variant(strata={"variables": variables}, eda={"key_features": {"include": include}})
+        with pytest.raises(ValueError, match=message):
+            _check_frame_names(cfg, frames)
+    _check_frame_names(variant(strata={"variables": ["segment"]}), frames)
+
+
+def test_a_log_without_the_compared_periods_is_refused(in_memory: UseCaseConfig) -> None:
+    """The frames' log must carry the `compared_periods` entry; without it the error names it."""
+    with pytest.raises(ValueError, match="no `compared_periods` entry"):
+        _compared_periods(in_memory, [])
+
+
+def test_a_leftover_folder_is_refused_before_any_work(
+    in_memory: UseCaseConfig, tmp_path: Path
+) -> None:
+    """A folder a killed session left beside `eda/` stops EDA before Spark is touched (there is
+    no session here) and before Feature Checks' folder is removed."""
+    env = EnvironmentConfig(
+        schema_version=1, entity=in_memory.entity, roots=Roots(data=str(tmp_path))
+    )
+    checks = Path(feature_dir(env, in_memory, "feature_checks"))
+    checks.mkdir(parents=True)
+    (checks.parent / "eda.tmp-dead").mkdir()
+    with pytest.raises(ValueError, match="left from an earlier write"):
+        run_eda(in_memory, env, None)
+    assert checks.is_dir()
 
 
 def test_a_changed_validation_period_makes_eda_stale(
@@ -212,42 +248,16 @@ def test_a_changed_validation_period_makes_eda_stale(
         check_upstream(meta, moved, eda_env)
 
 
-def test_a_numeric_stratum_outside_the_candidates_is_checked(eda_regression: StageResult) -> None:
-    """A stratum without a kind (here `income` with its kind taken away) is judged numeric by its
-    dtype and refused above strata.max_levels values; a modelling tag as a stratum is refused
-    (constant on the eligible rows); a log without the `compared_periods` entry fails naming
-    it."""
-    kinds = {name: kind for name, kind in eda_regression.meta["kinds"].items() if name != "income"}
-    meta = {"kinds": kinds, "tags": ["holders"]}
-    frames = Frames(eda_regression.frame, None, None, [], meta)
-    strata = eda_regression.config.strata.model_copy(update={"variables": ["income"]})
-    cfg = eda_regression.config.model_copy(update={"strata": strata})
-    with pytest.raises(ValueError, match=r"the numeric strata \{'income'"):
-        _check_frame_names(cfg, frames)
-    strata = eda_regression.config.strata.model_copy(update={"variables": ["segment", "holders"]})
-    cfg = eda_regression.config.model_copy(update={"strata": strata})
-    with pytest.raises(ValueError, match=r"the modelling tags \['holders'\]"):
-        _check_frame_names(cfg, frames)
-    with pytest.raises(ValueError, match="no `compared_periods` entry"):
-        _compared_periods(eda_regression.config, [])
-
-
 def test_dive_tables_keep_their_columns(result: StageResult) -> None:
     """The stacked deep-dive tables hold exactly the task's columns (the group tables its
     summary columns, an amount target its boxes per group too), and without a key feature they
-    are empty with those columns. The per-period dive is the key features' rows of
-    `concordance_per_period`, which holds every ranked candidate in every window period."""
+    are empty with those columns. `concordance_per_period` holds every ranked candidate in every
+    window period."""
     columns = _dive_columns(result.config.task)
     for name, names in columns.items():
         assert result.tables[name].columns.tolist() == names, name
     every, periods = result.tables["concordance_per_period"], result.meta["compared_periods"]
-    assert every.columns.tolist() == columns["per_period"]
     assert len(every) == len(result.tables["ranking"]) * len(periods["window"])
-    keys = every.loc[every["feature"].isin(list(result.meta["key_features"]))]
-    by_row = ["feature", "period"]  # the dives follow the key features' order, listed first
-    dives = result.tables["per_period"].sort_values(by_row).reset_index(drop=True)
-    keys = keys.sort_values(by_row).reset_index(drop=True)
-    pd.testing.assert_frame_equal(keys, dives, check_like=True)
     empty = _dive_tables([], result.config.task)
     assert set(empty) == set(columns)
     assert all(table.empty and table.columns.tolist() == columns[name]

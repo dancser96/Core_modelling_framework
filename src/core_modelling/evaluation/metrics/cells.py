@@ -1,15 +1,11 @@
 """The score cells in Spark: the one aggregate every Evaluation metric reads, summed from the
 scores table (evaluation.md → "Score cells").
 
-`score_edges` cuts one scorer's bins once over every scored row with a known target, at
-`bin_quantiles`' probabilities (the task's `score_grid`; a regression target's bins as
-`tasks.TASK_SPECS` cuts them); `score_cells` then sums the rows into
+`target_edges` cuts a regression target's bins once per evaluation and `score_edges` one scorer's
+once over every scored row with a known target; `score_cells` then sums the rows into
 `statistics/score_cells.py`'s cells, replicate 0 as the rows are and 1 to R weighted by
-`client_weights`, a stratum's levels capped first as EDA caps them (`stratum_labels`). Each
-row's weights are exploded and summed in one `groupBy`, whose partial aggregation collapses the
-exploded rows inside each partition, so the shuffle carries cells, not rows (the counts table's
-pattern): pure Spark SQL, nothing Python-side on the executors and no weight array through
-Arrow. Only the cells reach the driver.
+`client_weights`. The weights are exploded and summed in one `groupBy`, so the shuffle carries
+cells, not rows, nothing runs Python on the executors and only the cells reach the driver.
 """
 
 import math
@@ -22,8 +18,9 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, FloatType
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.dataset.counts import NULL_BIN, OTHER, cap_levels
+from core_modelling.config.schema import DEVIANCE_METRICS, LOG_LINK_OBJECTIVES
 from core_modelling.periods import period_spec
+from core_modelling.statistics.levels import NULL_BIN, OTHER, cap_levels
 from core_modelling.statistics.losses import TWEEDIE_METRIC_POWER
 from core_modelling.statistics.metrics import NAN
 from core_modelling.statistics.score_cells import (
@@ -34,7 +31,7 @@ from core_modelling.statistics.score_cells import (
     PROBABILITY_CLIP,
     quantile_passes,
 )
-from core_modelling.tasks import TASK_SPECS, ZERO_BIN_EDGES
+from core_modelling.tasks import TAIL_START, TASK_SPECS, ZERO_BIN_EDGES
 
 WEIGHT_SALT = "client_bootstrap"  # fixed, so two runs on the same rows share the weights
 UNIFORM_BITS = 53  # a double holds a uniform of this many random bits exactly
@@ -52,10 +49,8 @@ QUANTILE_ERROR = 1e-4
 def client_weights(client: Column, replicates: int, salt: str) -> Column:
     """The client's bootstrap weights as `array<int>`: element r − 1 is replicate r's Poisson(1)
     weight, drawn from `xxhash64(client, r, salt)` (`_uniform`) through the inverse CDF
-    (`_poisson_weight`). Two `transform`s over `sequence(1, replicates)`, so the plan holds one
-    hash and one sum of 17 comparisons whatever the replicate count, and each element's hash is
-    computed once. Column expressions only, so a client's rows share each weight and the
-    weights repeat on every run and machine that hashes the same client."""
+    (`_poisson_weight`). Column expressions only, so a client's rows share each weight and the
+    weights repeat on every run and machine. Two `transform`s, so each hash is computed once."""
     if replicates < 1:
         raise ValueError(f"client_weights: replicates must be at least 1, got {replicates}")
     replicate = F.sequence(F.lit(1), F.lit(replicates))
@@ -74,45 +69,60 @@ def _uniform(client: Column, replicate: Column, salt: str) -> Column:
 
 def _poisson_weight(uniform: Column) -> Column:
     """The Poisson(1) inverse CDF of `uniform`, as scipy's `poisson.ppf`: the count of
-    `POISSON_CDF`'s thresholds below u, a sum of `POISSON_MAX` (17) comparisons, which is the
-    smallest k with P(X ≤ k) ≥ u, at most `POISSON_MAX`."""
+    `POISSON_CDF`'s thresholds below u, the smallest k with P(X ≤ k) ≥ u."""
     terms = [(uniform > float(threshold)).cast("int") for threshold in POISSON_CDF]
     return sum(terms[1:], start=terms[0])
 
 
+def loss_unavailable(cfg: UseCaseConfig, objective: str) -> str | None:
+    """Why the decision's metric cannot be computed for a model trained under `objective` (D-035),
+    without "not available: ", else None: a deviance needs positive predictions, which only a log
+    link guarantees. The config refuses the pair for its own objective, so only a run trained
+    under another config meets it."""
+    metric = cfg.decision.metric
+    if metric in DEVIANCE_METRICS and objective not in LOG_LINK_OBJECTIVES:
+        return (f"the {metric} needs positive predictions, which the run's {objective!r} "
+                "objective does not guarantee")  # fmt: skip
+    return None
+
+
 def scorer_loss(cfg: UseCaseConfig, objective: str) -> str | None:
     """The row loss (`ROW_LOSSES`) of the model's score and of a baseline that predicts like it:
-    the decision's metric when it is one, else the objective's (the log loss for binary, a
-    deviance under Tweedie or Poisson), else None. `objective` is the run's, from its
-    `run.json`, not the config's: a run named for Evaluation or `compare_runs` may have been
-    trained under another. The Tweedie deviance is at the metric's constant power, never the
-    objective's."""
+    the decision's metric when it is one (None when `loss_unavailable` says why it cannot be), else
+    the objective's (`objective_losses`), else None. `objective` is the run's, from its
+    `run.json`, not the config's, which may be another."""
     if cfg.decision.metric in ROW_LOSSES:
-        return cfg.decision.metric
+        return None if loss_unavailable(cfg, objective) else cfg.decision.metric
     return TASK_SPECS[cfg.task]["objective_losses"].get(objective)
 
 
-def score_edges(
-    scores: DataFrame, cfg: UseCaseConfig, column: str = "score"
-) -> dict[str, np.ndarray | None]:
-    """One scorer's bin edges, cut once over the scored rows with a known target (`scores` as
-    the caller passes them) so each `by` shares them:
-    `score` the quantiles at `bin_quantiles`, `strata` every `strata_step`-th of them, so a
-    stratum's bin is whole score bins, `target` the task's target bins as EDA cuts them from
-    `SKETCH_POINTS` quantiles (`target_bins`: None for a 0/1 target, its own bin). One Spark
-    job over `column` and `target` takes the body's quantiles (`quantile_passes`); a task with
-    a tail (the top 1% for both tasks) takes the tail's in a second, over the rows at or above
-    the body's last edge. A value that fills a bin becomes its own bin (`quantile_edges`' mass
-    point), so the edges ascend strictly. When the body's last edge sits on a block of tied
-    scores, the whole block joins the tail and its bins widen by the block's share: valid, only
-    coarser."""
+def target_edges(scores: DataFrame, cfg: UseCaseConfig) -> np.ndarray | None:
+    """The target's bin edges, as EDA cuts them (`target_bins`) from `SKETCH_POINTS` quantiles over
+    the scored rows with a known target, in one Spark job; None, without a job, for a task whose
+    target is its own bin (`bins_target` False: 0/1)."""
     spec = TASK_SPECS[cfg.task]
-    body, tail = quantile_passes(spec["score_grid"], spec["tail_start"])
-    sketch = [(i + 0.5) / SKETCH_POINTS for i in range(SKETCH_POINTS)]
-    quantiles = scores.approxQuantile([column, "target"], [*body, *sketch], QUANTILE_ERROR)
-    score_values, target_values = (np.asarray(values, dtype=float) for values in quantiles)
-    score_cuts, target_sketch = score_values[: body.size], target_values[body.size :]
-    _check_quantiles({column: score_cuts, "target": target_sketch})
+    if not spec["bins_target"]:
+        return None
+    points = [(i + 0.5) / SKETCH_POINTS for i in range(SKETCH_POINTS)]
+    sketch = np.asarray(scores.approxQuantile("target", points, QUANTILE_ERROR), dtype=float)
+    _check_quantiles({"target": sketch})
+    return spec["target_bins"](sketch)
+
+
+def score_edges(
+    scores: DataFrame, cfg: UseCaseConfig, target: np.ndarray | None, column: str = "score"
+) -> dict[str, np.ndarray | None]:
+    """One scorer's bin edges over the scored rows with a known target, so each `by` shares them:
+    `score` the quantiles at `bin_quantiles`, `strata` every `strata_step`-th of them, so a
+    stratum's bin is whole score bins, `target` the edges `target_edges` cut.
+
+    One Spark job takes the body's quantiles (`quantile_passes`), a second the tail's, over the
+    rows at or above the body's last edge. When that edge sits on a block of tied scores, the
+    whole block joins the tail and its bins widen by the block's share: valid, only coarser."""
+    spec = TASK_SPECS[cfg.task]
+    body, tail = quantile_passes(spec["score_grid"], TAIL_START)
+    score_cuts = np.asarray(scores.approxQuantile(column, body.tolist(), QUANTILE_ERROR), float)
+    _check_quantiles({column: score_cuts})
     if tail.size:
         top = scores.where(F.col(column) >= float(score_cuts[-1]))
         top_cuts = np.asarray(top.approxQuantile(column, tail.tolist(), QUANTILE_ERROR), float)
@@ -122,7 +132,7 @@ def score_edges(
     return {
         "score": _distinct_edges(score_cuts),
         "strata": _distinct_edges(score_cuts[step - 1 :: step]),
-        "target": spec["target_bins"](target_sketch, False),
+        "target": target,
     }
 
 
@@ -150,34 +160,32 @@ def score_cells(
     *,
     loss: str | None,
     column: str = "score",
+    parts: tuple[str, ...] = PARTS,
 ) -> pd.DataFrame:
     """The score cells of one scorer (`column`: `score`, or a baseline's column), collected.
 
     Receives the scores table (one row per client, period and part) and `score_edges`' edges;
-    `by` names columns of it: `[]`, `["split"]` or a stratum. The caller asks for `["split"]`
-    only and derives the `all` cells with `pool_cells(cells, "split")`, one Spark pass fewer.
-    A `by` holding one of `strata.variables` makes stratum cells: the `strata` edges, the
-    levels capped as EDA caps them before the aggregate (`stratum_labels`), and a regression
-    target cut at EDA's zero bin only (`ZERO_BIN_EDGES`): the zero bin and one bin of the
-    positive targets (a third bin holds negative ones, if any), so a level's `events` count
-    right, while 20 target bins would outgrow the driver at bank size and the strata table reads
-    no concordance per level; a 0/1 target keeps its two. `loss` is the scorer's row
-    loss (`scorer_loss(cfg, objective)`, or None for a scorer that predicts nothing, the single
-    feature): `loss_sum` and `link_sum` are null without it.
+    `by` names columns of it: `[]`, `["split"]` (whose `all` cells are `pool_cells(cells)`,
+    one Spark pass fewer) or a stratum. A stratum reads the `strata` edges, its levels
+    capped (`stratum_labels`), and a regression target only `ZERO_BIN_EDGES`: a level's `events`
+    count right, while 20 target bins would outgrow the driver at bank size. `loss` is the
+    scorer's row loss (`scorer_loss`); None leaves `loss_sum` and `link_sum` null.
 
     Returns one row per non-empty cell and replicate, 0 to `evaluation.intervals.replicates`:
     `part, period` (its label), `by`'s columns, `score_bin, target_bin, replicate`, `CELL_SUMS`
-    and `CELL_EXTREMES`, sorted by replicate, then the keys. A part without rows, a null or
+    and `CELL_EXTREMES`, sorted by replicate, then the keys. One of `parts` without rows, a null or
     NaN score, or a row outside its loss's domain fails loud, naming it.
     """
-    _check_request(scores, by, column, loss)
+    reserved = [name for name in by if name in {*CELL_KEYS, "replicate"}]
+    if reserved:  # a stratum's name comes from the config
+        raise ValueError(f"score_cells: by names the cell keys {reserved}")
     strata = [name for name in by if name in cfg.strata.variables]
-    bin_edges, target_edges = edges["score"], edges["target"]
+    bin_edges, target_cuts = edges["score"], edges["target"]
     if strata:
         bin_edges = edges["strata"]
-        target_edges = None if target_edges is None else ZERO_BIN_EDGES
+        target_cuts = None if target_cuts is None else ZERO_BIN_EDGES
     capped, other_rows = _capped_strata(scores, strata, cfg.strata.max_levels)
-    binned = _binned(capped, column, bin_edges, target_edges)
+    binned = _binned(capped, column, bin_edges, target_cuts)
     keys = [*CELL_KEYS[:2], *by, *CELL_KEYS[2:]]  # `by`'s columns follow `period`
     replicates = cfg.evaluation.intervals.replicates
     weights = F.concat(  # replicate 0 first, every row at weight 1
@@ -198,7 +206,7 @@ def score_cells(
         F.max("scorer").alias("score_max"),
     )
     cells = aggregated.toPandas()
-    _check_cells(cells, column, loss, bin_edges.size)
+    _check_cells(cells, column, loss, bin_edges.size, parts)
     _check_other(cells, other_rows)
     cells["period"] = cells["period"].map(period_spec(cfg).label)
     ordered = cells[[*keys, "replicate", *CELL_SUMS, *CELL_EXTREMES]]
@@ -208,12 +216,10 @@ def score_cells(
 def reference_score_counts(
     scores: DataFrame, cfg: UseCaseConfig, edges: dict[str, np.ndarray | None]
 ) -> pd.DataFrame:
-    """The drift reference's score side, collected: the test part's rows per period (its
-    label) and score bin on the model's `score` edges, with each bin's lowest and highest
-    score, `period, score_bin, rows, score_min, score_max`. Unlike the cells it counts every
-    scored test row, a null target included, so it describes the population Inference scores;
-    one Spark aggregate, no replicate. A null or NaN score fails loud, as in the cells, which
-    never see the null-target rows."""
+    """The drift reference's score side, collected: the test part's rows per period (its label) and
+    score bin on the model's `score` edges, with each bin's extremes: `period, score_bin, rows,
+    score_min, score_max`. Unlike the cells it counts a null target too, so it describes the
+    population Inference scores. A null or NaN score fails loud."""
     test = scores.where(F.col("part") == "test")
     binned = _bucketized(test, {"score_bin": ("score", edges["score"])})
     counts = binned.groupBy("period", "score_bin").agg(
@@ -229,27 +235,13 @@ def reference_score_counts(
     return table.sort_values(["period", "score_bin"]).reset_index(drop=True)
 
 
-def _check_request(scores: DataFrame, by: list[str], column: str, loss: str | None) -> None:
-    """Fail loud before Spark runs on a scorer column or a `by` column the scores lack, a `by`
-    column that is a cell key, or a loss `ROW_LOSSES` does not hold."""
-    absent = [name for name in [column, *by] if name not in scores.columns]
-    if absent:
-        raise ValueError(f"score_cells: the scores lack the columns {absent}")
-    reserved = [name for name in by if name in {*CELL_KEYS, "replicate", "unit_id"}]
-    if reserved:
-        raise ValueError(f"score_cells: by names the cell keys {reserved}")
-    if loss is not None and loss not in ROW_LOSSES:
-        raise ValueError(f"score_cells: unknown loss {loss!r}; known: {sorted(ROW_LOSSES)}")
-
-
 def stratum_labels(values: pd.Series, rows: pd.Series, max_levels: int) -> pd.Series:
     """Each distinct value's level label as EDA's `cap_levels` gives its rows, from row counts.
 
     Receives one entry per distinct value of a stratum (`values`, null and NaN included) and its
     row count (`rows`) on one index; returns the label (str) on that index: the `max_levels`
-    labels with the most rows, ties by label, as `cap_levels` names them (a real level named
-    like a reserved bin quoted), the rest `__other__`, null and NaN `null`. Only the ranking is
-    redone here, since `cap_levels` reads rows, not counts; a test pins the two together.
+    labels with the most rows, ties by label, the rest `__other__`, null and NaN `null`. Only the
+    ranking is redone here, since `cap_levels` reads rows; a test pins the two together.
     """
     text = cap_levels(values, len(values)).astype(str)  # each value its own label, none pooled
     real = values.notna()
@@ -261,10 +253,9 @@ def stratum_labels(values: pd.Series, rows: pd.Series, max_levels: int) -> pd.Se
 def _capped_strata(
     scores: DataFrame, strata: list[str], max_levels: int
 ) -> tuple[DataFrame, dict[str, int]]:
-    """`scores` with each of `strata` as its level label (str, `stratum_labels`), from one
-    count per stratum, so a many-level stratum adds at most `max_levels` + 2 levels (`__other__`
-    and `null`) to the cells, as in EDA's strata tables; and per stratum the rows its counts
-    put in `__other__`, which `_check_other` holds the cells to."""
+    """`scores` with each of `strata` as its level label (`stratum_labels`), from one count per
+    stratum; and per stratum the rows its counts put in `__other__`, which `_check_other` holds
+    the cells to."""
     other_rows = {}
     for name in strata:
         counts = scores.groupBy(name).count().toPandas()
@@ -299,15 +290,15 @@ def _check_other(cells: pd.DataFrame, other_rows: dict[str, int]) -> None:
 
 
 def _binned(
-    scores: DataFrame, column: str, edges: np.ndarray, target_edges: np.ndarray | None
+    scores: DataFrame, column: str, edges: np.ndarray, target_cuts: np.ndarray | None
 ) -> DataFrame:
     """The scores with `score_bin` (ascending in `column`) and `target_bin` (a 0/1 target
-    itself when `target_edges` is None, else its bucket on them), both int (`_bucketized`)."""
+    itself when `target_cuts` is None, else its bucket on them), both int (`_bucketized`)."""
     splits: dict[str, tuple[str, np.ndarray]] = {"score_bin": (column, edges)}
-    if target_edges is not None:
-        splits["target_bin"] = ("target", target_edges)
+    if target_cuts is not None:
+        splits["target_bin"] = ("target", target_cuts)
     binned = _bucketized(scores, splits)
-    if target_edges is None:
+    if target_cuts is None:
         binned = binned.withColumn("target_bin", F.col("target").cast("int"))
     return binned
 
@@ -395,15 +386,15 @@ ROW_LOSSES = {
 }
 
 
-def _check_cells(cells: pd.DataFrame, column: str, loss: str | None, edge_count: int) -> None:
-    """On replicate 0, where every row counts once: fail loud on a part of `PARTS` without a
-    cell (the rows are never collected, so nothing earlier notices a test split or a
-    validation period without an eligible row with a known target), on rows with a null
-    target (the scores table keeps the test part's for the drift reference; every cell reads
-    the rows with a known target only), on rows whose score is null or NaN (no bin, or the NaN
-    bucket), and on rows outside the loss's domain."""
+def _check_cells(
+    cells: pd.DataFrame, column: str, loss: str | None, edge_count: int, parts: tuple[str, ...]
+) -> None:
+    """On replicate 0, where every row counts once: fail loud on a part of `parts` without a cell
+    (the rows are never collected, so nothing earlier notices), on rows with a null target (the
+    scores table keeps the test part's for the drift reference), on rows whose score is null or
+    NaN, and on rows outside the loss's domain."""
     first = cells[cells["replicate"] == 0]
-    missing = [part for part in PARTS if part not in set(first["part"])]
+    missing = [part for part in parts if part not in set(first["part"])]
     if missing:
         raise ValueError(
             f"the {' and '.join(missing)} part has no scored row: no eligible row with a known "

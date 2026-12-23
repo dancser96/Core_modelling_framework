@@ -303,8 +303,7 @@ def _read_rows(
     """The period's rows to score (`unit_id` and the model's final features, each in the type
     it was trained on), the batch's record so far with its warnings printed, and the eligible
     rows counted when the sources were read."""
-    overrides = {name: source.model_dump() for name, source in call.sources.items()}
-    rows, log = build_scoring_rows(version.resolved, env, spark, call.period, overrides or None)
+    rows, log = build_scoring_rows(version.resolved, env, spark, call.period, call.sources)
     record = _batch_record(env, spark, chosen, call, version, log)
     saved = version.bundle.content["library_version"]
     sources = record["sources"]
@@ -313,14 +312,10 @@ def _read_rows(
     _warn(chosen, record, _stored_source_warnings(chosen, sources))
     _warn(chosen, record, _library_warnings(record["model_library"], saved))
     _warn(chosen, record, _stored_software_warnings(chosen, record))
-    features = version.bundle.features
-    missing = [name for name in features if name not in rows.columns]
-    if missing:
-        raise ValueError(f"the period's rows lack the model's final features {missing}")
-    rows, conversions = convert_types(rows.select("unit_id", *features), version.bundle.encoder)
+    rows, conversions = convert_types(rows, version.bundle.encoder)
     record["conversions"] = conversions
     _warn(chosen, record, [_conversion_warning(item) for item in conversions])
-    return rows, record, log["eligible_rows"]
+    return rows.select("unit_id", *version.bundle.features), record, log["eligible_rows"]
 
 
 def _add_scores(record: dict, scored: DataFrame, task: str, eligible: int) -> None:

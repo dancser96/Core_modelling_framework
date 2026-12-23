@@ -23,25 +23,22 @@ old names are in [Retired names](#retired-names).
   current-month values and backward rollups. What retail use cases read inside the bank, and what
   the synthetic data mimics (D-041).
 - **Feature store:** a shared store of engineered features with its own framework and team. The
-  first release reads from it in M2.1 Foundation, where a use case's data comes in,
-  alone or with other sources; no later stage knows about it (D-021).
+  first release reads from it where a use case's data comes in, alone or with other sources; no
+  later stage knows about it (D-021).
 - **Data observability framework:** the existing framework for watching data, with its own team:
   a Great Expectations-style suite of data checks on production (maybe sandpit) tables. Every
   deploy points the model's source tables at it; the framework does nothing else with it (D-021).
 - **Unit:** what one row describes in one period (client, account, card, merchant…). Shapes say
   `unit_id`, held as a string whatever the source's type; the client is the usual unit.
 - **Use case:** one modelling problem (e.g. one product's acquisition propensity), defined by one
-  config and its decision audit log; a repo may hold several similar use cases (D-006). Its name,
-  `use_case`, names its folders and target column (D-128; `docs/components/config.md`).
+  config and its decision audit log; on two entities it is two configs, each with its own models. A
+  repo may hold several similar use cases (D-006). Its name, `use_case`, names its folders and
+  target column (D-128; `docs/components/config.md`).
 - **Product / activity:** what a use case scores (e.g. Forex) and the behaviour it predicts (e.g.
-  activation), carried by the master layer; explicit optional config fields, added when the
-  master layer first needs them, never parsed from the use case's name (D-128).
-- **Instance:** a use case applied to one entity: one config file, with its own models. A use
-  case on two entities is two config files.
-- **Model key:** `(entity, domain, use case, split)`, which identifies a model across entities
-  and domains. Versions are numbered per use case, since a shared root holds one entity
-  (`docs/components/lifecycle.md`). `split` is `all` in Phase 2. It is reserved so per-segment models can be added later without
-  changing schemas.
+  activation): the optional config fields `product` and `activity`, printed on the model card and
+  never parsed from the use case's name (D-128).
+- **Model key:** `(entity, domain, use case, split)`, which identifies a model. `split` is `all` in
+  Phase 2, reserved for per-segment models (`docs/components/lifecycle.md`).
 
 ## Time
 
@@ -94,8 +91,9 @@ old names are in [Retired names](#retired-names).
   `time.validation_period` is null (an EDA-only config); the sources must reach it, plus `w` for
   the target source (`target_factory.last_labelled_period`).
 - **Compared periods:** the window periods, the gap periods and the latest period the data holds,
-  never the validation period. Recorded in the Feature Checks run entry; outside the window the
-  comparison is label-free (D-088, D-135).
+  never the validation period; outside the window the comparison is label-free (D-088, D-135).
+  Feature Checks records them in `compared_periods.json`, which only grows, and none of them can
+  become the validation period later (`docs/components/audit_log.md`).
 - **Counts table / cells:** the one table of counts per feature, period, bin and target bin that
   EDA builds in Spark and that every window statistic is read from; a cell is one row of it
   (D-135; `docs/components/eda.md`).
@@ -126,25 +124,19 @@ old names are in [Retired names](#retired-names).
   (`docs/components/dataset.md`, `CLAUDE.md` §4.8).
 - **Label-free check:** a check or comparison that uses no labels (e.g. PSI). It may use periods
   after the observation window, but never the validation period (D-030).
-- **Positive rows vs positive events:** one conversion makes up to `w` consecutive rows positive,
-  and reports show both counts. Wherever a count of positives decides something, it counts
-  events, the distinct converting clients in that slice, and bootstraps and CV folds resample
-  clients (D-082).
 - **Support:** the count an estimate's precision rests on, the `support` column of EDA's and
-  Feature Checks' tables, named per task: positive events for a binary target (see positive rows
-  vs positive events), units with a non-zero target for an amount (`docs/components/eda.md`). In
-  Evaluation, `events` are positive rows, not events (`docs/components/evaluation.md`).
-- **Data definition / data-definition hash:** the task, entity, sources (by logical name), the
-  keys, eligibility, target spec, the period, the observation window, the target window and the
-  candidates (D-088). Its hash keys the EDA and Feature Checks artifacts that training requires;
-  the validation period and the sources' physical locations sit outside it
-  (`docs/components/config.md`, "Identities").
+  Feature Checks' tables, named per task: units with a non-zero target for an amount, **positive
+  events** for a binary target. One conversion makes up to `w` consecutive rows positive, so
+  positive events are the distinct converting clients, not the positive rows (D-082). In
+  Evaluation, `events` are positive rows (`docs/components/evaluation.md`).
+- **Data definition / data-definition hash:** what fixes the rows and the target: the task, entity,
+  sources (by logical name), keys, eligibility, target spec, period, observation window, target
+  window and candidates (D-088). Its hash keys the EDA and Feature Checks artifacts and the audit
+  log (`docs/guides/identities.md`).
 - **Collect budget / collect printout:** `collect_budget_gb` in the environment file, the memory
   a collected frame may take in the Python process. Before any frame leaves Spark, the collect
   printout states its estimated size against the budget; above it the printout becomes a callout
   and the collect still proceeds (D-133; `docs/components/dataset.md`).
-- **Learning-curve check:** training on 25 / 50 / 100% of the sampled rows and comparing the
-  results, to tell whether sampling costs accuracy (`docs/components/dataset.md`).
 - **Downsampling:** train-only sampling (of negative rows or of clients), only when the config
   declares it; the framework never samples on its own (D-117). It is always recorded, and the
   prior-shift offset undoes any change it makes to the class balance.
@@ -169,29 +161,20 @@ old names are in [Retired names](#retired-names).
 - **Dominant value:** the filled value on ≥ 90% (`leakage.dominant_share_min`) of a feature's filled
   rows; `leakage.rare_value_leak` and `near_constant`'s detail compare the other values against it.
 - **Held:** a candidate with an open flag: out of training at both automation levels until a
-  person records `keep` or `exclude`; for Training it acts as an excluded feature without a
-  final decision; visible in the ledger, the reports, the sign-off view and the model card
-  (D-134).
-- **Human decision:** `exclude`, `include` or `keep`, in groups with one note per group, recorded
-  as entries in the decision audit log (D-125; `docs/components/config.md`). `keep` settles the
-  flags it names (`findings`) and protects the features from automated pruning; `include`
-  reverses an exclude (D-134).
-- **Human gate:** the feature sign-off's place in the flow: one gate, after training and before
-  register, at every automation level (D-031). At the `assisted` level Feature Checks ends in a
-  review of its flags, whose keep / exclude decisions go into the audit log; that review is not the
-  sign-off (`docs/components/feature_checks.md`).
-- **Feature sign-off:** a person's recorded approval of the features a model may use, given over
-  the model's final feature list after training. It covers every run of the same data definition
-  with the same feature signature and is required before any model is registered, at every
-  automation level (D-031, D-125; `docs/components/training.md`, "The sign-off view").
+  person records `keep` or `exclude`. The held set is what Feature Checks' stored result flags,
+  less what a person kept or excluded; the ledger, the reports, the sign-off view and the model
+  card show it (D-134; `docs/components/audit_log.md`).
+- **Exclude / include / keep:** a person's decisions on features, each an audit-log entry with a
+  reason. `keep` settles the flags it names and protects the feature from automated pruning;
+  `include` reverses an exclude (D-125, D-134; `docs/components/audit_log.md`).
+- **Feature sign-off:** a person's recorded approval of the final features of a model, given after
+  training and required before it is registered, at every automation level: the one human gate
+  before `register` (D-031). It covers every run of the same data definition with the same feature
+  signature (D-125; `docs/components/audit_log.md`).
 - **Sign-off table:** one row per feature in four sections (the model's final list, held,
   excluded, and declared but not in the model): Training's train-only evidence for the feature
   sign-off, shown in notebook 04 and in the model results report (`docs/components/training.md`,
   "The sign-off view").
-- **Promotion sign-off:** the approved PR that lets `promote` pick a registered version for
-  production (D-033). Separate from the feature sign-off, an audit-log entry that `register`
-  checks (D-031, D-125), and from the CR process that runs `deploy`
-  (`docs/components/lifecycle.md`).
 - **Automated selection:** Training's four rules, on the train split only: the floor, the cluster
   rule, importance pruning and the `unused` rule, which drops the features the final model never
   splits on. A protected feature is measured by every rule and dropped by none
@@ -212,13 +195,9 @@ old names are in [Retired names](#retired-names).
   column holds it. The cluster rule keeps one representative per cluster, and drop and refit and
   Evaluation's permutation importance treat a cluster as one unit
   (`docs/components/feature_checks.md`, "`redundancy`").
-- **Family of features:** final features whose association on the train rows reaches 0.7. Drop
-  and refit and Evaluation's permutation importance treat a family as one unit, beside the
-  redundancy clusters (`docs/components/training.md`, "Drop and refit"). Not a model family
-  (`lgbm`, `xgboost`, …).
 - **Feature ledger:** one wide row per candidate per data definition, recording its path through
   EDA, checks, decisions, selection and use in the model. It stores the statistics and the flags;
-  `held / kept / excluded / verdict` are derived from the audit log at render time
+  whether a feature is held, kept or excluded is derived when the ledger is shown
   (`docs/components/feature_ledger.md`, D-134).
 - **Per-run ledger:** Training's own ledger of one run, `ledger_run.parquet` in the run folder:
   one row per feature that entered selection, with each rule's outcome. It is the one record of
@@ -233,43 +212,36 @@ old names are in [Retired names](#retired-names).
 - **Feature signature:** a hash of the final features in the model's order, each with its kind,
   declared level order and monotone direction; a sign-off covers every run of the same data
   definition with the same signature, earlier ones included (`docs/components/model_bundle.md`).
-- **Ordered / unordered categorical:** an ordered categorical is one named in `features.order`
-  with its levels listed, encoded as its position in that list; every other categorical is
-  unordered (`docs/components/model_bundle.md`, "The encoder").
+- **Ordered / unordered categorical:** ordered when `features.order` lists its levels, encoded as
+  the position in that list; every other categorical is unordered
+  (`docs/components/model_bundle.md`, "The encoder").
 
 ## Config and guidance
 
 - **Config / resolved config:** the config is the YAML file that holds a use case's intent
-  (D-043). Its data part is frozen once the model input is saved, or at the first EDA run, and
-  the rest of the data definition changes only by a new config (D-125). The **resolved config**
-  is the config with the audit-log entries replayed: saved with every artifact and report, it
-  reproduces a run and is what the resolved-input hash covers (D-125; `docs/components/config.md`).
+  (D-043). The **resolved config** is the config with the audit log's entries replayed and the held
+  features filled in: saved with every artifact and report, it reproduces a run (D-125;
+  `docs/components/config.md`; when the config freezes: `docs/guides/identities.md`).
 - **Housekeeping block:** the part of the resolved config that records the framework version,
-  when it was resolved, the environment values used and the identities. The config hash
-  excludes it (`docs/components/config.md` req. 2, D-088).
+  when it was resolved, the environment values used and the identities. No hash covers it
+  (D-088; `docs/components/config.md`).
 - **Environment file:** `conf/local/environment.yml` (gitignored), the one file of environment
   facts, such as Spark settings, roots, the entity, its physical sources and the collect budget.
   It is loaded beside the config, never merged into it, and sits outside every hash (D-130;
   `docs/components/environment.md`). `conf/base/` holds the committed use-case configs, the
-  template and the environment file's example.
+  environment file's example and the two templates: `TEMPLATE.yml`, the short one a use case copies,
+  and `TEMPLATE_reference.yml`, which explains every field.
 - **Profile:** in the synthetic data spec, a client tier (Private, Priority, Affluent, Mass)
   (`docs/components/test_harness.md`).
-- **Automation level:** the config field `automation_level`, which sets every stage's defaults
-  and how much of a run is decided by rules and how much by a person: `autonomous` and
-  `assisted` in Phase 2, with `manual` (planned) to follow. Every level runs the same checks;
-  what each decides at each decision point is D-132 (`docs/components/config.md`). Not a
-  lifecycle tier.
-- **Decision audit log:** the record of every decision taken after Target Factory, by a person
-  or a rule; the config itself never changes. Entries are never changed or renumbered: a
-  person's reason is rewritten in place (`update_reason`), and a tidy (`tidy_log`) removes the
-  stage-written entries no longer needed after saving the whole log. Replaying the config plus its entries
-  gives the **resolved config**, and the feature ledger is the log's per-feature part (D-125;
-  `docs/components/config.md`).
+- **Automation level:** the config field `automation_level`: `autonomous` or `assisted`, with
+  `manual` (planned) to follow. It fills no setting, and every level runs the same checks; at
+  `autonomous`, `run` first runs an EDA or Feature Checks that Training misses, at `assisted` it
+  refuses (D-132; `docs/components/config.md`). Not a lifecycle tier.
+- **Decision audit log:** the record of every decision a person takes after the config is written,
+  one entry each; no stage writes to it, and no entry is deleted. Replaying the config plus its
+  entries gives the resolved config (D-125; `docs/components/audit_log.md`).
 - **Revert:** the audit-log operation that goes back to the state after an earlier entry; the
-  undone entries stay in the log as the trail (D-125; `docs/components/config.md`).
-- **Decision point / pathway:** a decision point is a place in a run where something is chosen, by
-  a rule or a person (the table in `docs/components/config.md`, D-132); a run's pathway is the
-  chain of decision points it passed and what was chosen at each, read from the decision audit log.
+  undone entries stay in the log as the trail (D-125; `docs/components/audit_log.md`).
 - **Decision (business decision):** how the scores will be used (e.g. top-N list, threshold, ranking,
   probability). It drives the optimisation metric and what reports emphasise; no pass or fail
   gate is built (D-032).
@@ -282,15 +254,12 @@ old names are in [Retired names](#retired-names).
 ## Stages and modelling
 
 - **Target Factory:** the optional stage that builds targets (`docs/components/target_factory.md`).
-- **Notebook mode / config mode:** Target Factory's two ways of running one spec: build, inspect
-  and save the model input that later stages read, or hand the result to the next stage in memory
-  with the spec's hash recorded (`docs/components/target_factory.md`, D-131).
 - **EDA:** computes: the snapshot in pandas, the window as Spark counts (D-135).
 - **Feature Checks:** judges: it reads EDA's artifacts only and collects nothing (D-135).
 - **Training**, **Evaluation**, **Inference**, **Monitoring**: the other stages, in run order
   with the lifecycle steps between Evaluation and Inference.
 - **Due-diligence gate:** Training refuses to run unless EDA and Feature Checks artifacts exist for
-  the same data-definition hash; the `autonomous` level runs them first (`CLAUDE.md` §4.13, D-031).
+  the same data-definition hash (`CLAUDE.md` §4.13, D-031).
 - **Modelling path:** `automl` (FLAML, the only path in Phase 2) or `predefined` (a named model
   family tuned with Optuna; later, D-020).
 - **Trial:** one model configuration the search fits and scores on the client folds; the search
@@ -309,12 +278,8 @@ old names are in [Retired names](#retired-names).
   first dealing and scoring the fold it did not see; they give every out-of-fold number and are
   discarded (`docs/components/training.md`).
 - **Drop and refit:** the rise of the kept model's out-of-fold loss when its fold models are
-  refitted without one unit of features, a redundancy cluster or a family of features: what the
-  other features cannot replace. Evidence for a person, drawn in Evaluation's importance view
-  (`docs/components/training.md`, "Drop and refit").
-- **Fold dealing:** how the dataset assigns train clients to the client folds: whole clients per
-  fold, with the converting clients dealt in turn so that the folds' converting-client counts
-  differ by at most one (`docs/components/dataset.md`, "Client folds").
+  refitted without one redundancy cluster: what the other features cannot replace. Evidence for a
+  person, drawn in Evaluation's importance view (`docs/components/training.md`, "Drop and refit").
 - **Client fold:** one of the K groups the train clients are dealt to, held in the column
   `cv_fold`; every row of a client takes its fold, and every cross-validation inside train runs
   on them (D-106; `docs/components/dataset.md`, "Client folds").
@@ -325,23 +290,19 @@ old names are in [Retired names](#retired-names).
   `docs/components/model_bundle.md`, "The calibration and the output columns").
 - **Beta calibration:** the second binary calibration method: `sigmoid(a · ln(p) − b · ln(1 − p)
   + c)` of the uncalibrated probability `p` (`docs/components/model_bundle.md`, "The calibration").
-- **Mean correction (level factor):** the regression calibration for the log-link objectives: the
-  total observed over the total predicted, out of fold, stored with its client-bootstrap interval
-  (D-049).
+- **Level factor:** the regression calibration for the log-link objectives: the total observed over
+  the total predicted, out of fold, stored with its client-bootstrap interval (D-049).
 - **Score / raw score:** `score_raw` is the uncalibrated prediction (`sigmoid(margin)` for binary);
   `score` is the calibrated one with the prior-shift offset applied. Both tasks use these two
   columns and `margin` (`docs/components/model_bundle.md`).
-- **Refit:** one more fit of the same recipe, linked to its evaluated parent
-  (the link is M3's) (D-052). In Phase 2 it is the production retrain on the same data definition; refits
-  on moved or extended data come later (`docs/components/lifecycle.md`).
+- **Refit:** one more fit of the same recipe. In Phase 2 it is the production retrain on the same
+  data definition; refits on moved or extended data come later (D-052;
+  `docs/components/lifecycle.md`).
 - **Per-task spec:** the plain dict, one entry per task, that holds every task-specific hook
   (target builder, ranking statistic, metrics, baselines, calibration, output columns…) (D-050).
-- **Window ablation:** the same config trained on windows of different lengths; the choice between
-  them weighs train and test metrics, and the validation period is reported, never chosen on
-  (D-083).
-- **Experiment sweep / variant:** a sweep runs one config several times with a single field changed
-  (e.g. the observation window); each run is a variant. A sweep that picks a variant picks on
-  train and test metrics, weighted; the validation period is reported, never chosen on (D-083).
+- **Window ablation:** an experiment sweep over the length of the observation window.
+- **Experiment sweep / variant:** one config run several times with a single field changed; each run
+  is a variant. A choice among them weighs train and test metrics only (D-083).
 
 ## Lifecycle
 
@@ -363,8 +324,9 @@ old names are in [Retired names](#retired-names).
 - **Register:** local → registered, producing an immutable, hashed version of a use case. A
   registered model is any model a person has defended (the feature sign-off, D-031) and wants to
   keep; `promote` picks the production candidate among them (D-033).
-- **Promote:** choosing a registered version for production. The approved PR is the promotion
-  sign-off, and promotion builds the verified deployment bundle.
+- **Promote:** choosing a registered version for production. The approved PR is the sign-off for
+  it, separate from the feature sign-off, and promotion builds the verified deployment bundle
+  (D-033; `docs/components/lifecycle.md`).
 - **Deploy:** the change-request process moves the promoted bundle to production paths and records
   it. By default production then retrains the recipe on the same data definition before it scores;
   deploying the fitted model without a retrain is also allowed (D-033, D-052). A data scientist's
@@ -379,20 +341,16 @@ old names are in [Retired names](#retired-names).
   (OD-27).
 - **Run / run number / `run_id`:** one Training call and its Evaluation, in one run folder,
   `<use_case>/06_models/r007/`. The `run_id` is the run number, `r` and at least three digits,
-  running per use case and not given again while its run is on disk, registered or named in
-  the audit log (D-088, D-139;
-  `docs/components/model_bundle.md`).
+  running per use case and not given again while a run folder, or a sign-off or register entry in
+  the workspace's audit logs, names it (D-088, D-139; `docs/components/model_bundle.md`).
 - **`run.json`:** the run's identity record, written first and never rewritten
   (`docs/components/model_bundle.md`).
 - **`analysis/` copy:** the run's own copy of what Training read from EDA and Feature Checks, so
   an EDA rerun never changes what the run shows (`docs/components/training.md`, "What Training
   writes").
-- **Run comparison:** `compare_runs`: two runs' metrics side by side on the rows both scored, with
-  each difference and its interval on the test split only; validation is shown, never compared
-  (`docs/components/evaluation.md`).
-- **Resolved-input hash / `hash_version`:** the resolved-input hash is the hash of a run's config
-  plus its audit-log entries, resolved (D-125). Every hash is computed on the migrated canonical
-  form and stored with a `hash_version` (D-088; `docs/components/config.md`, "Across releases").
+- **Resolved-input hash / `hash_version`:** the resolved-input hash covers a run's config after
+  replay, with its excluded, kept and held features (D-125). Every hash is stored with a
+  `hash_version` (D-088; `docs/guides/identities.md`).
   **Model hash:** one SHA-256 over the model file and `bundle.json`, which every loader
   recomputes (D-094, D-139; `docs/components/model_bundle.md`, "The hashes").
 - **Recipe / `recipe_hash` (recipe hash):** what a model is a fit of: the task, family,
@@ -409,9 +367,6 @@ old names are in [Retired names](#retired-names).
 - **Choosing the versions:** Inference's first step in a call: the use cases the call names
   (or a stored call's), each one's version and how it was chosen, and every refusal named
   before anything is scored; printed under `To score:` (`docs/components/inference.md`).
-- **Bundle manifest:** the model bundle's `manifest.json`, holding `model_hash`, `recipe_hash`,
-  the feature signature and the config's identities; it names no run, since the bundle travels
-  into a registered version (`docs/components/model_bundle.md`).
 - **The batch's record** (`_batch.json`): what links a scoring batch to the version that
   produced it (`docs/components/inference.md`).
 - **Reinference** (`from_batch`): the use cases and versions of a stored call, named by its time
@@ -423,10 +378,9 @@ old names are in [Retired names](#retired-names).
 - **Exit point:** an output another team builds on: the scores table and the batch's record, the model
   bundle, registry records, monitoring tables, the model card. Their shapes come close to final
   before their contents deepen (D-022).
-- **Model card:** the generated, versioned record of a model's facts: `model_card.json`, written
-  by Evaluation from the run folder and its tables, rendered as `model_card.html` (tables only) and as the one-page card,
-  `model_card_page.html`; a registered version holds its own copy, with the sign-off and the
-  registration filled (`docs/components/reporting.md`).
+- **Model card:** the generated, versioned record of a model's facts: `model_card.json`, written by
+  Evaluation, and its page, `model_card_page.html`. A registered version holds its own copy, with
+  the sign-off and the registration filled in (`docs/components/reporting.md`).
 - **Model bundle:** the saved model a run produces (encoder, model, calibration): the library's
   native model file, `bundle.json` and `manifest.json`, in versioned formats (D-051); never a
   pickle (`docs/components/model_bundle.md`).
@@ -442,15 +396,13 @@ old names are in [Retired names](#retired-names).
 - **Registry events / `production.json`** (planned): the append-only lifecycle records the
   registry tables derive from, and the one small file per model key that every pinned version
   reads to find the production model (D-111; `docs/components/lifecycle.md`).
-- **Model inventory** (planned): the overview of every model across use cases and entities
-  (design open, OD-14).
+- **Model inventory** (planned): the overview of every model across use cases and entities (OD-14).
 
 ## Reports and evaluation
 
 - **Report:** a self-contained HTML artifact. EDA, Feature Checks, the model results (Evaluation)
   and Monitoring write one each, plus the model card; the other stages write artifacts only (D-036).
 - **Core / extended views:** views every model family must render / views rendered where compatible.
-- **View slot:** a place in a report filled by the first compatible method (e.g. feature effects).
 - **Compatibility table:** maps view × task → the view function or "Not available: reason", decided
   before anything runs (`VIEWS` in `evaluation/views/report.py`, `docs/components/evaluation.md`).
 - **Stratum / strata:** a stratum is one of the configured stratification variables
@@ -483,9 +435,6 @@ old names are in [Retired names](#retired-names).
   over the replicates (D-141 (c); `docs/components/evaluation.md`).
 - **Row loss:** the loss of one row, whose mean is a metric: the log loss, or the Tweedie or
   Poisson deviance (`docs/components/evaluation.md`).
-- **Effects table:** per feature and EDA group, the model's mean contribution on the explanation
-  sample beside EDA's lift for the same group; it draws the model results report's effects view
-  (`docs/components/evaluation.md`).
 - **Model results report:** `evaluation/report.html`, Evaluation's report, with no pass or fail
   line; its views are `docs/components/reporting.md`'s and counted in
   `docs/components/evaluation.md`.
@@ -495,21 +444,18 @@ old names are in [Retired names](#retired-names).
   feature with respect to the target, rescaled to [0.5, 1] after the direction is taken out. For
   a 0/1 target it is the univariate AUC (D-135; `docs/components/eda.md`, "The statistics").
 - **Best-order concordance:** `concordance_best_order`: the concordance with the bins ordered by
-  their shrunk target rate instead of by value, so it also sees a non-monotone relationship; a
-  feature whose best order beats its value order by a set margin is marked `non_monotone` (D-135;
-  `docs/components/eda.md`, "The statistics").
+  their target rate, shrunk towards the base rate, instead of by value, so it also sees a
+  non-monotone relationship; a feature whose best order beats its value order by a set margin is
+  marked `non_monotone` (D-135; `docs/components/eda.md`, "The statistics").
 - **Null concordance:** the concordance of the null indicator against the target:
   `nulls_informative` from 0.55, `missingness_leak` from 0.70.
-- **Null set:** features whose labelled null counts match in every window period and target bin,
-  in practice the same null rows; `nulls_informative` names it in its detail
-  (`docs/components/feature_checks.md`).
+- **Null set:** features whose null counts agree in every current cell, in practice the same null
+  rows; `nulls_informative` names it in its detail (`docs/components/feature_checks.md`).
 - **Cohen's h / Cohen's d:** effect sizes: h compares two rates on the arcsine-square-root scale,
   d two means over their pooled standard deviation. `rare_value_leak` reads h (binary) or d
   (regression) through the per-task spec (D-050; `docs/components/feature_checks.md`).
 - **PSI:** the population stability index, with one definition: a null bin and the Lewis bands
   0.10 / 0.25 as labels, not tests (D-135; `docs/components/feature_checks.md`, "`stability`").
-- **Shrunk level encoding:** a categorical's levels scored by their target rate shrunk towards the
-  base rate, fitted on the pooled window (D-135; `docs/components/eda.md`, "The statistics").
 
 ## Process
 
@@ -517,8 +463,6 @@ old names are in [Retired names](#retired-names).
   build-out (`docs/context/project.md`).
 - **Depth levels:** full · deep · thin · stub (definitions in `docs/roadmap.md`).
 - **Walking skeleton:** every stage built thin end to end before any is deepened.
-- **Deepening round:** a milestone after the walking skeleton that takes chosen components from
-  thin towards deep: M3 and M4, the 1.0 build-out (`docs/roadmap.md`).
 - **Pre-release / release 1.0:** the pre-release is 0.x moved into the bank's internal repo
   after M2.4: a trial, not an official release and not production, on which the crunch's use
   cases are redone and a few data scientists give feedback; it promises nothing (D-007 (c)).

@@ -3,33 +3,39 @@
 import re
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
+import yaml
 
+from core_modelling.artifacts import SETTINGS_PATHS_BY_STAGE, settings_digest
 from core_modelling.config import UseCaseConfig, load_config
 from core_modelling.config.identities import (
     HASH_VERSION,
     config_hash,
     data_definition_hash,
     feature_signature,
+    recipe_hash,
     resolved_input_hash,
     short,
     signed_features,
     target_spec_hash,
 )
-from core_modelling.config.replay import set_at
+from core_modelling.config.replay import dump_resolved, set_at
+from core_modelling.model.bundle import full_recipe
+from core_modelling.training.records.run_bundle import _bundle_content
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "tests/conf/cc_acquisition.yml"
-# The example's digests under HASH_VERSION 1 (re-pinned 2026-10-28 when the unit of analysis
-# became `time.period`, the `time` fields and `data.keys.period` were renamed and `task` joined
-# both hashes); test_golden_hashes_of_the_example says what a change means.
+# The example's digests under HASH_VERSION 1 (re-pinned 2026-12-22 when an eligibility step's
+# reason left the data definition);
+# test_golden_hashes_of_the_example says what a change means.
 GOLDEN = {
-    "data_definition": "28f8bc322919da27178463f8c51bb2b22015a01a71f288b98584f21114e25f96",
+    "data_definition": "c8f63c58b97aea75767d6266ae4810d1bcb4a79ee80107e825fbcdf122dff9a9",
     "target_spec": "ed51852ef4acb007730d569c91cbdc6780f65c21d47f8c098357275ee3594e68",
 }
-# The example's data-definition digest before it joined the extract (`features: [retail_mart]`),
-# pinned since 10-26: per-source key names left plain-name configs' hashes where they were.
-PLAIN_DATA_DEFINITION = "87db23cd29669a7e625562449f7aab0121b2e9847943fff60249b89be0f1a6b5"
+# The example's data-definition digest on its mart alone (`features: [retail_mart]`).
+PLAIN_DATA_DEFINITION = "20ebc8653a3f8937bc935c23758682ed80a5c6ef849135462e8d933fb547113b"
 # An encoder of one feature per kind, its `training.monotone` and their signature, pinned 12-15
 # when the signature came to cover each final feature's kind, level order and direction.
 ENCODER = {
@@ -42,6 +48,33 @@ ENCODER = {
 }
 MONOTONE = {"income": "increasing"}
 GOLDEN_SIGNATURE = "603b61d599a88ef8c80b8d3f046c63f5522524b1670507c6baecee78db017f16"
+CONFIGS = Path(__file__).resolve().parents[1] / "conf/base"
+# Each committed example's hashes and each stage's settings digest;
+# test_every_hash_of_the_committed_examples_is_pinned says what a change means.
+EXAMPLE_PINS: dict[str, dict[str, str]] = {
+    "cc_acquisition.yml": {
+        "config": "b54da7b5c2a7aabc2aff0ddfcbb444620c9eeff00cf96dc4a74e0a33d7161eac",
+        "data_definition": "c8f63c58b97aea75767d6266ae4810d1bcb4a79ee80107e825fbcdf122dff9a9",
+        "target_spec": "ed51852ef4acb007730d569c91cbdc6780f65c21d47f8c098357275ee3594e68",
+        "resolved_input": "8389ecd27e0ee433ab69869325e508acb293e7e253a4e04032d2d765bf02524a",
+        "recipe": "56cdd748ea8dc30b0436e83e96f615d00847f45ca16cbba815868f0b7879a10d",
+        "eda_settings": "c49539c8ac9e",
+        "feature_checks_settings": "9e5922fb11d4",
+        "training_settings": "d5deb472e6cc",
+        "evaluation_settings": "a07401f63384",
+    },
+    "td_acquisition.yml": {
+        "config": "c158d1c24be4ac7e562b19b97327b0a5c9544c82309806048247fe50dd3f640f",
+        "data_definition": "91e3874e21da69f86dc03396f49517f64da94c92fbb4367d8aa9bbf17fd7a214",
+        "target_spec": "93cf4f2cedcab7fbbc80bb331e4b4dfd8c68ab04569d57b458eeaec773ec2286",
+        "resolved_input": "d434f3df52eff6b03d0d16d040e57dc56cc9627f9e46da3879e5e366d19eaa34",
+        "recipe": "f7ac19e01124dcb4f01e3fc6eb33e799474490b2fae4cdd70c26ef7c1e3082e5",
+        "eda_settings": "c49539c8ac9e",
+        "feature_checks_settings": "9e5922fb11d4",
+        "training_settings": "d5deb472e6cc",
+        "evaluation_settings": "a07401f63384",
+    },
+}
 
 
 @pytest.fixture
@@ -82,11 +115,39 @@ def test_same_config_hashes_the_same_twice(cfg: UseCaseConfig) -> None:
 def test_golden_hashes_of_the_example(cfg: UseCaseConfig) -> None:
     """The example's data-definition and target-spec digests are pinned. A failure here means the
     canonical form of a hashed section changed (a renamed or added field, another dump). Until
-    the December pre-release nothing is kept inside the bank, so re-pin the digests; from then on,
+    release 1.0 a hashed section changes in place, so re-pin the digests; from then on,
     bump `HASH_VERSION` and decide how artifacts written under the old one are read (D-088)."""
     assert HASH_VERSION == 1
     assert data_definition_hash(cfg) == GOLDEN["data_definition"]
     assert target_spec_hash(cfg) == GOLDEN["target_spec"]
+
+
+def _recipe_hash(cfg: UseCaseConfig) -> str:
+    """The recipe hash of a run of the config, its recipe built as Training builds it, on the
+    example encoder and one LightGBM configuration."""
+    hashes = {f"{name}_hash": digest for name, digest in _all_hashes(cfg).items()}
+    resolved = cfg.model_copy(update={"housekeeping": hashes})
+    names = [entry["name"] for entry in ENCODER["features"]]
+    data = SimpleNamespace(X=pd.DataFrame(columns=names), monotone=MONOTONE, encoder=ENCODER)
+    search = SimpleNamespace(recorded_parameters={"num_leaves": 31, "random_state": 7})
+    content, _ = _bundle_content(resolved, data, search, {"method": "platt"})
+    return recipe_hash(full_recipe({**content, "family": "lgbm"}))
+
+
+@pytest.mark.parametrize("name", list(EXAMPLE_PINS))
+def test_every_hash_of_the_committed_examples_is_pinned(name: str) -> None:
+    """One new config field with a default moves the resolved-input hash, and every version
+    registered before it is then refused; a moved settings digest makes its stage rerun."""
+    cfg = load_config(CONFIGS / name)
+    settings = {f"{stage}_settings": settings_digest(cfg, paths)
+                for stage, paths in SETTINGS_PATHS_BY_STAGE.items()}  # fmt: skip
+    found = {**_all_hashes(cfg), "recipe": _recipe_hash(cfg), **settings}
+    moved = {key: digest for key, digest in found.items() if digest != EXAMPLE_PINS[name].get(key)}
+    assert not moved and set(found) == set(EXAMPLE_PINS[name]), (
+        f"{name}: {sorted(moved)} moved. If the example file was edited, re-pin. If the code "
+        "moved them, CLAUDE.md §2 / D-007 (c) decide whether it may: artifacts and registered "
+        f"versions written before would be refused. New values: {moved}"
+    )
 
 
 def test_validation_period_moves_only_the_config_and_resolved_input(cfg: UseCaseConfig) -> None:
@@ -105,6 +166,7 @@ def test_period_moves_the_data_definition_not_the_target_spec(cfg: UseCaseConfig
 def test_task_moves_the_data_definition_and_the_target_spec(cfg: UseCaseConfig) -> None:
     """The same upstream target column read as binary and as regression is another data
     definition and another label column."""
+    cfg = _variant(cfg, "data.target.rule", None)
     regression = _variant(cfg, "task", "regression")
     assert _changed(cfg, regression) >= {"data_definition", "target_spec"}
 
@@ -115,6 +177,47 @@ def test_candidate_pattern_moves_the_data_definition_not_the_target_spec(
     """A candidate change reruns EDA but leaves the label column's identity alone."""
     narrowed = _variant(cfg, "features.candidates.exclude", ["login_*"])
     assert _changed(cfg, narrowed) == {"config", "data_definition", "resolved_input"}
+
+
+def test_a_reason_and_the_lineage_order_leave_the_data_definition_alone(
+    cfg: UseCaseConfig,
+) -> None:
+    """Rewording a filter's reason or reordering the lineage changes no row and no candidate, so
+    EDA, the audit log and the runs stay valid; another filter condition does not."""
+    listed = _variant(cfg, "data.target.lineage", ["cc_limit", "cc_balance"])
+    assert _changed(listed, _variant(cfg, "data.target.lineage", ["cc_balance", "cc_limit"])) == {
+        "config",
+        "resolved_input",
+    }
+    filters = cfg.model_dump()["data"]["eligibility"]["analysis"]
+    position = next(i for i, step in enumerate(filters) if step["filter"])
+    reworded, narrowed = [[dict(step) for step in filters] for _ in range(2)]
+    reworded[position]["reason"] += "."
+    narrowed[position]["filter"] = f"({narrowed[position]['filter']}) and age > 30"
+    path = "data.eligibility.analysis"
+    assert _changed(cfg, _variant(cfg, path, reworded)) == {"config", "resolved_input"}
+    assert "data_definition" in _changed(cfg, _variant(cfg, path, narrowed))
+
+
+def test_a_lineage_column_moves_the_data_definition_and_the_target_spec(
+    cfg: UseCaseConfig,
+) -> None:
+    """A leaked column added to the lineage reruns EDA and makes the saved model input stale: its
+    reader takes the lineage from the save, so the column would stay a candidate."""
+    leaked = _variant(cfg, "data.target.lineage", ["cc_limit"])
+    assert _changed(cfg, leaked) == set(_all_hashes(cfg))
+
+
+def test_a_stored_config_hashes_as_stored(cfg: UseCaseConfig) -> None:
+    """A saved resolved config's mapping gives the config's own hashes, and one written before a
+    field with a default existed keeps the hash it was recorded with (validating it first would
+    fill the default and move it)."""
+    stored = yaml.safe_load(dump_resolved(cfg))
+    assert data_definition_hash(stored) == data_definition_hash(cfg)
+    assert resolved_input_hash(stored) == resolved_input_hash(cfg)
+    del stored["evaluation"]["intervals"]["level"]
+    recorded = resolved_input_hash(yaml.safe_load(yaml.safe_dump(stored)))
+    assert resolved_input_hash(stored) == recorded != resolved_input_hash(cfg)
 
 
 def test_entity_is_in_the_data_definition_hash(cfg: UseCaseConfig) -> None:
@@ -162,8 +265,8 @@ def test_short_gives_twelve_characters(cfg: UseCaseConfig) -> None:
 def test_plain_source_names_dump_as_before_and_own_keys_move_both_hashes(
     cfg: UseCaseConfig,
 ) -> None:
-    """Plain source names stay strings in the dump, so the example on its mart alone keeps the
-    digest pinned before per-source keys existed; a target source with its own key columns is
+    """Plain source names stay strings in the dump, so the example on its mart alone keeps its
+    pinned digest; a target source with its own key columns is
     another data definition and another label."""
     plain = _variant(cfg, "data.sources.features", ["retail_mart"])
     sources = plain.data.sources.model_dump(mode="json")
@@ -198,7 +301,7 @@ def test_signed_features_keep_the_encoders_order_and_only_declared_levels() -> N
 
 def test_golden_feature_signature() -> None:
     """The example encoder's signature is pinned; a failure means its canonical form changed, and
-    every sign-off stored so far stops matching (re-pin before the December pre-release)."""
+    every sign-off stored so far stops matching (re-pin until release 1.0)."""
     assert _signature(ENCODER, MONOTONE) == GOLDEN_SIGNATURE
 
 

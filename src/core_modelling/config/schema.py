@@ -1,17 +1,16 @@
 """The use-case config schema: one Pydantic model per section of the YAML (D-129).
 
-The config is the use case's intent, validated at load and frozen once the target is built
-(D-125). Every model forbids unknown keys, so a misspelt or retired field fails naming the key.
-Fields the automation level fills (`levels.py`) have no default here: a dict that skipped
-`apply_level_defaults` fails loud instead of carrying None. Values that an audit-log replay writes
-(`features.excluded`, `features.kept`, `features.held`, `housekeeping`) are empty in a config file,
-so the resolved config validates with this same schema (D-125, D-134). A period (the unit of
-analysis, `time.period`) is held as its last day, the framework's one convention; a config may
-write it as any day the period spec accepts (a month: its first or its last day, D-129). The
-EDA, Feature Checks and modelling fields changed in place, with no schema bump and no migration
-(D-136). The modelling choices a task decides (`TASK_CHOICES`) are checked against the task and,
-left null, filled at every validation, so the config states the value in force. Two rules derive
-values from a section on read: `snapshot_period` and `split_budget`, each family's trial budget.
+The config is the use case's intent, validated at load and frozen once the target is built (D-125).
+Every model forbids unknown keys, so a misspelt or retired field fails naming the key. Values that
+an audit-log replay writes (`features.excluded`, `features.kept`, `features.held`, `housekeeping`)
+are empty in a config file, so the resolved config validates with this same schema (D-125, D-134). A
+period (the unit of analysis, `time.period`) is held as its last day, the framework's one
+convention; a config may write it as any day the period spec accepts (a month: its first or its last
+day, D-129). The EDA, Feature Checks and modelling fields changed in place, with no schema bump and
+no migration (D-136). The modelling choices a task decides (`TASK_CHOICES`) are checked against the
+task and, left null, filled at every validation, so the config states the value in force. Three
+rules derive values from a section on read: `snapshot_period`, `column_baselines` (the baselines
+that are a column) and `split_budget`, each family's trial budget.
 """
 
 import re
@@ -25,47 +24,22 @@ from core_modelling.periods import PERIODS
 Estimator = Literal["lgbm", "xgboost", "xgb_limitdepth", "catboost"]  # FLAML's names (D-037)
 USE_CASE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]*$"
 TWEEDIE_VARIANCE_POWER = 1.5  # the Tweedie objective's power when the config leaves it null
-# They count positives several times behind the calibration's back; sampling does that job with
-# the prior-shift offset applied. Compared lowercased; a library's aliases are refused by each
-# family's allowed-parameter check.
-CLASS_WEIGHT_PARAMETERS = ("scale_pos_weight", "is_unbalance", "class_weight", "class_weights",
-                           "auto_class_weights")  # fmt: skip
-# Names each family's `fixed_params` sets, refused in the search space (compared lowercased):
-# they belong to training.objective, training.seed, training.monotone and the encoder, or the
-# framework fixes them. Each maps to the field to use instead (None: fixed).
-FRAMEWORK_PARAMETERS: dict[str, str | None] = {
-    "objective": "training.objective", "loss_function": "training.objective",
-    "tweedie_variance_power": "training.tweedie_variance_power",
-    "random_state": "training.seed", "random_seed": "training.seed", "seed": "training.seed",
-    "monotone_constraints": "training.monotone",
-    "categorical_feature": "features.kinds", "cat_features": "features.kinds",
-    "enable_categorical": "training.categoricals.unordered",
-    "feature_types": "training.categoricals.unordered",
-    "n_jobs": None, "thread_count": None, "nthread": None, "num_threads": None, "missing": None,
-    "allow_writing_files": None, "use_best_model": None,
-}  # fmt: skip
-# Names that address columns by position, refused in the search space (compared lowercased):
-# the selection rules and drop and refit fit frames of fewer columns, where a position would
-# name another column without a word.
-COLUMN_INDEXED_PARAMETERS = (
-    "interaction_constraints", "feature_contri", "feature_contrib", "feature_penalty",
-    "cegb_penalty_feature_lazy", "cegb_penalty_feature_coupled", "forcedsplits_filename",
-    "forcedbins_filename", "ignored_features", "feature_weights", "first_feature_use_penalties",
-    "per_object_feature_penalties", "per_float_feature_quantization",
-)  # fmt: skip
+MAX_ITER = 60  # the trials of a search when the config leaves both budgets null
+PLACEHOLDER = r"<[^<>]*>"  # a template's value still to fill
 # The model results report's views in its order, one row each in `evaluation/views/report.py`'s
 # `VIEWS`; the summary always renders, so `evaluation.skip_views` takes the others.
 REPORT_VIEWS = (
     "summary", "metrics", "curves", "capture", "reliability", "score_distribution", "strata",
     "importance", "beeswarm", "effects", "waterfalls", "sign_off", "search", "thresholds",
-    "effects_all", "pdp_ice", "validation_test_clients",
+    "pdp_ice",
 )  # fmt: skip
 ALWAYS_VIEW = "summary"
 # The per-task modelling choices, plain data (D-050): the allowed values and the default of each.
-# `tasks.TASK_SPECS` carries them too; they live here because `tasks.py` imports pyspark and the
+# They live here, not in `tasks.TASK_SPECS`, because `tasks.py` imports pyspark and the
 # config package, so the schema cannot import it. Metric names are FLAML's where it has one (T9:
 # `ap`); the two deviances are the framework's own (the Tweedie one at a power of 1.5). A
 # calibration default is the decision's entry, else the objective's, else `calibration_default`.
+# `target_rule_names` are the keys of the task's `target_rules` in `tasks.py`.
 # A deviance is defined for positive predictions only, which a log link gives and an identity
 # link does not: the metrics that need one of the objectives fitted on the log scale
 # (`model/calibration.py`, `LINK_BY_OBJECTIVE`).
@@ -82,6 +56,8 @@ TASK_CHOICES: dict[str, dict] = {
         "calibration_by_decision": {"probability": "platt"},
         "calibration_by_objective": {},
         "calibration_default": "none",
+        "target_rule_names": ["flag_goes_up", "flag_goes_down"],
+        "rate_band_max": 0.5,
     },
     "regression": {
         "metrics": ["rmse", "mae", "r2", "tweedie_deviance", "poisson_deviance"],
@@ -93,6 +69,8 @@ TASK_CHOICES: dict[str, dict] = {
         "calibration_by_decision": {},
         "calibration_by_objective": {"tweedie": "mean", "poisson": "mean"},
         "calibration_default": "none",
+        "target_rule_names": ["forward_sum"],
+        "rate_band_max": None,  # an amount has no rate
     },
 }  # fmt: skip
 
@@ -276,8 +254,8 @@ class Eligibility(StrictModel):
 
 
 class Target(StrictModel):
-    """The target spec: a rule over `column` (built), or an upstream `column` alone. The rule name
-    is checked against the task's spec when the target is built, not here."""
+    """The target spec: a rule over `column` (built), or an upstream `column` alone;
+    `UseCaseConfig` checks the rule's name against the task."""
 
     column: str
     rule: str | None = None
@@ -292,9 +270,10 @@ class Split(StrictModel):
 
 
 class RateBand(StrictModel):
-    """The contract check's ceiling on the true population's target rate; no floor."""
+    """The contract check's ceiling on the true population's positive rate; no floor. `max` left
+    null is filled for a binary target (`TASK_CHOICES`) and refused for a regression one."""
 
-    max: float = Field(default=0.5, gt=0, le=1)
+    max: float | None = Field(default=None, gt=0, le=1)
 
 
 class Data(StrictModel):
@@ -433,11 +412,11 @@ class KeyFeatures(StrictModel):
 
 
 class Eda(StrictModel):
-    """EDA's knobs: the snapshot period it collects whole, the quantile bins per numeric (null:
-    every value its own bin) and the key features (D-135)."""
+    """EDA's knobs: the snapshot period it collects whole, the quantile bins per numeric and the
+    key features (D-135)."""
 
     snapshot: Literal["last"] | date = "last"
-    bins: int | None = Field(default=100, ge=2)
+    bins: int = Field(default=100, ge=2)
     key_features: KeyFeatures = KeyFeatures()
 
 
@@ -523,32 +502,32 @@ class Redundancy(StrictModel):
 
 class FeatureChecks(StrictModel):
     """The five steps' thresholds, one typed entry each. The steps run in a fixed order (quality,
-    leakage, time_alignment, stability, redundancy), so no order lives here; a step left out of a
-    present mapping is None and not run, and the section left out runs all five (D-137)."""
+    leakage, time_alignment, stability, redundancy), so no order lives here; a step left out runs
+    with its defaults, and `<step>: null` turns it off (D-137)."""
 
-    quality: Quality | None = None
-    leakage: Leakage | None = None
-    time_alignment: TimeAlignment | None = None
-    stability: Stability | None = None
-    redundancy: Redundancy | None = None
+    quality: Quality | None = Quality()
+    leakage: Leakage | None = Leakage()
+    time_alignment: TimeAlignment | None = TimeAlignment()
+    stability: Stability | None = Stability()
+    redundancy: Redundancy | None = Redundancy()
 
     @model_validator(mode="after")
     def _check_a_step_runs(self) -> "FeatureChecks":
-        """A present mapping names at least one step: Feature Checks running no check is a
-        mistake, since the checks wrap the engine (§4.5)."""
+        """At least one step is on: Feature Checks running no check is a mistake, since the checks
+        wrap the engine (§4.5)."""
         steps = list(type(self).model_fields)
         if all(getattr(self, step) is None for step in steps):
             raise ValueError(
-                f"a present feature_checks mapping must name at least one step "
-                f"({', '.join(steps)}); leave the section out to run all five"
+                f"feature_checks turns every step off ({', '.join(steps)}); leave the section "
+                "out to run all five"
             )
         return self
 
     @model_validator(mode="after")
     def _check_nulls_informative_below_leak(self) -> "FeatureChecks":
         """`quality.nulls_informative_min` lies below the leak bound the quality step uses: the
-        `nulls_informative` note fires between the two, the leak flag above. With `leakage` left
-        out, the quality step takes `Leakage().null_concordance_max` (the default) as that bound,
+        `nulls_informative` note fires between the two, the leak flag above. With `leakage`
+        off, the quality step takes `Leakage().null_concordance_max` (the default) as that bound,
         so the check runs against it."""
         if self.quality is None:
             return self
@@ -561,15 +540,6 @@ class FeatureChecks(StrictModel):
                 "note can never fire"
             )
         return self
-
-
-EVERY_CHECK = FeatureChecks(
-    quality=Quality(),
-    leakage=Leakage(),
-    time_alignment=TimeAlignment(),
-    stability=Stability(),
-    redundancy=Redundancy(),
-)
 
 
 class Selection(StrictModel):
@@ -655,17 +625,18 @@ class Sampling(StrictModel):
 
 class Training(StrictModel):
     """The modelling path, the families and their budgets, the seed, the folds, the objective,
-    the monotone constraints, the search ranges, selection, the categoricals, calibration and
-    sampling. `objective` and `tweedie_variance_power` left null are filled from the task
-    (`TASK_CHOICES`); `UseCaseConfig` checks them against the task."""
+    the monotone constraints, the search ranges, selection, the most clusters drop and refit
+    refits (0 or null: the step is off), the categoricals, calibration and sampling. `max_iter`
+    is filled when `trials` is null too, so a config states one budget. `objective` and
+    `tweedie_variance_power` left null are filled from the task (`TASK_CHOICES`);
+    `UseCaseConfig` checks them against the task."""
 
     path: Literal["automl"] = "automl"
     estimator_list: list[Estimator] = Field(
         default=["lgbm", "xgboost", "xgb_limitdepth", "catboost"], min_length=1
     )
-    max_iter: int = Field(ge=1)
+    max_iter: int | None = Field(default=None, ge=1)
     trials: dict[Estimator, Annotated[int, Field(ge=1)]] | None = None
-    time_budget_s: int | None = Field(default=None, ge=1)
     seed: int = 42
     folds: int = Field(default=5, ge=2)
     fold_repeats: int = Field(default=1, ge=1)
@@ -674,6 +645,7 @@ class Training(StrictModel):
     monotone: dict[str, Literal["increasing", "decreasing"]] = {}
     search_space: dict[Estimator, dict[str, SearchRange | SearchValue]] = {}
     selection: Selection = Selection()
+    drop_refit_clusters: int | None = Field(default=10, ge=0)
     categoricals: Categoricals = Categoricals()
     calibration: Calibration = Calibration()
     sampling: Sampling | None = None
@@ -707,55 +679,6 @@ class Training(StrictModel):
                 f"training.search_space names {unlisted}, which training.estimator_list does not "
                 f"list ({self.estimator_list}); list the family or drop its entry"
             )
-        return self
-
-    @model_validator(mode="after")
-    def _check_no_class_weights(self) -> "Training":
-        """A class weight changes the class balance without the calibration knowing, so every
-        score would come out too high; sampling does the same job with the offset."""
-        for family, space in self.search_space.items():
-            weights = sorted(name for name in space if name.lower() in CLASS_WEIGHT_PARAMETERS)
-            if weights:
-                raise ValueError(
-                    f"training.search_space.{family} sets {weights}: a class weight shifts every "
-                    "score without the calibration knowing; use training.sampling: "
-                    "{method: negative_downsampling, keep_fraction: …}, which the prior-shift "
-                    "offset undoes"
-                )
-        return self
-
-    @model_validator(mode="after")
-    def _check_no_framework_parameters(self) -> "Training":
-        """A parameter the framework sets for every fit is not the search space's: a `{value}`
-        there would fight `fixed_params` (the objective, the seed, the constraints, the encoder's
-        categoricals, the threads)."""
-        for family, space in self.search_space.items():
-            owned = [name for name in space if name.lower() in FRAMEWORK_PARAMETERS]
-            if owned:
-                uses = [
-                    f"{name}: use {FRAMEWORK_PARAMETERS[name.lower()]}"
-                    if FRAMEWORK_PARAMETERS[name.lower()]
-                    else f"{name}: fixed by the framework"
-                    for name in owned
-                ]
-                raise ValueError(
-                    f"training.search_space.{family} sets what the framework sets for every fit "
-                    f"({'; '.join(uses)}); drop the entry"
-                )
-        return self
-
-    @model_validator(mode="after")
-    def _check_no_column_positions(self) -> "Training":
-        """A parameter that names columns by position is refused: the selection rules and drop
-        and refit fit frames of fewer columns, where a position names another column."""
-        for family, space in self.search_space.items():
-            indexed = sorted(name for name in space if name.lower() in COLUMN_INDEXED_PARAMETERS)
-            if indexed:
-                raise ValueError(
-                    f"training.search_space.{family} sets {indexed}, which names columns by "
-                    "position: the selection rules and drop and refit fit the model on fewer "
-                    "columns, where a position would name another column; drop the entry"
-                )
         return self
 
     @model_validator(mode="after")
@@ -798,9 +721,10 @@ class Training(StrictModel):
 
     @model_validator(mode="after")
     def _check_search_space_names(self) -> "Training":
-        """Each name in a family's space is one the family's `fit` takes, the list Training's
-        `check_spaces` reads too (`model.families`), so a misspelt one fails at load, not after
-        EDA and Feature Checks. Run after the checks above, whose messages say more.
+        """Each name in a family's space is one its `fit` takes and the framework does not set
+        itself, by the lists Training's `check_spaces` reads too (`model.families`): a misspelt
+        name, a class weight, a column position, the objective or the seed fails at load, not
+        after EDA and Feature Checks.
 
         A non-empty `search_space` therefore imports the model libraries (lightgbm, xgboost,
         catboost; about 2 s) at config load: the lists come from their `get_params()`. The import
@@ -808,9 +732,10 @@ class Training(StrictModel):
         config package imports no model code at module load."""
         if not self.search_space:
             return self
-        from core_modelling.model.families import check_params
+        from core_modelling.model.families import check_params, check_searched
 
         for family, space in self.search_space.items():
+            check_searched(family, space)
             check_params(family, space)
         return self
 
@@ -818,7 +743,7 @@ class Training(StrictModel):
 class Slices(StrictModel):
     """Metric slices at the top of the score ranking; either list may be empty."""
 
-    top_pct: list[Annotated[float, Field(gt=0, le=1)]]
+    top_pct: list[Annotated[float, Field(gt=0, le=1)]] = [0.01, 0.05, 0.1]
     top_n: list[Annotated[int, Field(ge=1)]] = []
 
 
@@ -832,7 +757,7 @@ class Intervals(StrictModel):
 class Evaluation(StrictModel):
     """Metric slices, the report's views to leave out (any but the summary) and the intervals."""
 
-    slices: Slices
+    slices: Slices = Slices()
     skip_views: list[str] = []
     intervals: Intervals = Intervals()
 
@@ -894,39 +819,27 @@ class UseCaseConfig(StrictModel):
     features: Features = Features()
     strata: Strata
     eda: Eda = Eda()
-    feature_checks: FeatureChecks = EVERY_CHECK
-    training: Training
-    evaluation: Evaluation
+    feature_checks: FeatureChecks = FeatureChecks()
+    training: Training = Training()
+    evaluation: Evaluation = Evaluation()
     monitoring: Monitoring = Monitoring()
     housekeeping: dict[str, object] | None = None
 
     @model_validator(mode="before")
     @classmethod
-    def _refuse_inference(cls, data: object) -> object:
-        """Refuse the removed `inference` section by name, also when it is empty."""
-        if isinstance(data, dict) and "inference" in data:
-            raise ValueError(
-                "the inference section is gone: the version that scores is an argument of the "
-                "scoring call, never the config (D-143); delete the section"
-            )
-        return data
-
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_entities(cls, data: object) -> object:
-        """Refuse the removed `entities` block by name: one config names one entity (D-034)."""
-        if isinstance(data, dict) and "entities" in data:
-            raise ValueError(
-                "the entities block is gone (0.8.0): a config names one entity, as `entity: "
-                "<name>` at the top beside use_case and domain, and its sources move to "
-                "data.sources; a use case on two entities is two config files (D-034)"
-            )
+    def _refuse_placeholders(cls, data: object) -> object:
+        """Refuse a template's `<…>` values left unfilled, naming every path at once;
+        `housekeeping` holds the environment file's values, not the config's."""
+        if isinstance(data, dict):
+            left = _placeholder_paths({k: v for k, v in data.items() if k != "housekeeping"})
+            if left:
+                raise ValueError(f"fill the template's placeholders: {'; '.join(left)}")
         return data
 
     @model_validator(mode="after")
     def _fill_task_defaults(self) -> "UseCaseConfig":
-        """Fill the nulls the task and the decision decide (`_fill_task_nulls`), so the config
-        states the value in force, recording them as `housekeeping.task_filled` (path → value).
+        """Fill the nulls the task, the decision and `trials` decide (`_fill_task_nulls`), so the
+        config states the value in force, recorded as `housekeeping.task_filled` (path → value).
         A recorded value still unchanged at a later validation (a replayed state, a dump) is
         derived again, so a `set` of the objective refills the calibration; any other value is
         explicit and stays (a `set` takes its path off the record, D-125)."""
@@ -960,6 +873,34 @@ class UseCaseConfig(StrictModel):
                     f"{path} {value!r} is not one the {self.task} task allows: {allowed} (null "
                     "takes the task's default)"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _check_target_fits_task(self) -> "UseCaseConfig":
+        """The target rule is one of the task's, and only a binary target has a rate to cap."""
+        rule, known = self.data.target.rule, TASK_CHOICES[self.task]["target_rule_names"]
+        if rule is not None and rule not in known:
+            raise ValueError(
+                f"data.target.rule {rule!r} is not a {self.task} rule: {known} (null takes "
+                "data.target.column as the target)"
+            )
+        if self.task != "binary" and self.data.rate_band.max is not None:
+            raise ValueError(
+                f"data.rate_band.max is read only for a binary target; the task is {self.task!r}: "
+                "leave it null"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_one_trial_budget(self) -> "UseCaseConfig":
+        """`trials` replaces `max_iter`, which would be ignored beside it. Checked here, once a
+        filled `max_iter` has given way to `trials` (`_fill_task_defaults`)."""
+        if self.training.trials is not None and self.training.max_iter is not None:
+            raise ValueError(
+                f"training.trials and training.max_iter {self.training.max_iter} are both set: "
+                "trials gives each family its own budget, so max_iter would be ignored; set one "
+                "and leave the other null"
+            )
         return self
 
     @model_validator(mode="after")
@@ -1038,11 +979,24 @@ class UseCaseConfig(StrictModel):
         return check_entity_name(value)
 
 
+def _placeholder_paths(node: object, path: str = "") -> list[str]:
+    """Every string under `node` that is a template's `<…>` alone, as `path: value`."""
+    if isinstance(node, dict):
+        items = [(f"{path}.{key}" if path else str(key), value) for key, value in node.items()]
+    elif isinstance(node, list):
+        items = [(f"{path}.{position}", value) for position, value in enumerate(node)]
+    else:
+        found = isinstance(node, str) and re.fullmatch(PLACEHOLDER, node)
+        return [f"{path}: {node}"] if found else []
+    return [left for item_path, value in items for left in _placeholder_paths(value, item_path)]
+
+
 def _fill_task_nulls(cfg: UseCaseConfig) -> dict[str, object]:
     """Fill, in place and in this order, the null `decision.metric` (by the decision type), the
     null `training.objective`, the null `training.tweedie_variance_power` under `tweedie` and the
     null `training.calibration.method` (the decision's entry, else the objective's, else the
-    task's default), from `TASK_CHOICES`; returns path → value filled."""
+    task's default) and the null `data.rate_band.max`, from `TASK_CHOICES`, and the null
+    `training.max_iter` unless `trials` gives the budget; returns path → value filled."""
     choices, decision, training = TASK_CHOICES[cfg.task], cfg.decision, cfg.training
     filled: dict[str, object] = {}
     if decision.metric is None:
@@ -1061,6 +1015,12 @@ def _fill_task_nulls(cfg: UseCaseConfig) -> dict[str, object]:
             or choices["calibration_default"]
         )
         filled["training.calibration.method"] = training.calibration.method
+    if cfg.data.rate_band.max is None and choices["rate_band_max"] is not None:
+        cfg.data.rate_band.max = choices["rate_band_max"]
+        filled["data.rate_band.max"] = choices["rate_band_max"]
+    if training.max_iter is None and training.trials is None:
+        training.max_iter = MAX_ITER
+        filled["training.max_iter"] = MAX_ITER
     return filled
 
 
@@ -1070,6 +1030,20 @@ def snapshot_period(cfg: UseCaseConfig) -> date:
     if cfg.eda.snapshot == "last":
         return cfg.time.observation_window.last
     return cfg.eda.snapshot
+
+
+def column_baselines(cfg: UseCaseConfig) -> dict[str, str]:
+    """The baselines of `decision.baselines` that are a column of the sources, form → column: a
+    `previous_model`, a `historic_predicted_rate` given as a column. Such a column is what the
+    model is judged against, so it is never one of its features (`ledger.resolve_features`)."""
+    columns = {}
+    for baseline in cfg.decision.baselines:
+        if isinstance(baseline, PreviousModel):
+            columns["previous_model"] = baseline.previous_model
+        elif isinstance(baseline, HistoricPredictedRate):
+            if isinstance(baseline.historic_predicted_rate, str):
+                columns["historic_predicted_rate"] = baseline.historic_predicted_rate
+    return columns
 
 
 def asked_budget(cfg: UseCaseConfig) -> dict[str, int]:

@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -23,10 +24,16 @@ from core_modelling.config.audit_log import (
     Entry,
     read_entries,
     record_decision,
-    record_stage_entry,
 )
-from core_modelling.config.identities import resolved_input_hash
-from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir, registered_dir
+from core_modelling.config.identities import feature_signature, resolved_input_hash
+from core_modelling.config.replay import dump_resolved
+from core_modelling.environment import (
+    EnvironmentConfig,
+    audit_log_dir,
+    feature_dir,
+    models_dir,
+    registered_dir,
+)
 from core_modelling.evaluation.records.drift_reference import DRIFT_REFERENCE_FILE
 from core_modelling.lifecycle import register
 from core_modelling.lifecycle.register import (
@@ -34,6 +41,7 @@ from core_modelling.lifecycle.register import (
     DRIFT_FILES,
     _check_signed_after,
     _later_decisions,
+    _trained_config,
 )
 from core_modelling.lifecycle.versions import (
     RECORD_FILE,
@@ -43,16 +51,16 @@ from core_modelling.lifecycle.versions import (
     open_version,
 )
 from core_modelling.periods import period_labels, period_spec
-from core_modelling.runs import register_entry, sign_off
+from core_modelling.runs import register_entry, sign_off, signing_entry
 from core_modelling.sources import feature_source_names
 
 REASON = "every final feature is defensible"
-# The version's files besides its bundle's (lifecycle.md → The version's folder).
+LEAK = "leakage.too_strong"
+# The version's files besides its bundle's (lifecycle.md → "A registered version").
 VERSION_FILES = {
     "registration.json",
     "resolved_config.yml",
     "model_card.json",
-    "model_card.html",
     "model_card_page.html",
     "drift_reference/drift_edges.parquet",
     "drift_reference/drift_features.parquet",
@@ -62,6 +70,7 @@ VERSION_FILES = {
     "reports/feature_checks.html",
     "reports/model_results.html",
     "decisions.json",
+    "findings.parquet",
 }
 
 
@@ -97,6 +106,20 @@ def _decision_files(cfg: UseCaseConfig, env: EnvironmentConfig, folder: Path) ->
     config_path.write_text(yaml.safe_dump(config, sort_keys=False))
     env_path.write_text(yaml.safe_dump(env.model_dump(mode="json"), sort_keys=False))
     return {"config_path": str(config_path), "env_path": str(env_path)}
+
+
+def _flag_after_the_sign_off(
+    env: EnvironmentConfig, cfg: UseCaseConfig, run: str, feature: str
+) -> None:
+    """Make the workspace's Feature Checks result flag `feature` and be later than the run's
+    sign-off, which is dated back (times are to the second)."""
+    path = Path(feature_dir(env, cfg, "feature_checks")) / "feature_checks.json"
+    raised = json.loads(path.read_text())["findings"]
+    raised[LEAK]["features"].append(feature)
+    _edit_json(path, findings=raised)
+    signing = signing_entry(cfg, env, run)
+    _edit_json(Path(audit_log_dir(env, cfg)) / f"{signing.seq:04d}.json",
+               time="2000-01-01T00:00:00+00:00")  # fmt: skip
 
 
 def _model_file(folder: Path) -> str:
@@ -250,6 +273,25 @@ def test_register_refuses_a_changed_resolved_config(
         register(card_quick, env, spark, run)
 
 
+def test_a_config_stored_before_a_field_existed_is_as_trained(
+    cc_config: UseCaseConfig, tmp_path: Path
+) -> None:
+    """Training's resolved config is hashed as stored: one written before a field with a default
+    existed is accepted, the default filled; a changed value is refused."""
+    path = tmp_path / "training" / RESOLVED_CONFIG_FILE
+    path.parent.mkdir()
+    stored = yaml.safe_load(dump_resolved(cc_config))
+    del stored["evaluation"]["intervals"]["level"]
+    path.write_text(yaml.safe_dump(stored, sort_keys=False))
+    run = {"resolved_input_hash": resolved_input_hash(stored)}
+    read = SimpleNamespace(folder=str(tmp_path), run=run)
+    assert _trained_config(read) == cc_config
+    stored["training"]["seed"] += 1
+    path.write_text(yaml.safe_dump(stored, sort_keys=False))
+    with pytest.raises(ValueError, match="run.json records.*train the run again"):
+        _trained_config(read)
+
+
 def test_register_refuses_another_framework_version(
     spark: SparkSession,
     trained_env: EnvironmentConfig,
@@ -307,9 +349,9 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A final feature excluded and one held after the sign-off stop the registration, naming
-    both; a rerun writing the seen finding's flag again after the next sign-off stops it again;
-    signed off once more, the run registers, and both are printed and kept in
+    """A final feature excluded after the sign-off and one held by a Feature Checks result written
+    after it stop the registration, naming both; signed off again, the run registers, and both
+    are printed and kept in
     `later_decisions`. Labels set after Evaluation, which ran without them, reach the record and
     the version's card and one-page form."""
     run = evaluated_card.meta["run_id"]
@@ -319,31 +361,23 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     files = _decision_files(card_quick, env, tmp_path)
     entry = record_decision(files["config_path"], exclude=[excluded], reason="drifts",
                             env_path=files["env_path"])  # fmt: skip
-    flag = record_stage_entry(card_quick, env, stage="feature_checks", op="flag",
-                              finding="checks.later_review", features=[held],
-                              reason="flagged after training")  # fmt: skip
+    _flag_after_the_sign_off(env, card_quick, run, held)
     labels = {"product": "label_product", "activity": "label_activity"}
     labelled = UseCaseConfig.model_validate({**card_quick.model_dump(), **labels})
-    unseen = re.escape(f"{excluded} (excluded, entry {entry.seq}), {held} (held, entry {flag.seq})")
-    with pytest.raises(ValueError, match=f"holds its final features since: {unseen}"):
+    unseen = (f"{excluded} is excluded by audit-log entry {entry.seq}",
+              f"{held} is held by Feature Checks on {LEAK}")  # fmt: skip
+    with pytest.raises(ValueError, match=re.escape(f"since then {'; '.join(unseen)}")):
         register(labelled, env, spark, run)
     assert not _local(registered_dir(env, card_quick.use_case)).exists()
-    sign_off(card_quick, env, run, "seen, registered as trained")
-    again = record_stage_entry(card_quick, env, stage="feature_checks", op="flag",
-                               finding="checks.later_review", features=[held],
-                               reason="the same finding, written again by a rerun")  # fmt: skip
-    with pytest.raises(ValueError, match=re.escape(f"since: {held} (held, entry {again.seq})")):
-        register(labelled, env, spark, run)
-    signing = sign_off(card_quick, env, run, "seen again, registered as trained")
+    signing = sign_off(card_quick, env, run, "seen, registered as trained")
     record = register(labelled, env, spark, run)
-    assert again.seq < signing.seq == record["log_entries"]["sign_off"]
+    assert signing.seq == record["log_entries"]["sign_off"]
     assert record["later_decisions"] == [
-        {"feature": excluded, "state": "excluded", "entry": entry.seq},
-        {"feature": held, "state": "held", "entry": again.seq},
+        {"feature": excluded, "state": "excluded", "entry": entry.seq, "findings": []},
+        {"feature": held, "state": "held", "entry": None, "findings": [LEAK]},
     ]
     printed = capsys.readouterr().out
-    assert f"{excluded} is excluded by audit-log entry {entry.seq}" in printed
-    assert f"{held} is held by audit-log entry {again.seq}" in printed
+    assert all(line in printed for line in unseen)
     assert "train again to apply it" in printed
     folder = _version_folder(env, record)
     card = json.loads((folder / "model_card.json").read_text())
@@ -355,75 +389,82 @@ def test_register_needs_a_sign_off_after_a_later_decision_and_takes_the_labels(
     assert all(value in page for value in labels.values())
 
 
-def test_the_versions_decisions_hold_the_entries_in_force_for_its_run(
+def test_the_versions_decisions_are_the_whole_log(
     spark: SparkSession,
     trained_env: EnvironmentConfig,
     card_quick: UseCaseConfig,
     evaluated_card: StageResult,
     tmp_path: Path,
 ) -> None:
-    """The version's `decisions.json` holds the entries in force for the registered run with the
-    working log's numbers: a deleted run's entry is left out, the revert and the record's
-    sign-off are in, and the working log keeps every entry."""
+    """The version's `decisions.json` holds every entry of the working log as it was before the
+    `register` entry, an undone one and its revert included."""
     run = evaluated_card.meta["run_id"]
     env = _signed_copy(trained_env, card_quick, run, tmp_path / "workspace")
     files = _decision_files(card_quick, env, tmp_path)
-    other = record_stage_entry(card_quick, env, stage="training", op="run",
-                               run_id="r099", reason="a run deleted since")  # fmt: skip
-    record_decision(files["config_path"], revert_to=other.seq - 1, reason="undo",
+    undone = record_decision(files["config_path"], set={"training.max_iter": 7}, reason="try",
+                             env_path=files["env_path"])  # fmt: skip
+    record_decision(files["config_path"], revert_to=undone.seq - 1, reason="undo",
                     env_path=files["env_path"])  # fmt: skip
     record = register(card_quick, env, spark, run)
     document = json.loads((_version_folder(env, record) / "decisions.json").read_text())
     copied = [Entry.model_validate(entry) for entry in document["entries"]]
-    assert {entry.run_id for entry in copied if entry.run_id is not None} == {run}
-    assert "revert" in {entry.op for entry in copied}
-    assert other.seq not in {entry.seq for entry in copied}
-    assert record["log_entries"]["sign_off"] in {entry.seq for entry in copied}
-    working = {entry.seq for entry in read_entries(audit_log_dir(env, card_quick))}
-    assert {entry.seq for entry in copied} < working
+    *before, last = read_entries(audit_log_dir(env, card_quick))
+    assert copied == before and last.op == "register"
+    assert [entry.op for entry in copied] == ["sign_off", "set", "revert"]
 
 
-def test_the_gate_compares_entry_numbers_with_the_sign_off() -> None:
-    """A later decision is unseen exactly when its entry follows the sign-off in force: an
-    exclusion renewed after it, and a flag the sign-off saw, closed and written again after it,
-    are refused; the exclusion and the flag written before it pass."""
-    flag = dict(finding="leakage.too_strong", stage="feature_checks", by={"kind": "stage",
-                "id": "feature_checks"})  # fmt: skip
-    signing = build_entry(3, "sign_off", stage="training", run_id="r001", signature="s" * 64,
-                          features=["tenure", "age"])  # fmt: skip
-    entries = [build_entry(1, "exclude", features=["tenure"]),
-               build_entry(2, "flag", features=["age"], **flag), signing]  # fmt: skip
-    seen = _later_decisions(entries, ["tenure", "age"])
-    _check_signed_after("r001", seen, signing)
-    entries += [build_entry(4, "include", features=["tenure"]),
-                build_entry(5, "exclude", features=["tenure"]),
-                build_entry(6, "flag", features=[], **flag),
-                build_entry(7, "flag", features=["age"], **flag)]  # fmt: skip
-    later = _later_decisions(entries, ["tenure", "age"])
-    unseen = re.escape("since: tenure (excluded, entry 5), age (held, entry 7)")
-    with pytest.raises(ValueError, match=unseen):
-        _check_signed_after("r001", later, signing)
+def _signing(seq: int, names: list[str]) -> Entry:
+    """A person's `sign_off` of run `r001` as entry `seq`, for these numeric final features."""
+    signed = [{"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in names]
+    return build_entry(seq, "sign_off", stage="sign_off", run_id="r001", features=names,
+                       signed_features=signed,
+                       feature_signature=feature_signature(signed))  # fmt: skip
+
+
+def test_the_gate_refuses_what_the_signer_has_not_seen() -> None:
+    """A final feature excluded before the sign-off, and one held by a Feature Checks result
+    older than it, pass; an exclusion renewed after it, and a result written after it, are
+    refused, naming both."""
+    raised = {LEAK: {"kind": "flag", "count": 1, "features": ["age"]}}
+    signing = _signing(2, ["tenure", "age"])
+    entries = [build_entry(1, "exclude", features=["tenure"]), signing]
+    seen = _later_decisions(entries, raised, ["tenure", "age"])
+    assert [(item["feature"], item["state"]) for item in seen] == [
+        ("tenure", "excluded"),
+        ("age", "held"),
+    ]
+    _check_signed_after("r001", seen, signing, "2026-11-06T09:59:59+00:00")
+    entries += [build_entry(3, "include", features=["tenure"]),
+                build_entry(4, "exclude", features=["tenure"])]  # fmt: skip
+    later = _later_decisions(entries, raised, ["tenure", "age"])
+    unseen = f"tenure is excluded by audit-log entry 4; age is held by Feature Checks on {LEAK}"
+    with pytest.raises(ValueError, match=f"since then {unseen}"):
+        _check_signed_after("r001", later, signing, "2026-11-06T10:00:01+00:00")
 
 
 def test_an_include_after_the_sign_off_that_holds_a_feature_again_is_unseen() -> None:
-    """A feature flagged (2), excluded (4) and signed off as excluded (6) is held again by an
-    include after the sign-off (8): the hold is named by the include, which the signer never
-    saw, not by the older flag."""
-    flag = dict(finding="leakage.too_strong", by={"kind": "stage", "id": "feature_checks"})
-    signing = build_entry(6, "sign_off", stage="training", run_id="r001", signature="s" * 64,
-                          features=["age"])  # fmt: skip
-    entries = [build_entry(2, "flag", features=["age"], **flag),
-               build_entry(4, "exclude", features=["age"]), signing,
+    """A flagged feature, excluded (4) and signed off as excluded (6), is held again by an
+    include after the sign-off (8), which the signer never saw."""
+    raised = {LEAK: {"kind": "flag", "count": 1, "features": ["age"]}}
+    signing = _signing(6, ["age"])
+    entries = [build_entry(4, "exclude", features=["age"]), signing,
                build_entry(8, "include", features=["age"])]  # fmt: skip
-    later = _later_decisions(entries, ["age"])
-    with pytest.raises(ValueError, match=re.escape("since: age (held, entry 8)")):
-        _check_signed_after("r001", later, signing)
+    later = _later_decisions(entries, raised, ["age"])
+    with pytest.raises(ValueError, match=f"age is held by Feature Checks on {LEAK}"):
+        _check_signed_after("r001", later, signing, "2026-11-06T09:00:00+00:00")
+
+
+def test_the_gate_refuses_a_run_without_a_feature_checks_result() -> None:
+    """No result (an EDA rerun removed it) is refused, though nothing is known to be held."""
+    signing = _signing(1, ["age"])
+    with pytest.raises(ValueError, match="no Feature Checks result.*rerun feature_checks"):
+        _check_signed_after("r001", [], signing, "")
 
 
 def test_version_holds_the_contract_files_and_names_no_run(registered_card: Registered) -> None:
     """The version holds exactly the contract's files, each listed in its record with its
-    SHA-256, the record its keys in order; the bundle and the drift reference are the run's byte
-    for byte, and no file but `decisions.json` names the run."""
+    SHA-256, the record its keys in order; the bundle, the drift reference and the findings are
+    the run's byte for byte, and no file but `decisions.json` names the run."""
     env, record = registered_card.env, registered_card.record
     folder = _version_folder(env, record)
     run_folder = _run_folder(env, registered_card.cfg, registered_card.run)
@@ -437,6 +478,8 @@ def test_version_holds_the_contract_files_and_names_no_run(registered_card: Regi
     for name in DRIFT_FILES:
         copied = folder / "drift_reference" / Path(name).name
         assert copied.read_bytes() == (run_folder / "evaluation" / name).read_bytes()
+    findings = run_folder / "analysis" / "findings.parquet"
+    assert (folder / "findings.parquet").read_bytes() == findings.read_bytes()
     run_number = re.compile(rb"(?<![0-9A-Za-z_])" + registered_card.run.encode() + rb"(?![0-9])")
     naming = [name for name in sorted(found - {"decisions.json"})
               if run_number.search((folder / name).read_bytes())]  # fmt: skip
@@ -482,7 +525,7 @@ def test_scoring_reference_comes_from_the_run_folder(registered_card: Registered
     assert all(list(shares) == labels for shares in expected.values())
     assert reference["eligible_rows"] == {label: evaluation["eligible_rows"][label]
                                           for label in labels}  # fmt: skip
-    assert reference["target_mean"] == evaluation["base"]
+    assert reference["target_mean"] == evaluation["train_level"]
     table = pd.read_parquet(run_folder / "evaluation" / "tables" / "features.parquet")
     columns = {"null_share": "null_share_test", "unseen_share": "unseen_share_test"}
     shares = table.set_index("feature").loc[training["final_features"], list(columns.values())]
@@ -558,7 +601,7 @@ def test_register_writes_a_lost_register_entry(
     assert "nothing new was published" in capsys.readouterr().out
     versions = [path.name for path in _local(registered_dir(env, record["use_case"])).iterdir()]
     assert versions == [record["model_version"]]
-    assert register_entry(card_quick, env, run).version == record["model_version"]
+    assert register_entry(card_quick, env, run).model_version == record["model_version"]
     assert card_path.read_bytes() == before
 
 

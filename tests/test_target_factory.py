@@ -7,7 +7,8 @@ unit lacks a period of the window (the panel edge, a leaver, a gap). A weekly an
 with explicit dates check that the window counts the config's period, a missing one a gap.
 Hand-made sources written to parquet check what `load_targets` refuses: a target column of the
 wrong type or values, and periods missing from the target source; and that a NaN in the target
-column is no label, like a null, on both tasks and both routes.
+column is no label, like a null, on both tasks and both routes; an upstream target needs a known
+label in the last labelled period, and a decimal one is read as the task's type.
 On the unit preset, the built flag targets equal the oracle's `realised_target` on the rows the
 oracle deems eligible, nulls included, and the conversions per period its acquisitions. The
 summary shows the labels up to the window's last period, the `all` row's over the window.
@@ -15,9 +16,11 @@ summary shows the labels up to the window's last period, the `all` row's over th
 
 import calendar
 import io
+import re
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from datetime import date
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -256,18 +259,6 @@ def test_null_value_share_counts_windows_with_a_raw_null(
     assert summary["null_share"].tolist() == [0, 1, 1, 1, 0.75]
 
 
-@pytest.mark.parametrize(
-    "task, rule, known", [("binary", "forward_sum", "flag_goes_up"), ("regression", "x", "sum")]
-)
-def test_unknown_rule_fails_naming_the_task_rules(
-    spark: SparkSession, cc_config: UseCaseConfig, task: str, rule: str, known: str
-) -> None:
-    """A rule the task's spec doesn't hold fails naming the task and its rules."""
-    cfg = _variant(cc_config, task=task, rule=rule, column="value")
-    with pytest.raises(ValueError, match=f"{rule!r} for task {task!r}; its rules: .*{known}"):
-        build_targets(_panel(spark, {"a": [0, 0, 0, 0]}), cfg)
-
-
 def test_target_lineage_is_the_column_then_the_listed_ones(cc_config: UseCaseConfig) -> None:
     """The rule's column first, then the config's lineage in order, without repeats."""
     assert target_lineage(cc_config) == ["cc_flag"]
@@ -386,16 +377,16 @@ def test_all_nan_target_fails_as_no_known_target(
 
 
 @pytest.mark.parametrize("task", ["binary", "regression"])
-def test_all_nan_upstream_target_fails_the_tail_check(
+def test_all_nan_upstream_target_has_no_known_label(
     spark: SparkSession,
     write_sources: Callable[..., EnvironmentConfig],
     cc_config: UseCaseConfig,
     task: str,
 ) -> None:
-    """A ready-made target of NaN only is read as all nulls, so the tail check finds no value."""
+    """A ready-made target of NaN only is read as all nulls, so no period has a known label."""
     env = write_sources({"retail_holdings": _panel(spark, {"a": [NAN] * 8}, "double")})
     cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=None, column="value")
-    with pytest.raises(ValueError, match=r"no value in 2025-03"):
+    with pytest.raises(ValueError, match=r"no known label in 2025-03"):
         load_targets(cfg, env, spark)
 
 
@@ -500,42 +491,70 @@ def test_upstream_column_is_the_target(
     assert targets.exceptAll(expected).count() == expected.exceptAll(targets).count() == 0
 
 
-def test_upstream_target_known_in_the_last_w_periods_is_refused(
-    spark: SparkSession, unit_env: EnvironmentConfig, cc_config: UseCaseConfig
+@pytest.mark.parametrize(
+    "series, note",
+    [
+        ([0, 1, 0, 0, 1], "^upstream .* ends at 2025-03, before 2025-06 .* cannot be checked"),
+        ([0, 1, 0, 0, 1, None, None, None], None),
+        ([0, 1, 0, 0, 1, 1, None, None], "in 2025-04; .* should be 2025-03: upstream fills"),
+        ([0, 1, 0, 0, 1, *[None] * 5], "in 2025-03; .* should be 2025-05: the labels lag"),
+    ],
+    ids=["matured periods only", "null tail", "filled tail", "lagging labels"],
+)
+def test_upstream_labels_need_the_last_labelled_period_only(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    cc_config: UseCaseConfig,
+    series: list,
+    note: str | None,
 ) -> None:
-    """An upstream column with values in the source's last w periods, where no target over
-    t+1 … t+w can be known yet, is refused: here the holding flag itself."""
-    cfg = _variant(cc_config, rule=None, column="cc_flag")
-    with pytest.raises(
-        ValueError,
-        match=r"'cc_flag' of 'retail_holdings' has values in the source's last 3 periods "
-        r"\(2026-07 … 2026-09\).*fills immature labels or uses another window",
-    ):
-        load_targets(cfg, unit_env, spark)
+    """An upstream target is read when the validation period (2025-03) has a known label: a table
+    ending w periods later with a null tail without a word; one ending earlier with a line that
+    its labels' maturity cannot be checked; a last known label elsewhere than w periods before
+    the source's end with another. Both are printed as warnings and logged."""
+    env = write_sources({"retail_holdings": _panel(spark, {"a": series})})
+    cfg = _variant(cc_config, time=SHORT_TIME, rule=None, column="value")
+    with redirect_stdout(io.StringIO()) as printed:
+        targets, log = load_targets(cfg, env, spark)
+    assert _targets(targets) == {"a": series}
+    if note is None:
+        assert "upstream_tail" not in log and "warning" not in printed.getvalue()
+    else:
+        assert re.search(note, log["upstream_tail"])
+        assert f"warning: {log['upstream_tail']}" in printed.getvalue()
 
 
-def test_upstream_target_with_a_longer_window_is_refused(
+def test_upstream_target_without_a_label_at_the_validation_period_is_refused(
     spark: SparkSession, write_sources: Callable[..., EnvironmentConfig], cc_config: UseCaseConfig
 ) -> None:
-    """An upstream column null in the last w + 1 periods was built with a longer window than
-    `w`: its target windows would overlap the validation period's (§4.2)."""
+    """An upstream column null from the validation period on is refused naming the period: not
+    labelled yet, or built with a longer window than `w` (§4.2)."""
     upstream = _panel(spark, {"a": [0, 0, 0, 0, None, None, None, None]})
     env = write_sources({"retail_holdings": upstream})
     cfg = _variant(cc_config, time=SHORT_TIME, rule=None, column="value")
-    with pytest.raises(ValueError, match=r"no value in 2025-03, the last period.*seems longer"):
+    with pytest.raises(ValueError, match=r"no known label in 2025-03 \(time\.validation_period\)"):
         load_targets(cfg, env, spark)
 
 
-def test_upstream_value_in_the_first_of_the_last_w_periods_is_refused(
-    spark: SparkSession, write_sources: Callable[..., EnvironmentConfig], cc_config: UseCaseConfig
+@pytest.mark.parametrize("rule", [True, False], ids=["rule", "upstream"])
+@pytest.mark.parametrize("task, kind", [("binary", "int"), ("regression", "double")])
+def test_decimal_target_is_read_as_the_tasks_type(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    cc_config: UseCaseConfig,
+    task: str,
+    kind: str,
+    rule: bool,
 ) -> None:
-    """The tail is all w last periods: a value at period end - w + 1 is refused even when the
-    last w - 1 periods are null (a tail one period short would let it through)."""
-    upstream = _panel(spark, {"a": [0, 0, 0, 0, 0, 1, None, None]})
-    env = write_sources({"retail_holdings": upstream})
-    cfg = _variant(cc_config, time=SHORT_TIME, rule=None, column="value")
-    with pytest.raises(ValueError, match=r"has values in the source's last 3 periods"):
-        load_targets(cfg, env, spark)
+    """A target column stored as a decimal gives an int flag or a double amount on both routes,
+    never a `Decimal`, which no log or metric reads."""
+    values = [Decimal(value) for value in (0, 1, 0, 0, 1, 0, 0, 0)]
+    env = write_sources({"retail_holdings": _panel(spark, {"a": values}, "decimal(5,0)")})
+    built = {"binary": "flag_goes_up", "regression": "forward_sum"}[task]
+    cfg = _variant(cc_config, task=task, time=SHORT_TIME, rule=built if rule else None,
+                   column="value")  # fmt: skip
+    targets, _ = load_targets(cfg, env, spark)
+    assert dict(targets.dtypes)["target"] == kind
 
 
 @pytest.fixture(scope="module")

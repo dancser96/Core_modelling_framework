@@ -67,6 +67,7 @@ FLAML_SWITCHES = {  # training.md → "The search", item 5
     "ensemble": False,  # the bundle holds one booster in one native file (D-051)
     "early_stop": False,  # a trial budget means that many trials
     "sample": False,  # no subsampled early trials, whatever the evaluation method
+    "mlflow_logging": False,  # FLAML's default True logs to whatever MLflow run is active
     "log_type": "all",  # the trials table needs every trial
     "skip_transform": True,  # FLAML's hidden imputation and recoding never run (T38)
 }

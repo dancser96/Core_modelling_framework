@@ -1,4 +1,4 @@
-# Dev-only synthetic data package (D-041). Never part of core_modelling; not needed inside the bank.
+# Dev-only synthetic data package (D-041). Never part of core_modelling.
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

@@ -1,7 +1,7 @@
 """The neutral report theme: palette, fonts and the colours charts and tables share.
 
-One dict, so the writer's CSS, the chart primitives and the table styling agree. The bank's own
-theme is read from `conf/local/` in M4; nothing here names a brand.
+One dict, so the writer's CSS, the chart primitives and the table styling agree. A theme of the
+bank's own is not built: the environment file refuses a `theme` value. Nothing here names a brand.
 """
 
 THEME: dict = {

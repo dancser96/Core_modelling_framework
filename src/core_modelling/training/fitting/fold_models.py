@@ -50,7 +50,7 @@ def fit_fold_models(
     with the configuration merged over them) on the first dealing's folds.
 
     Receives the encoded train frame `X` (one row per client and period, the columns in the
-    encoder's order, checked by the caller with `check_order`), its target `y` and `folds`, the
+    encoder's order, which no step after the encoding changes), its target `y` and `folds`, the
     frame's fold columns on the same rows. Returns `(margins, contributions)`: one margin per
     row, and one row of contributions per row with a column per feature in `X`'s order and the
     base value last, each from the model fitted without that row's fold, predicted on `threads`;
@@ -94,8 +94,8 @@ def every_dealing_loss(
 def fit_final_model(
     X: pd.DataFrame, y: np.ndarray, family: str, params: dict, task: str, threads: int | None
 ) -> FinalModel:
-    """The family's own `fit` on every train row as trained (`X` checked by the caller with
-    `check_order`), at `params`, with its margins on those rows predicted on `threads`. A
+    """The family's own `fit` on every train row as trained (`X`'s columns in the
+    encoder's order), at `params`, with its margins on those rows predicted on `threads`. A
     booster whose feature names are not `X`'s columns fails loud (D-094 (a))."""
     booster = FAMILIES[family].fit(X, y, params, task)
     description = FAMILIES[family].describe(booster)

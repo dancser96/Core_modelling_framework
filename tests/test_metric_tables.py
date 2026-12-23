@@ -12,21 +12,29 @@ import pandas as pd
 import pytest
 from cells_oracle import cells_from_rows
 from conftest import REGRESSION
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 from scipy.special import expit
 from sklearn.metrics import log_loss
 
 from core_modelling.artifacts import STAGE_SCHEMA_VERSIONS
 from core_modelling.config import UseCaseConfig
 from core_modelling.evaluation.metrics.baselines import (
+    NOT_CHOSEN,
     NULL_SCORE,
     RAW_FEATURE,
+    SAME_ROWS,
+    ResolvedBaseline,
     add_baselines,
-    baseline_columns,
     baseline_loss,
+    carried_columns,
     choose_single_feature,
+    column_baseline_warnings,
     compare_baselines,
     describe_baseline_columns,
+    known_parts,
+    known_rows,
+    ranking_baselines,
+    resolve_baselines,
 )
 from core_modelling.evaluation.metrics.tables import MEAN, metric_rows, metric_tables
 from core_modelling.evaluation.records.drift_reference import _feature_shares, build_drift_reference
@@ -44,6 +52,7 @@ TEST_PERIODS = ["2024-01", "2024-02", "2024-03"]
 VALIDATION = "2024-06"
 BASE = 0.1
 PREVIOUS = [{"previous_model": "old_score"}]  # a previous model's score column as a baseline
+INCOME = {"feature": "income", "kind": "numeric", "sign": 1, "levels": None}  # a single feature
 
 
 def _rows(clients: int = 3_000) -> pd.DataFrame:
@@ -288,7 +297,8 @@ def test_a_baseline_value_left_undefined_reads_not_available(
     undefined = (feature["part"] == "validation") & (feature["metric"] == "roc_auc")
     feature.loc[undefined, ["value", "low", "high"]] = np.nan
     metrics = {"model": tables["metrics"], "single_feature": feature}
-    table = compare_baselines(metrics, card, BASE, {}, card.training.objective)
+    baselines = resolve_baselines(card, INCOME, BASE)
+    table = compare_baselines(metrics, card, baselines, {}, card.training.objective)
     table = table.set_index(["scorer", "part", "metric"])
     cell = table.loc[("single_feature", "validation", "roc_auc")]
     assert cell["unavailable"].startswith("not available") and np.isnan(cell["value"])
@@ -324,22 +334,40 @@ def test_a_run_feature_without_an_analysis_ledger_row_is_refused() -> None:
         choose_single_feature(run_ledger, analysis, {})
 
 
-def test_metric_tables_refuse_cells_and_a_population_they_cannot_read(
+def test_the_baselines_resolve_to_one_record_each_in_config_order(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A rate form holds its number, a ranking one the column its score reads, a single feature
+    that was not chosen neither. The ranking ones come single feature first, the scores table's
+    column order; of their columns only those that are no feature of the bundle are carried."""
+    entries = [
+        *PREVIOUS,
+        {"historic_predicted_rate": 0.2},
+        "single_feature",
+        "population_base_rate",
+    ]
+    cfg = variant(decision={"baselines": entries})
+    previous = ResolvedBaseline("previous_model", "old_score", None)
+    historic = ResolvedBaseline("historic_predicted_rate", None, 0.2)
+    single = ResolvedBaseline("single_feature", "income", None)
+    base_rate = ResolvedBaseline("population_base_rate", None, BASE)
+    baselines = resolve_baselines(cfg, INCOME, BASE)
+    assert baselines == [previous, historic, single, base_rate]
+    assert ranking_baselines(baselines) == [single, previous]
+    assert previous.score_column == "baseline_previous_model"
+    assert carried_columns(baselines, ["income"]) == ["old_score"]
+    assert resolve_baselines(cfg, None, BASE)[2] == ResolvedBaseline("single_feature", None, None)
+
+
+def test_metric_tables_refuse_cells_they_cannot_read(
     card: UseCaseConfig, built: tuple[pd.DataFrame, dict[str, pd.DataFrame]]
 ) -> None:
-    """A stratum that is no `strata.variables`, a period of the cells without its eligible
-    population, a part without cells and a stratum with a null level are each refused, naming
-    what is wrong, before any table is returned."""
+    """A part without cells and a stratum with a null level are each refused, naming what is
+    wrong, before any table is returned."""
     rows, _ = built
     cells, strata = _model_cells(rows)
     population = _population(rows)
     arguments = (card, BASE)
-    with pytest.raises(ValueError, match=r"\['region'\] are not among the strata.variables"):
-        metric_tables(cells, {"region": strata["segment"]}, *arguments, population,
-                      loss="log_loss")  # fmt: skip
-    short_population = {name: size for name, size in population.items() if name != VALIDATION}
-    with pytest.raises(ValueError, match=r"no eligible population for the periods \['2024-06'\]"):
-        metric_tables(cells, strata, *arguments, short_population, loss="log_loss")
     no_validation = {**cells, "all": cells["all"].loc[cells["all"]["part"] != "validation"]}
     with pytest.raises(ValueError, match=r"the parts \['validation'\] hold no score cells"):
         metric_tables(no_validation, strata, *arguments, population, loss="log_loss")
@@ -367,13 +395,15 @@ def test_compare_baselines_gives_not_available_for_a_raw_features_log_loss(
     card: UseCaseConfig, built: tuple[pd.DataFrame, dict[str, pd.DataFrame]]
 ) -> None:
     """The raw feature fills AUC and has no log loss or mean prediction, by its form; the base
-    rate shows its rate; the observed rate stands beside them."""
+    rate shows its rate; the observed rate stands beside them. A single feature that was not
+    chosen has no table, and every cell says so."""
     rows, tables = built
     feature = rows.assign(score=rows["score"] + np.random.default_rng(1).normal(0, 0.2, len(rows)))
     feature_cells = {"all": _cells(feature, [], bin_quantiles(BINARY_GRID), None)}
     metrics = {"model": tables["metrics"],
                "single_feature": metric_rows(feature_cells, card, BASE, loss=None)}  # fmt: skip
-    table = compare_baselines(metrics, card, BASE, {}, card.training.objective)
+    baselines, objective = resolve_baselines(card, INCOME, BASE), card.training.objective
+    table = compare_baselines(metrics, card, baselines, {}, objective)
     table = table.set_index(["scorer", "part", "metric"])
     assert table.loc[("single_feature", "test", "log_loss"), "unavailable"] == RAW_FEATURE
     assert np.isnan(table.loc[("single_feature", "test", "log_loss"), "value"])
@@ -385,51 +415,79 @@ def test_compare_baselines_gives_not_available_for_a_raw_features_log_loss(
     )
     observed = rows.loc[rows["part"] == "test", "target"].mean()
     assert table.loc[("observed", "test", "mean_prediction"), "value"] == pytest.approx(observed)
+    unchosen = resolve_baselines(card, None, BASE)
+    table = compare_baselines({"model": tables["metrics"]}, card, unchosen, {}, objective)
+    single = table.loc[table["scorer"] == "single_feature"]
+    assert len(single) and single["value"].isna().all()
+    assert (single["unavailable"] == NOT_CHOSEN).all()
 
 
-def test_a_previous_models_nulls_rank_lowest_and_switch_its_level_metrics_off(
+def test_a_previous_model_with_nulls_is_judged_beside_the_model_on_the_same_rows(
     variant: Callable[..., UseCaseConfig], built: tuple[pd.DataFrame, dict[str, pd.DataFrame]]
 ) -> None:
-    """A previous model with 20% nulls (scored at `NULL_SCORE`) fills AUC and reads "has nulls
-    (20.0%)" on its log loss and mean prediction, decided from its facts before any cell."""
+    """A previous model that is the model itself on the 80% of test rows where it is known, and
+    null on all of validation: on test it fills every metric and equals the model's row on the
+    same rows, never the model's on every row; on validation both read why there is no number;
+    each names the share left out, and one warning names it too."""
     rows, tables = built
     cfg = variant(decision={"baselines": PREVIOUS},
                   evaluation={"intervals": {"replicates": REPLICATES}})  # fmt: skip
-    nulls = np.random.default_rng(2).random(len(rows)) < 0.2
-    previous = rows.assign(score=rows["score"].where(~nulls, NULL_SCORE))
-    facts = {"previous_model": {"null_share": 0.2, "min": 0.01, "max": 0.95}}
+    test = rows["part"] == "test"
+    known = rows.loc[test & (np.random.default_rng(2).random(len(rows)) >= 0.2)]
+    left_out = {"test": 1 - len(known) / test.sum(), "validation": 1.0}
+    facts = {"previous_model": {"null_share": left_out, "min": 0.01, "max": 0.95}}
     objective = cfg.training.objective
-    loss, _ = baseline_loss("previous_model", cfg, facts["previous_model"], objective)
-    previous_cells = {"all": _cells(previous, [], bin_quantiles(BINARY_GRID), loss)}
-    metrics = {"model": tables["metrics"],
-               "previous_model": metric_rows(previous_cells, cfg, BASE, loss=loss)}  # fmt: skip
-    table = compare_baselines(metrics, cfg, BASE, facts, objective)
-    table = table.set_index(["scorer", "part", "metric"])
-    for label in ("log_loss", "mean_prediction"):
-        cell = table.loc[("previous_model", "test", label)]
-        assert cell["unavailable"] == "not available: `old_score` has nulls (20.0%)"
-        assert np.isnan(cell["value"])
-    assert 0.5 < table.loc[("previous_model", "test", "roc_auc"), "value"]
+    parts = known_parts(facts["previous_model"])
+    baselines = resolve_baselines(cfg, None, BASE)
+    loss, reasons = baseline_loss(baselines[0], cfg, facts["previous_model"], objective)
+    assert (parts, loss, reasons) == (("test",), "log_loss", {})
+    known_cells = {"all": _cells(known, [], bin_quantiles(BINARY_GRID), loss)}
+    on_known = metric_rows(known_cells, cfg, BASE, loss=loss, parts=parts)
+    same_rows = SAME_ROWS.format(form="previous_model")
+    metrics = {"model": tables["metrics"], "previous_model": on_known, same_rows: on_known}
+    comparison = compare_baselines(metrics, cfg, baselines, facts, objective)
+    assert list(dict.fromkeys(comparison["scorer"])) == [
+        "model", "previous_model", same_rows, "observed"
+    ]  # fmt: skip
+    table = comparison.set_index(["scorer", "part", "metric"])
+    for label in ("log_loss", "roc_auc", "mean_prediction"):
+        cell, model = (table.loc[(name, "test", label)] for name in ("previous_model", same_rows))
+        assert cell["value"] == model["value"] != table.loc[("model", "test", label), "value"]
+        assert cell["unavailable"] == model["unavailable"] == ""
+        absent = table.loc[(same_rows, "validation", label)]
+        assert absent["unavailable"] == "not available: null on every validation row"
+        assert np.isnan(absent["value"]) and absent["share_left_out"] == 1
+    assert table.loc[(same_rows, "test", "ap"), "share_left_out"] == left_out["test"]
+    assert (table.loc[["model", "observed"], "share_left_out"] == 0).all()
+    (warning,) = column_baseline_warnings(cfg, comparison)
+    assert warning["code"] == "column_baseline_has_nulls"
+    assert warning["values"]["null_share"] == left_out
 
 
 def test_baseline_loss_is_decided_from_the_form_and_the_columns_facts(
     variant: Callable[..., UseCaseConfig],
 ) -> None:
-    """A clean probability carries the model's loss; one outside [0, 1] is no prediction; a
-    deviance refuses a non-positive prediction on the deviance alone; a rate fills its rate."""
+    """A probability carries the model's loss, with nulls too; one outside [0, 1] is no
+    prediction; a deviance refuses a non-positive prediction on the deviance alone, and a run
+    whose objective gives the model no deviance gives the baseline none; a rate fills its
+    rate."""
     card = variant(decision={"baselines": ["population_base_rate", *PREVIOUS]})
-    clean = {"null_share": 0.0, "min": 0.01, "max": 0.9}
-    assert baseline_loss("previous_model", card, clean, "log_loss") == ("log_loss", {})
-    loss, reasons = baseline_loss("previous_model", card, {**clean, "max": 3.0}, "log_loss")
+    base_rate, previous = resolve_baselines(card, None, BASE)
+    clean = {"null_share": {"test": 0.0, "validation": 0.2}, "min": 0.01, "max": 0.9}
+    assert baseline_loss(previous, card, clean, "log_loss") == ("log_loss", {})
+    loss, reasons = baseline_loss(previous, card, {**clean, "max": 3.0}, "log_loss")
     assert loss is None and set(reasons) == {"log_loss", "mean_prediction"}
     assert "runs from 0.01 to 3, outside [0, 1]" in reasons["log_loss"]
-    rate_reasons = baseline_loss("population_base_rate", card, None, "log_loss")[1]
+    rate_reasons = baseline_loss(base_rate, card, None, "log_loss")[1]
     assert set(rate_reasons) == {"log_loss", "roc_auc", "ap"}
     amount = variant(**REGRESSION, decision={"metric": "tweedie_deviance", "baselines": PREVIOUS},
                      training={"objective": "tweedie"})  # fmt: skip
-    loss, reasons = baseline_loss("previous_model", amount, {**clean, "min": 0.0}, "tweedie")
+    loss, reasons = baseline_loss(previous, amount, {**clean, "min": 0.0}, "tweedie")
     assert loss is None and list(reasons) == ["tweedie_deviance"]
-    assert baseline_loss("previous_model", amount, clean, "tweedie") == ("tweedie_deviance", {})
+    assert baseline_loss(previous, amount, clean, "tweedie") == ("tweedie_deviance", {})
+    loss, reasons = baseline_loss(previous, amount, clean, "regression")
+    assert loss is None and list(reasons) == ["tweedie_deviance"]
+    assert reasons["tweedie_deviance"].startswith("not available: the tweedie_deviance needs")
 
 
 def test_the_drift_reference_is_accepted_by_psi(
@@ -449,6 +507,7 @@ def test_the_drift_reference_is_accepted_by_psi(
               "edges": pd.DataFrame({"feature": ["income"], "position": [0], "edge": [10.0]}),
               "bins": pd.DataFrame({"feature": ["income"]}),
               "levels": pd.DataFrame({"feature": ["channel"]}),
+              "findings": pd.DataFrame({"feature": ["income"]}),
               "ledger": pd.DataFrame({"feature": ["income", "channel"],
                                       "kind": ["numeric", "categorical"]})}  # fmt: skip
     # the copy's frozen columns, the ones this test does not fill left null
@@ -458,6 +517,7 @@ def test_the_drift_reference_is_accepted_by_psi(
         eda_meta={"schema_version": STAGE_SCHEMA_VERSIONS["eda"]},
         eda_tables={name: tables[name] for name in ("cells", "edges", "bins", "levels")},
         feature_checks_meta={},
+        findings=tables["findings"],
         ledger=tables["ledger"],
         tokens={"eda": "a", "feature_checks": "b"},
         reports={"eda": b"<html></html>", "feature_checks": b"<html></html>"},
@@ -486,6 +546,15 @@ def test_the_drift_reference_is_accepted_by_psi(
         build_drift_reference(copy, counts, ["income", "channel", "tenure"])
 
 
+def _with_single_feature(
+    rows: DataFrame, cfg: UseCaseConfig, single: dict, features: list[str]
+) -> DataFrame:
+    """`rows` with the score column of the single feature `single`, for a model of `features`."""
+    baselines = resolve_baselines(cfg, single, BASE)
+    choice = {"features": features, "single_feature": single}
+    return add_baselines(rows, cfg, baselines, choice).orderBy("unit_id")
+
+
 def test_add_baselines_puts_a_null_lowest_in_trains_direction(
     spark: SparkSession, card: UseCaseConfig
 ) -> None:
@@ -498,40 +567,46 @@ def test_add_baselines_puts_a_null_lowest_in_trains_direction(
         "unit_id int, income double, tier string, grade double",
     )  # fmt: skip
     falling = {"feature": "income", "kind": "numeric", "sign": -1, "levels": None}
-    choice = {"features": [], "single_feature": falling}
-    scored = add_baselines(rows, card, choice).orderBy("unit_id").toPandas()
+    scored = _with_single_feature(rows, card, falling, []).toPandas()
     assert "income" not in scored.columns
     assert scored["baseline_single_feature"].tolist() == [-5.0, 3.0, NULL_SCORE, NULL_SCORE]
     ordered = {"feature": "tier", "kind": "ordered", "sign": 1, "levels": ["low", "mid", "high"]}
-    scored = add_baselines(rows, card, {"features": ["income"], "single_feature": ordered})
-    values = scored.orderBy("unit_id").toPandas()["baseline_single_feature"].tolist()
+    scored = _with_single_feature(rows, card, ordered, ["income"])
+    values = scored.toPandas()["baseline_single_feature"].tolist()
     assert values == [0.0, 2.0, NULL_SCORE, 1.0]
     assert "income" in scored.columns and "tier" not in scored.columns
     grade = {"feature": "grade", "kind": "ordered", "sign": 1, "levels": ["1", "2", "3"]}
-    scored = add_baselines(rows, card, {"features": [], "single_feature": grade}).orderBy("unit_id")
+    scored = _with_single_feature(rows, card, grade, [])
     assert scored.toPandas()["baseline_single_feature"].tolist() == [2.0, 0.0, NULL_SCORE, 1.0]
 
 
 def test_a_column_baselines_facts_come_from_one_aggregate_and_its_nulls_score_lowest(
     spark: SparkSession, variant: Callable[..., UseCaseConfig]
 ) -> None:
-    """A previous model's null and NaN count in its null share and score `NULL_SCORE`; its
-    score column is named by `baseline_columns`, and rows already holding that name are
-    refused."""
+    """A previous model's null and NaN count in its part's null share and score `NULL_SCORE`,
+    which `known_rows` leaves out; rows already holding its score column's name are refused."""
     cfg = variant(decision={"baselines": PREVIOUS})
     rows = spark.createDataFrame(
-        [(1, 0.2), (2, None), (3, float("nan")), (4, 0.9)], "unit_id int, old_score double"
-    )
+        [(1, "test", 0.2), (2, "test", None), (3, "validation", float("nan")),
+         (4, "test", 0.9), (5, "test", 0.5), (6, "validation", None)],
+        "unit_id int, part string, old_score double",
+    )  # fmt: skip
     choice = {"features": [], "single_feature": None}
     facts = describe_baseline_columns(rows, cfg)
-    assert facts == {"previous_model": {"null_share": 0.5, "min": 0.2, "max": 0.9}}
-    assert baseline_columns(cfg, choice) == {"previous_model": "baseline_previous_model"}
-    scored = add_baselines(rows, cfg, choice).orderBy("unit_id").toPandas()
-    assert scored["baseline_previous_model"].tolist() == [0.2, NULL_SCORE, NULL_SCORE, 0.9]
+    assert facts == {
+        "previous_model": {"null_share": {"test": 0.25, "validation": 1.0}, "min": 0.2, "max": 0.9}
+    }
+    baselines = resolve_baselines(cfg, None, BASE)
+    scored = add_baselines(rows, cfg, baselines, choice).orderBy("unit_id")
+    known = known_rows(scored, "baseline_previous_model").toPandas()
+    assert known["unit_id"].tolist() == [1, 4, 5]
+    scored = scored.toPandas()
+    nulls = [NULL_SCORE, NULL_SCORE]
+    assert scored["baseline_previous_model"].tolist() == [0.2, *nulls, 0.9, 0.5, NULL_SCORE]
     assert "old_score" not in scored.columns
     clashing = rows.withColumn("baseline_previous_model", rows["old_score"])
     with pytest.raises(ValueError, match="the names of the baseline score columns"):
-        add_baselines(clashing, cfg, choice)
+        add_baselines(clashing, cfg, baselines, choice)
 
 
 def test_binned_concordance_reads_rows_on_the_cells_buckets() -> None:

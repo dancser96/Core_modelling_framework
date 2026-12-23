@@ -24,29 +24,30 @@ The code rule of `schema_version` 2 (1 had no `raw_type`):
   judges it.
 
 Levels are compared as text, row by row, by the one rule EDA names them with
-(`statistics.distributions.level_text`): a boolean lower case, an integral float without `.0`,
-so an integer column that arrives as floats because it holds nulls codes like the same column
-without them. A stored level is that text, so the rule is part of the schema version.
+(`statistics.distributions.level_text`): a boolean lower case, an integral float or decimal
+without its decimals, so an integer column that arrives as floats because it holds nulls codes
+like the same column without them. A stored level is that text, so the rule is part of the
+schema version.
 """
 
 import pandas as pd
 
 from core_modelling.statistics.distributions import level_text
+from core_modelling.statistics.levels import OTHER
 
 ENCODER_SCHEMA_VERSION = 2  # 2: each feature's `raw_type`
 ENCODER_KEYS = ("schema_version", "unordered", "features")  # what `check_encoder` reads
 CATEGORICAL_KINDS = ("ordered", "unordered")  # the kinds whose feature entry holds `levels`
 CLIP = 1e30  # every family keeps it apart from null and beyond every real value (measured)
-OTHER = "__other__"
 UNORDERED_MODES = ("native", "codes")
 NUMERIC_OBJECTS = ("decimal", "empty")  # infer_dtype of `Decimal` objects or an all-null column
 SHARE_COLUMNS = ["feature", "kind", "null_share", "infinite_share", "other_share", "unseen_share"]
-RAW_TYPES = ("text", "number", "boolean", "date")
-# What `pd.api.types.infer_dtype` reads a categorical's train values as → its raw type; a
-# timestamp counts as a date
+RAW_TYPES = ("text", "number", "boolean")
+# What `pd.api.types.infer_dtype` reads a categorical's train values as → its raw type. No date: a
+# date column is `unsupported` (`dataset/kinds.py`), never a feature
 RAW_TYPE_BY_INFERRED = {"string": "text", "integer": "number", "floating": "number",
-                        "mixed-integer-float": "number", "decimal": "number", "boolean": "boolean",
-                        "date": "date", "datetime": "date", "datetime64": "date"}  # fmt: skip
+                        "mixed-integer-float": "number", "decimal": "number",
+                        "boolean": "boolean"}  # fmt: skip
 
 
 def fit_encoder(
@@ -336,8 +337,8 @@ def _raw_type(values: pd.Series, kind: str, name: str) -> str | None:
     if inferred not in RAW_TYPE_BY_INFERRED:
         raise ValueError(
             f"the categorical feature {name!r} arrives in train as {values.dtype} holding "
-            f"{inferred} values; a feature's column holds text, numbers, booleans or dates: fix "
-            "its type upstream"
+            f"{inferred} values; a feature's column holds text, numbers or booleans: fix its "
+            "type upstream"
         )
     return RAW_TYPE_BY_INFERRED[inferred]
 

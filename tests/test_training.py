@@ -2,9 +2,9 @@
 regression variant, each trained once per session in `conftest.py` (`lgbm`, four trials) after
 EDA and Feature Checks. What a run must leave and keep: every artifact of the run folder, a model
 that is the one the search judged, the train split and nothing else, the feature set in force
-without a held feature, the `run` entry without periods, one `model_hash` for a repeated run, an
-incomplete run after a crash, no run number for a screen that leaves no feature, and the
-`autonomous` rule of `run` (`CLAUDE.md` §4.4, §4.10, §4.13).
+without a held feature, one `model_hash` for a repeated run, an incomplete run after
+a crash, no run number for a screen that leaves no feature, and the `autonomous` rule of
+`run` (`CLAUDE.md` §4.4, §4.10, §4.13).
 The four families through the search are the slow test on the `dev` preset.
 """
 
@@ -59,7 +59,11 @@ from core_modelling.runs import list_runs, show_run
 from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.statistics.losses import mean_fold_loss
 from core_modelling.training import run_training
-from core_modelling.training.features.gate import Analysis, save_analysis
+from core_modelling.training.features.gate import (
+    Analysis,
+    check_analysis_columns,
+    save_analysis,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = {
@@ -139,7 +143,7 @@ def test_the_run_folder_holds_every_artifact(
     assert tables["oof"]["score_in_sample"].notna().all()
     assert all(set(warning) == set(WARNING_KEYS) for warning in meta["warnings"])
     assert list(tables["drop_refit"].columns) == DROP_REFIT_COLUMNS
-    assert "drop_refit" in meta["timings"]["seconds"]
+    assert "drop_refit" in meta["timings"]["seconds"] and meta["unavailable"] == {}
     unused = tables["selection"].query("rule == 'unused'").set_index("feature")
     assert unused.loc[final, "outcome"].isin(["passed", "protected"]).all()
     step = next(entry for entry in trained.log if entry.get("step") == "selection_unused")
@@ -163,7 +167,7 @@ def test_the_run_keeps_its_analysis_versions_and_the_report_blocks(
         "ledger_schema_version": LEDGER_SCHEMA_VERSION,
         "runs": _run_tokens(folder),
     }
-    assert set(read_analysis_copy(str(folder))) == {"ledger", *ANALYSIS_TABLES}
+    assert set(read_analysis_copy(str(folder))) == {"ledger", "findings", *ANALYSIS_TABLES}
     note = trained.meta["metrics"]["note"]
     assert isinstance(note, str) and note
     assert "best" in trained.views["search"]
@@ -196,22 +200,13 @@ def test_an_eda_rerun_leaves_the_reports_the_run_trained_against(
     assert (copies / ANALYSIS_REPORTS["eda"]).read_bytes() == copy["eda"]
 
 
-def test_a_trained_folder_meets_the_run_contract_and_a_missing_key_is_named(
-    trained: StageResult, trained_env: EnvironmentConfig, tmp_path: Path
+def test_a_trained_folder_meets_the_run_contract(
+    trained: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """`open_run_folder` accepts the folder Training wrote; a copy whose `training.json` lacks a
-    nested key the readers use (`timings/seconds`) is refused naming that key."""
+    """`open_run_folder` accepts the folder Training wrote."""
     folder = Path(models_dir(trained_env, trained.config, trained.meta["run_id"]))
     read = open_run_folder(str(folder))
     assert read.run["run_id"] == read.training["run_id"] == trained.meta["run_id"]
-    copy = tmp_path / folder.name
-    shutil.copytree(folder, copy)
-    training_file = copy / "training" / "training.json"
-    meta = json.loads(training_file.read_text())
-    del meta["timings"]["seconds"]
-    training_file.write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="lacks the keys.*timings/seconds"):
-        open_run_folder(str(copy))
 
 
 def _frozen(features: list[str], name: str) -> pd.DataFrame:
@@ -224,19 +219,21 @@ def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
     tmp_path: Path,
 ) -> None:
     """No Spark: a copy `save_analysis` wrote reads back table by table with its frozen columns
-    (the final features' rows, every candidate's ledger row); a copy of another
-    `analysis_copy_schema_version` or of none, a missing column and a missing `_analysis.json` are
-    refused, and so is an EDA table lacking a frozen column before anything is written."""
+    (the final features' rows, every candidate's ledger row, every finding); a copy of another
+    `analysis_copy_schema_version` or of none, a missing report and a missing `_analysis.json` are
+    refused, and the gate's check refuses an EDA table lacking a frozen column."""
     tables = {name: _frozen(["age", "income"], name) for name in ANALYSIS_TABLES}
     ledger = _frozen(["age", "income", "segment"], "ledger")
+    findings = _frozen(["age", "segment"], "findings")
     reports = {stage: f"<html>{stage}</html>".encode() for stage in ANALYSIS_REPORTS}
-    analysis = Analysis({"schema_version": STAGE_SCHEMA_VERSIONS["eda"]}, tables, {}, ledger,
-                        {"eda": "aa", "feature_checks": "bb"}, reports)  # fmt: skip
+    analysis = Analysis({"schema_version": STAGE_SCHEMA_VERSIONS["eda"]}, tables, {}, findings,
+                        ledger, {"eda": "aa", "feature_checks": "bb"}, reports)  # fmt: skip
     run_folder = tmp_path / "r001"
     run_folder.mkdir()
     save_analysis(str(run_folder / "analysis"), analysis, final=["income"])
     copy = read_analysis_copy(str(run_folder))
     pd.testing.assert_frame_equal(copy["ledger"], ledger[list(ANALYSIS_COLUMNS["ledger"])])
+    assert copy["findings"]["feature"].tolist() == ["age", "segment"]
     assert all(copy[name]["feature"].tolist() == ["income"] for name in ANALYSIS_TABLES)
     for stage, name in ANALYSIS_REPORTS.items():
         assert (run_folder / "analysis" / name).read_bytes() == reports[stage]
@@ -257,16 +254,12 @@ def test_the_analysis_copy_reads_back_and_refuses_a_version_it_cannot_read(
     with pytest.raises(FileNotFoundError, match=r"holds no \['eda_report.html'\].*train the run"):
         read_analysis_copy(str(run_folder))
     report.write_bytes(reports["eda"])
-    cells = run_folder / "analysis" / "cells.parquet"
-    pd.read_parquet(cells).drop(columns="sum_y2").to_parquet(cells)
-    with pytest.raises(ValueError, match=r"lacks the columns \['sum_y2'\]"):
-        read_analysis_copy(str(run_folder))
     versions_file.unlink()
     with pytest.raises(FileNotFoundError, match=rf"holds no {ANALYSIS_FILE}"):
         read_analysis_copy(str(run_folder))
     analysis.eda_tables["edges"] = tables["edges"].drop(columns="edge")
     with pytest.raises(ValueError, match=r"the edges table lacks the columns \['edge'\]"):
-        save_analysis(str(tmp_path / "r002" / "analysis"), analysis, final=["income"])
+        check_analysis_columns(analysis)
 
 
 def test_the_kept_model_is_the_one_the_search_judged(trained: StageResult) -> None:
@@ -307,17 +300,6 @@ def test_training_sees_the_feature_set_in_force_and_no_held_feature(
     assert opening["step"] == "feature_set" and held and len(entered) == opening["features"]
     assert not held & entered and entered < set(analysis["feature"])
     assert set(trained_card.meta["final_features"]) <= entered
-
-
-def test_the_run_entry_names_the_run_and_no_periods(
-    trained: StageResult, trained_env: EnvironmentConfig
-) -> None:
-    """A Training run never blocks moving the validation period (D-088): its `run` entry holds
-    the run number and no periods."""
-    entries = read_entries(audit_log_dir(trained_env, trained.config))
-    runs = [entry for entry in entries if entry.stage == "training"]
-    assert [(entry.op, entry.run_id) for entry in runs] == [("run", trained.meta["run_id"])]
-    assert runs[0].periods is None
 
 
 def test_a_second_run_repeats_the_model_and_reads_train_only(
@@ -404,6 +386,15 @@ def test_a_screen_that_leaves_no_feature_takes_no_run_number(
         run_training(cfg, env, spark)
     assert sorted(Path(models_dir(env, cfg)).iterdir()) == folders
     assert read_entries(audit_log_dir(env, cfg)) == before
+
+
+def test_the_few_events_warning_names_the_target_for_either_task() -> None:
+    """The count is of clients and rows with a non-zero target, so a spend target's warning
+    never speaks of conversions or events."""
+    train = pd.DataFrame({"unit_id": [1, 1, 2, 3], "target": [2.5, 1.0, 0.0, 7.0]})
+    (warning,) = training_run._few_events_warning(train)
+    assert "holds 2 clients and 3 rows with a non-zero target" in warning["text"]
+    assert "converting" not in warning["text"] and "events" not in warning["text"]
 
 
 def _config_file(folder: Path, level: str, **training: object) -> Path:

@@ -15,7 +15,8 @@ import pandas as pd
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import short
-from core_modelling.config.schema import LOG_LINK_OBJECTIVES, Baseline
+from core_modelling.config.schema import LOG_LINK_OBJECTIVES, Baseline, column_baselines
+from core_modelling.evaluation.explanation.effects import MIN_GROUP_ROWS
 from core_modelling.evaluation.metrics.tables import (
     VALIDATION_TEST_CLIENTS,
     headline_names,
@@ -30,17 +31,18 @@ from core_modelling.evaluation.views.core import (
     labelled_metrics,
 )
 from core_modelling.reporting.blocks import choices_block, headline, identity_values, warnings_block
-from core_modelling.reporting.card import NOT_AVAILABLE, TRAIN_OUT_OF_FOLD, train_out_of_fold
-from core_modelling.reporting.explain_charts import MIN_GROUP_ROWS
+from core_modelling.reporting.card import NOT_AVAILABLE, TRAIN_OUT_OF_FOLD
 from core_modelling.reporting.formats import plain_number
 from core_modelling.reporting.html import paragraph, style_table
+from core_modelling.statistics.metrics import train_out_of_fold
 from core_modelling.statistics.score_cells import PARTS
 from core_modelling.tasks import TASK_SPECS
 
 CHOICE_ROWS = ["automation_level", "task", "decision", "metric", "validation_period", "slices",
                "strata", "min_events", "replayed_to", "config_hash",
                "data_definition_hash"]  # fmt: skip
-NOT_REFITTED = f"{NOT_AVAILABLE}: no out-of-fold number for a baseline"  # a baseline's train cells
+NOT_REFITTED = f"{NOT_AVAILABLE}: no out-of-fold number for this row"  # only the model's has one
+NOT_A_SCORE = f"{NOT_AVAILABLE}: the observed level is not a score"  # `observed` has one metric
 
 
 def _baseline_text(baseline: Baseline) -> str:
@@ -52,13 +54,17 @@ def _baseline_text(baseline: Baseline) -> str:
 
 def _settings_text(meta: dict, resolved: UseCaseConfig) -> str:
     """The choices the choices table has no row for: the baselines (the single feature when it
-    is configured), the intervals and the explanation sample's cut."""
+    is configured, how a column baseline's nulls are read when there is one), the intervals and
+    the explanation sample's cut."""
     baselines = resolved.decision.baselines
     text = f"Baselines: {', '.join(_baseline_text(b) for b in baselines)}."
     if "single_feature" in baselines:
         single = meta["choices"]["single_feature"]
         chosen = "not chosen" if single is None else f"{single['feature']} in train's direction"
         text += f" Single feature: {chosen}; a null takes the lowest score."
+    if column_baselines(resolved):
+        text += (" A baseline read from a column is judged on the rows where it is known; when "
+                 "some are null, the model's row below it is on those same rows.")  # fmt: skip
     intervals, cut = resolved.evaluation.intervals, meta["choices"]["explanation_cut"]
     return (
         f"{text} Intervals: {intervals.level:.0%} client bootstrap over {intervals.replicates} "
@@ -75,7 +81,7 @@ def _opening(meta: dict, resolved: UseCaseConfig) -> str:
         f"Model {short(meta['model_hash'])} of {resolved.use_case} on {meta['entity']}, trained "
         f"{meta['trained_at'][:10]}: scored on the test clients over the observation window "
         f"and on the validation period {meta['validation_period']}. The skill scores are "
-        f"measured against the unsampled train split's {noun}, {plain_number(meta['base'])}."
+        f"measured against the unsampled train split's {noun}, {plain_number(meta['train_level'])}."
     )
 
 
@@ -98,13 +104,14 @@ def _explanation_notes(meta: dict, resolved: UseCaseConfig) -> list[str]:
         f"({contribution_scale(meta, resolved)}), before calibration: a row's contributions and "
         "the base value sum to its margin. A feature's contribution share is its share of the "
         "mean absolute contribution: what moves the scores.",
-        "Shuffled is the rise of the loss when a feature, or a family's members together, are "
-        "permuted on test rows, as a share of the model's loss there: what the model as fitted "
-        "relies on.",
+        "Shuffled is the rise of the loss when a feature, or a redundancy cluster's members "
+        "together, are permuted on test rows, as a share of the model's loss there: what the "
+        "model as fitted relies on.",
         "Dropped and refitted is the rise of Training's out-of-fold loss when the fold models "
-        "are refitted without the feature or the family, at the kept configuration without a "
-        "new search, so it is an upper bound on what the other features cannot replace. Its ± "
-        "is the standard deviation of the folds' differences: enough to tell a rise clearly "
+        "are refitted without the feature or the redundancy cluster, at the kept configuration "
+        "without a new search, so it is an upper bound on what the other features cannot "
+        "replace. Its ± is the standard deviation (SD) of the K folds' differences; a rise "
+        "counts when its mean exceeds t(0.95, K - 1) × SD / √K: enough to tell a rise clearly "
         'above zero, nothing finer (no ranking of features, no reading of "no rise").',
         "The two loss rises are not one scale: for a feature nothing replaces, shuffled is "
         "about twice dropped and refitted. Read each against zero.",
@@ -203,28 +210,32 @@ def _pooled_validation(pooled: pd.Series, order: str) -> str:
 
 def _headline_numbers(metrics: pd.DataFrame, meta: dict, resolved: UseCaseConfig) -> dict:
     """The model's short hash, its training date and each headline metric pooled per part with
-    its interval, as text (`interval_text`)."""
+    its interval, as text (`interval_text`), or why the run cannot give it
+    (`meta["unavailable"]`)."""
     pooled = pooled_metrics(metrics).set_index(["part", "metric"])
     numbers: dict[str, object] = {"model": short(meta["model_hash"]),
                                   "trained": meta["trained_at"][:10]}  # fmt: skip
     for part in PARTS:
         for name in headline_names(resolved):
             row = pooled.loc[(part, metric_key(resolved, name))]
-            numbers[f"{part}_{name}"] = interval_text(row["value"], row["low"], row["high"])
+            reason = meta["unavailable"].get(name)
+            text = interval_text(row["value"], row["low"], row["high"])
+            numbers[f"{part}_{name}"] = text if reason is None else f"{NOT_AVAILABLE}: {reason}"
     return numbers
 
 
 def baseline_table(baselines: pd.DataFrame, train: dict[str, float | str]) -> pd.DataFrame:
     """The baselines comparison (one row per scorer, part and metric) as one row per scorer and
     one column per part and metric, in the table's order: the value with its interval, or the
-    reason a scorer cannot fill the cell. Before the parts, one `TRAIN_OUT_OF_FOLD` column per
+    reason a scorer cannot fill the cell (`observed`, the one scorer without a row for every
+    cell, `NOT_A_SCORE`). Before the parts, one `TRAIN_OUT_OF_FOLD` column per
     metric of `train` (`train_out_of_fold`, keyed by the names `baselines` carry) the table
     holds (`_train_rows`)."""
     reasons = baselines["unavailable"].fillna("")
     cells = [r or t for r, t in zip(reasons, interval_texts(baselines, "value"), strict=True)]
     long = pd.concat([_train_rows(baselines, train), baselines.assign(cell=cells)])
     long = long.assign(column=long["part"] + " " + long["metric"])
-    wide = long.pivot(index="scorer", columns="column", values="cell")
+    wide = long.pivot(index="scorer", columns="column", values="cell").fillna(NOT_A_SCORE)
     wide = wide.reindex(index=list(dict.fromkeys(baselines["scorer"])),
                         columns=list(dict.fromkeys(long["column"])))  # fmt: skip
     return wide.rename_axis(index=None, columns=None).reset_index(names="scorer")
@@ -256,7 +267,8 @@ def summary_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseC
     `train_out_of_fold`), the limits of these numbers and the warnings: Evaluation's and
     Training's."""
     numbers = _headline_numbers(tables["metrics"], meta, resolved)
-    train = train_out_of_fold(meta["training"], resolved.task, meta["training_keep_fraction"])
+    order_metric = TASK_SPECS[resolved.task]["order_metrics"][0]
+    train = train_out_of_fold(meta["training"], order_metric, meta["training_keep_fraction"])
     named = {METRIC_NAMES.get(metric, metric): value for metric, value in train.items()}
     comparison = style_table(
         baseline_table(labelled_metrics(tables["baselines"], meta["row_loss"]), named),

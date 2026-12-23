@@ -1,6 +1,5 @@
 """The decision audit log: the worked example of `docs/components/config.md` replayed, a revert,
-the flags and the held set, every refusal of `record_decision`, the stage writer, the storage
-rules and the `decide` command."""
+the held set, every refusal of `record_decision`, the storage rules and the `decide` command."""
 
 import hashlib
 import json
@@ -17,26 +16,26 @@ from conftest import build_entry
 from pydantic import BaseModel, ValidationError
 
 from core_modelling.__main__ import main
+from core_modelling.artifacts import STAGE_SCHEMA_VERSIONS, remove_stage
 from core_modelling.config import UseCaseConfig, audit_log, load_config
 from core_modelling.config.audit_log import (
     LOG_SCHEMA_VERSION,
     LOGGABLE_SETTINGS,
-    RUN_ENTRY_ATTEMPTS,
+    REGISTER_ATTEMPTS,
     Entry,
-    _is_period_label,
     _write_entry,
+    copy_decisions,
     export_log,
-    find_evaluation_entry,
-    load_entries,
     read_entries,
     read_registered_versions,
     read_resolved_config,
+    record_compared_periods,
     record_decision,
     record_register,
     record_sign_off,
-    record_stage_entry,
     resolve_config,
     show_decisions,
+    stored_findings,
     update_reason,
 )
 from core_modelling.config.identities import (
@@ -49,11 +48,8 @@ from core_modelling.config.identities import (
 )
 from core_modelling.config.migrations import MIGRATIONS
 from core_modelling.config.replay import (
-    APPLY_BY_OP,
     STAGE_NAMES,
-    Op,
     effective_entries,
-    entries_in_force,
     open_flags,
     replay,
     signed_off,
@@ -65,12 +61,9 @@ from core_modelling.environment import (
     Roots,
     audit_log_dir,
     feature_dir,
-    models_dir,
 )
 from core_modelling.ledger import create_ledger, save_ledger
-from core_modelling.periods import PERIODS
 from core_modelling.run import STAGES
-from core_modelling.runs import tidy_log
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "tests/conf/cc_acquisition.yml"
@@ -137,7 +130,7 @@ def cfg(config_path: Path) -> UseCaseConfig:
 
 
 def _write_json(cfg: UseCaseConfig, env: EnvironmentConfig, seq: int, **fields: object) -> Path:
-    """Write one entry file by hand (rules and Training's run markers have no writer yet)."""
+    """Write one entry file by hand (rules have no writer yet)."""
     log_dir = Path(audit_log_dir(env, cfg))
     log_dir.mkdir(parents=True, exist_ok=True)
     entry = {
@@ -175,10 +168,21 @@ def _variant(config_path: Path, candidates: dict) -> Path:
     return path
 
 
-def _flag(cfg: UseCaseConfig, env: EnvironmentConfig, finding: str, features: list[str]) -> Entry:
-    """Feature Checks' `flag` entry for one finding, through the stage writer."""
-    write = dict(stage="feature_checks", reason=f"{finding} raised")
-    return record_stage_entry(cfg, env, op="flag", finding=finding, features=features, **write)
+def _raised(flags: dict[str, list[str]]) -> dict[str, dict]:
+    """The `findings` block of Feature Checks' json for these flags, finding → its features."""
+    return {
+        finding: {"kind": "flag", "count": len(features), "features": features}
+        for finding, features in flags.items()
+    }
+
+
+def _store_findings(cfg: UseCaseConfig, env: EnvironmentConfig, raised: dict[str, dict]) -> None:
+    """Feature Checks' json as a run leaves it, holding the `raised` findings."""
+    folder = Path(feature_dir(env, cfg, "feature_checks"))
+    folder.mkdir(parents=True, exist_ok=True)
+    content = {"schema_version": STAGE_SCHEMA_VERSIONS["feature_checks"], "findings": raised,
+               "written_at": "2026-10-27T09:00:00+00:00"}  # fmt: skip
+    (folder / "feature_checks.json").write_text(json.dumps(content))
 
 
 def _held(cfg: UseCaseConfig, env: EnvironmentConfig) -> list[str]:
@@ -190,28 +194,18 @@ def _held(cfg: UseCaseConfig, env: EnvironmentConfig) -> list[str]:
 def worked_example(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Entries 1–12 of the worked example: the stages through the stage writer (Evaluation's
-    run of `r001` as entry 9), people through the API."""
+    """The worked example: Feature Checks' stored findings hold nine features, then a person
+    writes entries 1–4."""
     decide = dict(env_path=str(env_path))
-    _flag(cfg, env, "quality.all_null", QUALITY[:1])
-    _flag(cfg, env, "quality.near_constant", QUALITY[1:])
-    _flag(cfg, env, LEAK, LEAKS)
-    _flag(cfg, env, UNSTABLE_FINDING, UNSTABLE)
-    record_stage_entry(cfg, env, stage="feature_checks", op="run", periods=COMPARED,
-                       reason="Feature Checks run")  # fmt: skip
-    record_decision(config_path, exclude=LEAKS, evidence=["#3"],
+    flags = {"quality.all_null": QUALITY[:1], "quality.near_constant": QUALITY[1:],
+             LEAK: LEAKS, UNSTABLE_FINDING: UNSTABLE}  # fmt: skip
+    _store_findings(cfg, env, _raised(flags))
+    record_decision(config_path, exclude=LEAKS, evidence=[f"feature_checks: {LEAK}"],
                     reason="Set after the offer, not known at scoring time", **decide)  # fmt: skip
     record_decision(config_path, keep=UNSTABLE, findings=[UNSTABLE_FINDING],
-                    evidence=["#4"], reason="Digital adoption trend; monitoring watches it",
-                    **decide)  # fmt: skip
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001",
-                       replayed_to=7, reason="run")  # fmt: skip
-    record_stage_entry(cfg, env, stage="evaluation", op="run", run_id="r001",
-                       validation_period="2025-11", reason="evaluated")  # fmt: skip
+                    reason="Digital adoption trend; monitoring watches it", **decide)  # fmt: skip
     record_decision(config_path, set={"training.max_iter": 300},
                     reason="AUC still rising at the last trials", **decide)  # fmt: skip
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r002",
-                       replayed_to=10, reason="run")  # fmt: skip
     record_decision(config_path, exclude=["nationality"], stage="sign_off",
                     reason="Not used for product targeting", **decide)  # fmt: skip
 
@@ -243,30 +237,29 @@ def test_replay_states_follow_the_worked_example(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
     """The excluded, kept and held lists and `max_iter` after each entry match the replay table
-    (60 is the assisted level's default); the lists are sorted."""
-    states = {upto: _sizes(cfg, env, upto) for upto in (0, 5, 6, 7, 10, 12)}
+    (60 is the default); the lists are sorted."""
+    states = {upto: _sizes(cfg, env, upto) for upto in range(5)}
     assert states == {
-        0: (0, 0, 0, 60),
-        5: (0, 0, 9, 60),
-        6: (2, 0, 7, 60),
-        7: (2, 5, 2, 60),
-        10: (2, 5, 2, 300),
-        12: (3, 5, 2, 300),
+        0: (0, 0, 9, 60),
+        1: (2, 0, 7, 60),
+        2: (2, 5, 2, 60),
+        3: (2, 5, 2, 300),
+        4: (3, 5, 2, 300),
     }
     final = resolve_config(cfg, env)
     assert final.features.excluded == sorted([*LEAKS, "nationality"])
     assert final.features.kept == sorted(UNSTABLE) and final.features.held == sorted(QUALITY)
-    assert final.housekeeping["replayed_to"] == 12
+    assert final.housekeeping["replayed_to"] == 4
 
 
 def test_revert_restarts_the_replay_from_the_earlier_state(
     revert_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
     """The resolved config is the config plus entries 1 and 5; `upto=3` still reproduces path A, and
-    entry 5 was written against the reverted state (its `from` is the level default, not 300)."""
+    entry 5 was written against the reverted state (its `from` is the default, not 300)."""
     entries = read_entries(audit_log_dir(env, cfg))
     final = resolve_config(cfg, env)
-    one_and_five = validate_raw(replay(cfg, [entries[0], entries[4]]), "entries 1 and 5")
+    one_and_five = validate_raw(replay(cfg, [entries[0], entries[4]], {}), "entries 1 and 5")
     assert resolved_input_hash(final) == resolved_input_hash(one_and_five)
     assert final.features.kept == [] and final.training.max_iter == 250
     assert final.housekeeping["replayed_to"] == 5
@@ -339,22 +332,21 @@ def test_revert_refusals(
 def test_resolved_input_hash_moves_only_with_input_entries(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Flag, exclude, keep and set entries change the run's input (a flag through
-    `features.held`); runs do not."""
-    hashes = [resolved_input_hash(resolve_config(cfg, env, upto=n)) for n in range(13)]
-    changed = {n for n in range(1, 13) if hashes[n] != hashes[n - 1]}
-    assert changed == {1, 2, 3, 4, 6, 7, 10, 12}
+    """Exclude, keep and set entries change the run's input; a `register` entry (5) does not."""
+    record_register(cfg, env, "r001", "v001", "a" * 64)
+    hashes = [resolved_input_hash(resolve_config(cfg, env, upto=n)) for n in range(6)]
+    assert {n for n in range(1, 6) if hashes[n] != hashes[n - 1]} == {1, 2, 3, 4}
 
 
 def test_set_entry_records_from_to_and_stage(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Entry 10 carries the resolved value before, the new value and the setting's stage."""
-    entry = read_entries(audit_log_dir(env, cfg))[9]
+    """Entry 3 carries the resolved value before, the new value and the setting's stage."""
+    entry = read_entries(audit_log_dir(env, cfg))[2]
     assert (entry.path, entry.from_value, entry.to_value) == ("training.max_iter", 60, 300)
     assert entry.stage == "training" and entry.by.kind == "person" and entry.by.id
     assert entry.hash_version == HASH_VERSION and entry.time.endswith("+00:00")
-    assert json.loads(Path(audit_log_dir(env, cfg), "0010.json").read_text())["to"] == 300
+    assert json.loads(Path(audit_log_dir(env, cfg), "0003.json").read_text())["to"] == 300
 
 
 def test_mixed_case_use_case_writes_under_its_lower_case_folder(
@@ -399,63 +391,23 @@ def test_set_to_null_switches_a_setting_off(
     assert resolve_config(cfg, env).training.sampling is None
 
 
-def test_level_move_refills_the_level_defaults_only(
-    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """A `set` on `automation_level` brings the new level's defaults for the paths the level
-    filled; an explicit value in the file stays (D-132)."""
-    record_decision(
-        config_path,
-        set={"automation_level": "autonomous"},
-        reason="fast",
-        env_path=str(env_path),
-    )
-    resolved = resolve_config(cfg, env)
-    assert resolved.training.max_iter == 60
-    assert resolved.evaluation.slices.top_pct == [0.01, 0.10]  # explicit in the file
-    assert resolved.housekeeping["level_filled"] == cfg.housekeeping["level_filled"]
-
-
-@pytest.mark.parametrize(
-    ("setting", "budgets", "still_filled"),
-    [
-        ({"training.max_iter": 300}, (300, 10), []),
-        ({"eda.key_features.top_n": 15}, (60, 15), ["training.max_iter"]),
-    ],
-)
-def test_level_move_keeps_a_persons_set(
-    config_path: Path,
-    env_path: Path,
-    cfg: UseCaseConfig,
-    env: EnvironmentConfig,
-    setting: dict,
-    budgets: tuple[int, int],
-    still_filled: list[str],
-) -> None:
-    """A level-filled path a person `set` is explicit from then on: a later level move keeps it and
-    refills only the paths still filled; a `set` on a plain default (`top_n`) leaves the list
-    alone (D-132)."""
-    for decision in (setting, {"automation_level": "autonomous"}):
-        record_decision(config_path, set=decision, reason="r", env_path=str(env_path))
-    resolved = resolve_config(cfg, env)
-    assert (resolved.training.max_iter, resolved.eda.key_features.top_n) == budgets
-    assert resolved.housekeeping["level_filled"] == still_filled
-
-
 def test_resolved_housekeeping_records_the_environment(
     cfg: UseCaseConfig, env: EnvironmentConfig, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Housekeeping carries the environment used and the level-filled paths; a missing log folder
-    replays nothing and says so."""
+    """Housekeeping carries the environment used; a missing data
+    definition folder replays nothing and says so, a log without entries yet says nothing."""
     with caplog.at_level(logging.WARNING, logger="core_modelling.config.audit_log"):
         resolved = resolve_config(cfg, env)
         table = show_decisions(cfg, env)
     assert resolved.housekeeping["environment"] == env.model_dump(mode="json")
-    assert resolved.housekeeping["level_filled"] == cfg.housekeeping["level_filled"]
     assert table.empty
     assert [r.getMessage() for r in caplog.records] == [
         f"no audit log at {audit_log_dir(env, cfg)}: 0 entries replayed"
     ] * 2
+    caplog.clear()
+    Path(feature_dir(env, cfg)).mkdir(parents=True)
+    resolve_config(cfg, env)
+    assert not caplog.records
 
 
 def test_definition_json_is_written_once_and_never_rewritten(
@@ -470,7 +422,7 @@ def test_definition_json_is_written_once_and_never_rewritten(
     full = data_definition_hash(cfg)
     assert (definition["data_definition_hash"], definition["hash_version"]) == (full, HASH_VERSION)
     assert (definition["use_case"], definition["entity"]) == (cfg.use_case, cfg.entity)
-    assert (definition["definition_schema_version"], definition["schema_version"]) == (
+    assert (definition["definition_schema_version"], definition["config_schema_version"]) == (
         1,
         cfg.schema_version,
     )
@@ -478,7 +430,6 @@ def test_definition_json_is_written_once_and_never_rewritten(
     assert hashlib.sha256(hashed).hexdigest() == full
     marked = json.dumps({**definition, "written": "first"})
     path.write_text(marked)
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001", reason="run")
     record_register(cfg, env, "r001", "v001", "a" * 64)
     assert path.read_text() == marked
 
@@ -498,51 +449,49 @@ def test_a_register_entry_changes_nothing_in_the_resolved_config(
 ) -> None:
     """A `register` entry is the trail: the next entry, holding the run, the version and the model
     hash, and the resolved config is the same after it; the lenient reader names its version
-    and reads `version` from `register` entries only."""
+    and reads `model_version` from `register` entries only."""
     before = resolve_config(cfg, env)
     entry = record_register(cfg, env, "r001", "v001", "a" * 64)
     after = resolve_config(cfg, env)
     assert (entry.seq, entry.op, entry.stage, entry.by.kind) == (
-        13,
+        5,
         "register",
         "register",
         "person",
     )
-    assert (entry.run_id, entry.version, entry.model_hash) == ("r001", "v001", "a" * 64)
+    assert (entry.run_id, entry.model_version, entry.model_hash) == ("r001", "v001", "a" * 64)
     assert after.model_dump(exclude={"housekeeping"}) == before.model_dump(exclude={"housekeeping"})
     assert after.housekeeping["resolved_input_hash"] == before.housekeeping["resolved_input_hash"]
     log_dir = audit_log_dir(env, cfg)
-    (Path(log_dir) / "0014.json").write_text('{"op": "retire", "version": "old"}')
+    (Path(log_dir) / "0006.json").write_text('{"op": "retire", "model_version": "old"}')
     assert read_registered_versions(log_dir) == ["v001"]
-    (Path(log_dir) / "0015.json").write_text('{"op": "register", "version": "old"}')
-    with pytest.raises(ValueError, match=r"version 'old' is not a version such as 'v003'"):
+    (Path(log_dir) / "0007.json").write_text('{"op": "register", "model_version": "old"}')
+    with pytest.raises(ValueError, match=r"model_version 'old' is not a version such as 'v003'"):
         read_registered_versions(log_dir)
 
 
 def test_show_decisions_has_one_row_per_entry(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """Twelve rows with the `what` column filled for every kind of entry but a Training run,
-    which has only its number in `run`: a flag led by its finding, a keep followed by the
-    findings it settles, a run's periods or the period it scored."""
+    """Four rows with the `what` column filled, a keep's features followed by the findings it
+    settles; none of them has a run."""
     table = show_decisions(cfg, env)
     columns = ["seq", "time", "by", "stage", "op", "run", "what", "reason", "evidence"]
     assert list(table.columns) == columns
-    assert table["seq"].tolist() == list(range(1, 13))
-    assert table.index[table["what"] == ""].tolist() == [7, 10]  # the two Training runs
-    assert table.loc[2, "what"] == f"{LEAK}: {', '.join(LEAKS)}"
-    assert table.loc[2, "by"] == "stage feature_checks"
-    assert table.loc[4, "what"] == "periods 2025-03 … 2026-02"
-    assert table.loc[6, "what"] == f"{', '.join(UNSTABLE)} (settles {UNSTABLE_FINDING})"
-    assert table.loc[9, "what"] == "training.max_iter: 60 → 300"
-    assert table.loc[7, "run"] == "r001" and table.loc[5, "evidence"] == "#3"
-    assert (table.loc[8, "run"], table.loc[8, "what"]) == ("r001", "scored on 2025-11")
+    assert table["seq"].tolist() == [1, 2, 3, 4] and set(table["run"]) == {""}
+    assert table["what"].tolist() == [
+        ", ".join(LEAKS),
+        f"{', '.join(UNSTABLE)} (settles {UNSTABLE_FINDING})",
+        "training.max_iter: 60 → 300",
+        "nationality",
+    ]
+    assert table.loc[0, "evidence"] == f"feature_checks: {LEAK}"
 
 
 def test_show_decisions_names_a_run_in_its_own_column_only(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """A `run`, a `sign_off` and a `register` entry hold their run's number in `run` and in no
+    """A `sign_off` and a `register` entry hold their run's number in `run` and in no
     other cell, so a report can leave the column out; a sign-off on a log that predates
     `definition.json` leaves one, like every writer."""
     definition = Path(audit_log_dir(env, cfg)).parent / "definition.json"
@@ -559,14 +508,15 @@ def test_show_decisions_names_a_run_in_its_own_column_only(
 def test_saved_resolved_config_names_its_entries_and_loads_back(
     worked_example: None, cfg: UseCaseConfig, env: EnvironmentConfig, tmp_path: Path
 ) -> None:
-    """The YAML view carries the entry numbers as comments, a held feature its flag entry, and is
+    """The YAML view carries the entry numbers as comments, a held feature its findings, and is
     a valid config again."""
     saved = tmp_path / "resolved.yml"
     resolved = resolve_config(cfg, env, save_to=saved)
     text = saved.read_text()
-    assert text.startswith("# resolved: cc_acquisition + entries up to #12")
-    assert "# training.max_iter: #10" in text and "# features.excluded.nationality: #12" in text
-    assert f"# features.held.{QUALITY[1]}: #2" in text and f"features.held.{LEAKS[0]}" not in text
+    assert text.startswith("# resolved: cc_acquisition + entries up to #4")
+    assert "# training.max_iter: #3" in text and "# features.excluded.nationality: #4" in text
+    assert f"# features.held.{QUALITY[1]}: quality.near_constant" in text
+    assert f"features.held.{LEAKS[0]}" not in text
     assert resolved_input_hash(read_resolved_config(saved)) == resolved_input_hash(resolved)
     body = yaml.safe_dump(resolved.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
     assert text.endswith("\n" + body)  # the body as the writers dumped it before `dump_resolved`
@@ -588,6 +538,21 @@ def test_a_stored_resolved_config_reads_back_as_written(
     stored = read_resolved_config(saved)
     assert (stored.decision.metric, stored.training.calibration.method) == ("log_loss", "platt")
     assert load_config(EXAMPLE).decision.metric == "roc_auc"  # a fresh load takes the new one
+
+
+def test_a_damaged_resolved_config_or_feature_checks_json_fails_naming_the_file(
+    cfg: UseCaseConfig, env: EnvironmentConfig, tmp_path: Path
+) -> None:
+    """A truncated YAML or JSON file is named in the error, never a bare parser error."""
+    saved = tmp_path / "resolved_config.yml"
+    saved.write_text("use_case: [cc")
+    with pytest.raises(ValueError, match=r"resolved_config.yml is not valid YAML"):
+        read_resolved_config(saved)
+    folder = Path(feature_dir(env, cfg, "feature_checks"))
+    folder.mkdir(parents=True)
+    (folder / "feature_checks.json").write_text('{"find')
+    with pytest.raises(ValueError, match="feature_checks.json is not valid JSON .*: remove "):
+        resolve_config(cfg, env)
 
 
 def test_an_old_resolved_config_loads_through_its_migration(
@@ -612,7 +577,7 @@ def test_an_old_resolved_config_loads_through_its_migration(
     with pytest.raises(ValueError, match=r"no migration from resolved config .*resolved\.yml "):
         read_resolved_config(saved)
     monkeypatch.setitem(MIGRATIONS, 0, rename_floor)
-    with pytest.warns(DeprecationWarning, match=r"resolved\.yml schema_version 0 is deprecated"):
+    with pytest.warns(FutureWarning, match=r"resolved\.yml schema_version 0 is deprecated"):
         migrated = read_resolved_config(saved)
     assert migrated == resolved
     (tmp_path / "empty.yml").write_text("")
@@ -647,10 +612,10 @@ def test_refusals_of_record_decision(
 ) -> None:
     """Each write-time rule refuses with a message naming what to fix."""
     decide = dict(env_path=str(env_path))
-    _write_json(cfg, env, 1, by=_rule("target_lineage"), stage="target_factory", op="exclude",
-                features=["cc_flag"])  # fmt: skip
     with pytest.raises(ValueError, match="non-empty reason"):
         record_decision(config_path, exclude=["age"], reason=" ", **decide)
+    with pytest.raises(ValueError, match="the reason is still the placeholder '<why>'"):
+        record_decision(config_path, exclude=["age"], reason="<why>", **decide)
     with pytest.raises(ValueError, match="exactly one of"):
         record_decision(config_path, exclude=["age"], include=["age"], reason="r", **decide)
     with pytest.raises(ValueError, match="`findings` goes with `keep` only"):
@@ -659,37 +624,9 @@ def test_refusals_of_record_decision(
         record_decision(config_path, set={"decision.n": 10}, reason="r", **decide)
     with pytest.raises(ValueError, match="set training.max_iter = 0 is rejected"):
         record_decision(config_path, set={"training.max_iter": 0}, reason="r", **decide)
-    with pytest.raises(
-        ValueError, match="'cc_flag' was excluded by rule 'target_lineage' \\(entry 1\\)"
-    ):
-        record_decision(config_path, include=["cc_flag"], reason="r", **decide)
     with pytest.raises(ValueError, match="'age' is not excluded"):
         record_decision(config_path, include=["age"], reason="r", **decide)
-    assert len(read_entries(audit_log_dir(env, cfg))) == 1  # nothing was written
-
-
-def test_a_persons_no_op_exclude_never_hides_a_rules(
-    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """Entry 1 is a rule's exclude: a person's exclude of the same feature is refused; entry 2,
-    such an exclude written by hand, does not hide the rule: `include` is refused naming it,
-    both as the log stands and after a revert to 1."""
-    decide = dict(env_path=str(env_path))
-    _write_json(cfg, env, 1, by=_rule("target_lineage"), stage="target_factory", op="exclude",
-                features=["cc_flag"])  # fmt: skip
-    by_rule = "'cc_flag' is excluded already, by entry 1: .*rule 'target_lineage''s .*in the config"
-    with pytest.raises(ValueError, match=by_rule) as refusal:
-        record_decision(config_path, exclude=["cc_flag"], reason="again", **decide)
-    assert "update_reason" not in str(refusal.value)
-    _write_json(cfg, env, 2, by={"kind": "person", "id": "someone"}, stage="feature_checks",
-                op="exclude", features=["cc_flag"])  # fmt: skip
-    refused = "'cc_flag' was excluded by rule 'target_lineage' \\(entry 1\\)"
-    with pytest.raises(ValueError, match=refused):
-        record_decision(config_path, include=["cc_flag"], reason="r", **decide)
-    record_decision(config_path, revert_to=1, reason="undo the no-op", **decide)
-    with pytest.raises(ValueError, match=refused):
-        record_decision(config_path, include=["cc_flag"], reason="r", **decide)
-    assert len(read_entries(audit_log_dir(env, cfg))) == 3
+    assert read_entries(audit_log_dir(env, cfg)) == []  # nothing was written
 
 
 def test_an_exclude_in_force_is_not_recorded_again(
@@ -727,10 +664,9 @@ def test_update_reason_refusals(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
     """An empty reason, an entry the log does not hold, and an entry that is not a person's
-    decision (a stage's flag, a rule's exclude, a sign-off) are refused, the files unchanged."""
+    decision (a rule's exclude, a sign-off) are refused, the files unchanged."""
     decide = dict(env_path=str(env_path))
-    _flag(cfg, env, LEAK, LEAKS)
-    _write_json(cfg, env, 2, by=_rule("target_lineage"), stage="target_factory", op="exclude",
+    _write_json(cfg, env, 1, by=_rule("target_lineage"), stage="target_factory", op="exclude",
                 features=["cc_flag"])  # fmt: skip
     record_sign_off(cfg, env, run_id="r001", signed_features=_numeric(["age"]),
                     reason="signed")  # fmt: skip
@@ -738,9 +674,9 @@ def test_update_reason_refusals(
     before = read_entries(log_dir)
     with pytest.raises(ValueError, match="non-empty reason"):
         update_reason(config_path, 1, " ", **decide)
-    with pytest.raises(ValueError, match="the audit log holds no entry 4"):
-        update_reason(config_path, 4, "r", **decide)
-    for seq, kind, op in ((1, "stage", "flag"), (2, "rule", "exclude"), (3, "person", "sign_off")):
+    with pytest.raises(ValueError, match="the audit log holds no entry 3"):
+        update_reason(config_path, 3, "r", **decide)
+    for seq, kind, op in ((1, "rule", "exclude"), (2, "person", "sign_off")):
         with pytest.raises(ValueError, match=f"entry {seq} is a {kind}'s '{op}': only"):
             update_reason(config_path, seq, "r", **decide)
     assert read_entries(log_dir) == before
@@ -778,7 +714,7 @@ def test_replay_starts_from_the_config_as_loaded(
     filled = cfg.model_copy(deep=True)
     filled.features.excluded = ["income"]
     with pytest.raises(ValueError, match=r"sets features.excluded, which the audit log's replay"):
-        replay(filled, [])
+        replay(filled, [], {})
     resolved = resolve_config(cfg, env)
     with pytest.raises(ValueError, match="takes the config as loaded .* not a resolved one"):
         resolve_config(resolved, env)
@@ -805,7 +741,7 @@ def test_nested_reverts_take_the_stored_states(cfg: UseCaseConfig) -> None:
 
     def state(upto: int) -> tuple[int, list[str], list[str]]:
         """The replayed (max_iter, excluded, kept) after the first `upto` entries."""
-        raw = replay(cfg, log[:upto])
+        raw = replay(cfg, log[:upto], {})
         return raw["training"]["max_iter"], raw["features"]["excluded"], raw["features"]["kept"]
 
     assert {upto: state(upto) for upto in (4, 7, 8, 9, 10, 11)} == {
@@ -825,7 +761,7 @@ def test_twenty_chained_reverts_replay(cfg: UseCaseConfig) -> None:
     to the one before replay at once (restarting at each revert took over a minute)."""
     log = [_entry(cfg, op="set", path="training.max_iter", to=300)]
     log += [_entry(cfg, seq=seq, op="revert", to_seq=seq - 1) for seq in range(2, 22)]
-    assert validate_raw(replay(cfg, log), "20 reverts").training.max_iter == 300
+    assert validate_raw(replay(cfg, log, {}), "20 reverts").training.max_iter == 300
     assert [e.seq for e in effective_entries(log)] == [1]
 
 
@@ -931,13 +867,12 @@ def test_write_clash_fails_and_leaves_the_log_alone(
     assert [e.features for e in read_entries(log_dir)] == [["cc_flag"]]
 
 
-def test_a_run_entry_that_loses_the_race_takes_the_next_seq(
+def test_a_register_entry_that_loses_the_race_takes_the_next_seq(
     cfg: UseCaseConfig, env: EnvironmentConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another session writes entry 1 between Training's read and its write: Training's `run`
-    entry becomes entry 2, the next number. A number that stays taken fails after
-    `RUN_ENTRY_ATTEMPTS`, and Feature Checks' `run` entry, whose periods block a move of the
-    validation period, is never retried."""
+    """Another session writes entry 1 between `register`'s read and its write: the `register`
+    entry becomes entry 2. A number that stays taken fails after `REGISTER_ATTEMPTS`, saying the
+    version stays published."""
     log_dir = audit_log_dir(env, cfg)
     real = audit_log.load_entries
 
@@ -945,73 +880,55 @@ def test_a_run_entry_that_loses_the_race_takes_the_next_seq(
         """The real read, after which another session appends its entry, once."""
         entries = real(*args, **kwargs)
         monkeypatch.setattr(audit_log, "load_entries", real)
-        record_stage_entry(cfg, env, stage="training", op="run", run_id="r009",
-                           reason="the other session")  # fmt: skip
+        record_register(cfg, env, "r009", "v001", "a" * 64)
         return entries
 
     monkeypatch.setattr(audit_log, "load_entries", raced)
-    entry = record_stage_entry(cfg, env, stage="training", op="run", run_id="r001",
-                               reason="run")  # fmt: skip
-    assert entry.seq == 2
+    assert record_register(cfg, env, "r001", "v002", "b" * 64).seq == 2
     assert [(e.seq, e.run_id) for e in read_entries(log_dir)] == [(1, "r009"), (2, "r001")]
     monkeypatch.setattr(audit_log, "load_entries", lambda *args, **kwargs: [])
-    attempts = f"entry 1 was written by another writer meanwhile, {RUN_ENTRY_ATTEMPTS} times"
-    with pytest.raises(RuntimeError, match=attempts) as refusal:
-        record_stage_entry(cfg, env, stage="evaluation", op="run", run_id="r001",
-                           validation_period="2025-11", reason="evaluated")  # fmt: skip
-    assert "run r001 was not written. The run is complete on disk" in str(refusal.value)
-    assert "Evaluating the run again rewrites evaluation/ and writes the entry" in str(
-        refusal.value
-    )
-    with pytest.raises(RuntimeError, match="entry 1 was written by another writer meanwhile;"):
-        record_stage_entry(cfg, env, stage="feature_checks", op="run", periods=COMPARED,
-                           reason="Feature Checks run")  # fmt: skip
+    attempts = f"entry 1 was written by another writer meanwhile, {REGISTER_ATTEMPTS} times"
+    with pytest.raises(RuntimeError, match=f"{attempts}.*The version is published and stays"):
+        record_register(cfg, env, "r002", "v003", "c" * 64)
     assert len(read_entries(log_dir)) == 2
 
 
 def test_entry_operands_belong_to_their_op(cfg: UseCaseConfig) -> None:
-    """Features go with the feature ops, path / from / to with a `set`, a run's id, replay point
-    and input hash with a `run` only; a trail op takes none of them."""
+    """Features go with the feature ops, path / from / to with a `set`, a run's number with
+    the trail ops only, which take none of the others."""
     with pytest.raises(ValidationError, match="op 'set' takes no `features`"):
         _entry(cfg, op="set", path="training.max_iter", to=300, features=["age"])
     with pytest.raises(ValidationError, match="op 'exclude' takes no `to`"):
         _entry(cfg, op="exclude", features=["age"], to=None)
-    with pytest.raises(ValidationError, match="op 'run' takes no `features`"):
-        _entry(cfg, op="run", features=["age"], periods=["2025-03"])
+    with pytest.raises(ValidationError, match="op 'register' takes no `features`"):
+        _entry(cfg, op="register", features=["age"], run_id="r001")
     with pytest.raises(ValidationError, match="op 'sign_off' takes no `path`"):
         _entry(cfg, op="sign_off", path="training.max_iter")
     with pytest.raises(ValidationError, match="op 'exclude' takes no `run_id`"):
         _entry(cfg, op="exclude", features=["age"], run_id="r1")
-    with pytest.raises(ValidationError, match="op 'flag' takes no `replayed_to`"):
-        _entry(cfg, op="flag", features=[], finding=LEAK, replayed_to=3)
     with pytest.raises(ValidationError, match="op 'set' needs `path` and `to`"):
         _entry(cfg, op="set", path="training.max_iter")
     assert _entry(cfg, op="set", path="training.sampling", to=None).to_value is None
 
 
-def test_every_op_has_its_apply_function() -> None:
-    """`APPLY_BY_OP` is the closed list of operations, exactly the `Op` literal less `revert`, which
-    restarts the replay instead of applying to one state."""
-    assert set(APPLY_BY_OP) == set(get_args(Op)) - {"revert"}
-
-
 def test_a_log_with_gaps_reads_and_a_revert_to_a_missing_entry_fails_loud(
     cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """After a tidy the numbers may have gaps; a revert to a number the log does not hold fails,
-    naming both entries and the whole log a tidy saved."""
+    """A gap in the numbers reads; a revert to a number the log does not hold fails, naming both
+    entries and the fix."""
     log_dir = audit_log_dir(env, cfg)
     _write_json(cfg, env, 1, by=_rule("r"), stage="s", op="exclude", features=["cc_flag"])
     _write_json(cfg, env, 3, by=_rule("r"), stage="s", op="exclude", features=["age"])
     assert [entry.seq for entry in read_entries(log_dir)] == [1, 3]
     _write_json(cfg, env, 4, by=_rule("r"), stage="s", op="revert", to_seq=2)
-    missing = "entry 4 reverts to entry 2, which the log does not hold .* decisions_before_tidy_"
+    missing = "entry 4 reverts to entry 2, which the log does not hold: .* restore it"
     with pytest.raises(ValueError, match=missing):
         read_entries(log_dir)
 
 
 def test_newer_schema_and_unknown_ops_fail_loud(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:
-    """The log is a closed list of operations, read by one schema version."""
+    """The log is a closed list of operations, read by one schema version; an entry without the
+    number is not read as the current one."""
     log_dir = audit_log_dir(env, cfg)
     _write_json(cfg, env, 1, by=_rule("r"), stage="s", op="exclude", features=["cc_flag"])
     path = _write_json(cfg, env, 2, by=_rule("r"), stage="s", op="rename", features=["age"])
@@ -1019,6 +936,10 @@ def test_newer_schema_and_unknown_ops_fail_loud(cfg: UseCaseConfig, env: Environ
         read_entries(log_dir)
     _write_json(cfg, env, 2, by=_rule("r"), stage="s", op="rename", log_schema_version=2)
     with pytest.raises(ValueError, match="log_schema_version 2; this version reads 1; raise"):
+        read_entries(log_dir)
+    _write_json(cfg, env, 2, by=_rule("r"), stage="s", op="exclude", features=["age"],
+                log_schema_version=None)  # fmt: skip
+    with pytest.raises(ValueError, match="log_schema_version None; .* restore the file"):
         read_entries(log_dir)
     path.write_text('{"seq": 2, "op": ')
     with pytest.raises(ValueError, match=f"{path.name} is not valid JSON"):
@@ -1125,6 +1046,18 @@ def test_decide_command_reverts(
     assert resolve_config(cfg, env).training.max_iter == 60
 
 
+def test_a_keep_without_a_feature_checks_result_says_it_settles_nothing(
+    config_path: Path, env_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no result stored, a keep naming a finding is refused for that reason, and a plain one
+    is written with a line saying it settles no flag."""
+    decide = dict(keep=["age"], reason="r", env_path=str(env_path))
+    with pytest.raises(ValueError, match="no Feature Checks result exists"):
+        record_decision(config_path, findings=[LEAK], **decide)
+    assert record_decision(config_path, **decide).findings == []
+    assert "this keep settles no flag" in capsys.readouterr().out
+
+
 def test_keep_findings_default_to_the_flags_open_on_its_features(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
@@ -1132,11 +1065,11 @@ def test_keep_findings_default_to_the_flags_open_on_its_features(
     is open; named findings are stored as named, and one not open on a named feature is refused
     (a misspelt finding would settle nothing)."""
     decide = dict(env_path=str(env_path))
-    _flag(cfg, env, LEAK, ["age", "income"])
-    _flag(cfg, env, "quality.near_constant", ["age"])
+    flags = {LEAK: ["age", "income"], "quality.near_constant": ["age"]}
+    _store_findings(cfg, env, _raised(flags))
     kept = record_decision(config_path, keep=["age"], reason="r", **decide)
     assert kept.findings == ["leakage.too_strong", "quality.near_constant"]
-    stored = json.loads(Path(audit_log_dir(env, cfg), "0003.json").read_text())
+    stored = json.loads(Path(audit_log_dir(env, cfg), "0001.json").read_text())
     assert stored["findings"] == kept.findings
     with pytest.raises(ValueError, match=r"\['income: leakage.too_strng'\] are not open"):
         record_decision(config_path, keep=["income"], findings=["leakage.too_strng"],
@@ -1149,49 +1082,78 @@ def test_keep_findings_default_to_the_flags_open_on_its_features(
     assert resolve_config(cfg, env).features.kept == ["age", "income", "tenure_months"]
 
 
-def test_a_flag_entry_holds_its_features_and_an_empty_one_releases_them(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """A flag's features enter `features.held` and move the resolved-input hash; the finding's
-    next entry with no features closes it, and the input is the config's again."""
+def test_the_held_set_is_the_stored_flags(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:
+    """The features Feature Checks' stored flags name are held and move the resolved-input hash,
+    a note holds none; a finding no longer raised releases its features, and without a result
+    nothing is held."""
     unflagged = resolved_input_hash(resolve_config(cfg, env))
-    _flag(cfg, env, LEAK, ["income", "age"])
+    note = {"stability.psi_latest": {"kind": "note", "count": 1, "features": ["tenure_months"]}}
+    _store_findings(cfg, env, {**_raised({LEAK: ["income", "age"]}), **note})
     assert _held(cfg, env) == ["age", "income"]
     assert resolved_input_hash(resolve_config(cfg, env)) != unflagged
-    _flag(cfg, env, LEAK, [])
+    _store_findings(cfg, env, {**_raised({LEAK: []}), **note})
     assert _held(cfg, env) == []
     assert resolved_input_hash(resolve_config(cfg, env)) == unflagged
-    assert show_decisions(cfg, env)["what"].tolist()[1] == f"{LEAK}: none (closes the finding)"
+
+
+def test_a_revert_releases_no_held_feature(
+    worked_example: None,
+    config_path: Path,
+    env_path: Path,
+    cfg: UseCaseConfig,
+    env: EnvironmentConfig,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A revert to 0 after a Feature Checks run undoes people's entries only, printed one line
+    per kind: every flagged feature is held again (`CLAUDE.md` §4.6)."""
+    capsys.readouterr()
+    record_decision(config_path, revert_to=0, reason="start over", env_path=str(env_path))
+    features = resolve_config(cfg, env).features
+    assert features.held == sorted([*QUALITY, *LEAKS, *UNSTABLE])
+    assert features.excluded == features.kept == []
+    undone = [line for line in capsys.readouterr().out.splitlines() if "undone" in line]
+    assert undone == [
+        f"  undone excludes: #1 {', '.join(LEAKS)}; #4 nationality",
+        f"  undone keeps: #2 {', '.join(UNSTABLE)} (settles {UNSTABLE_FINDING})",
+        "  undone settings: #3 training.max_iter: 60 → 300",
+    ]
 
 
 def test_keep_settles_only_its_findings(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """The same finding with new values leaves a kept feature settled; a different finding opens
-    it again; a revert that undoes the keep holds it again."""
+    """The same finding raised again leaves a kept feature settled; a different finding opens it
+    again; a revert that undoes the keep holds it again."""
     decide = dict(env_path=str(env_path))
-    _flag(cfg, env, LEAK, ["age"])
+    _store_findings(cfg, env, _raised({LEAK: ["age"]}))
     record_decision(config_path, keep=["age"], reason="known at scoring", **decide)
-    _flag(cfg, env, LEAK, ["age", "income"])
+    assert _held(cfg, env) == []
+    _store_findings(cfg, env, _raised({LEAK: ["age", "income"]}))
+    assert _held(cfg, env) == ["income"]
+    flags = {LEAK: ["age", "income"], "time_alignment.client_constant": ["age"]}
+    _store_findings(cfg, env, _raised(flags))
     entries = read_entries(audit_log_dir(env, cfg))
-    assert open_flags(entries) == {"income": [LEAK]}
-    _flag(cfg, env, "time_alignment.client_constant", ["age"])
-    entries = read_entries(audit_log_dir(env, cfg))
-    assert open_flags(entries) == {"age": ["time_alignment.client_constant"], "income": [LEAK]}
-    record_decision(config_path, revert_to=1, reason="undo the keep", **decide)
+    assert open_flags(entries, _raised(flags)) == {
+        "age": ["time_alignment.client_constant"],
+        "income": [LEAK],
+    }
+    _store_findings(cfg, env, _raised({LEAK: ["age"]}))
+    record_decision(config_path, revert_to=0, reason="undo the keep", **decide)
     assert _held(cfg, env) == ["age"]
 
 
 def test_an_excluded_feature_is_excluded_not_held(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """An `exclude` in force takes a flagged feature out of the held set; an `include` brings the
-    still-open flag back."""
+    """An `exclude` in force takes a flagged feature out of the held set, and a `keep` of it is
+    refused, since it would settle nothing; an `include` brings the still-open flag back."""
     decide = dict(env_path=str(env_path))
-    _flag(cfg, env, LEAK, ["age", "income"])
+    _store_findings(cfg, env, _raised({LEAK: ["age", "income"]}))
     record_decision(config_path, exclude=["age"], reason="set after the offer", **decide)
     resolved = resolve_config(cfg, env)
     assert (resolved.features.excluded, resolved.features.held) == (["age"], ["income"])
+    with pytest.raises(ValueError, match=r"keep refused: \['age'\] are excluded.*include"):
+        record_decision(config_path, keep=["age"], reason="known after all", **decide)
     record_decision(config_path, include=["age"], reason="known after all", **decide)
     assert _held(cfg, env) == ["age", "income"]
 
@@ -1208,13 +1170,19 @@ def test_config_file_carrying_held_is_refused(config_path: Path) -> None:
 def test_validation_period_a_run_compared_is_refused(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """A `set` moving the validation period to one a Feature Checks run compared is refused naming
-    the run entry, also after a revert undid the run; a period no run compared is accepted."""
+    """A `set` moving the validation period to one a Feature Checks run compared is refused, also
+    after a later run compared other periods, an EDA rerun removed `feature_checks/` and a
+    revert (D-088); a period no run compared is accepted."""
     decide = dict(env_path=str(env_path))
-    record_stage_entry(cfg, env, stage="feature_checks", op="run", periods=COMPARED,
-                       reason="Feature Checks run")  # fmt: skip
+    _store_findings(cfg, env, {})
+    record_compared_periods(cfg, env, COMPARED)
+    record_compared_periods(cfg, env, ["2025-02"])
+    remove_stage(feature_dir(env, cfg, "feature_checks"))  # as an EDA rerun does
+    record_decision(config_path, exclude=["age"], reason="r", **decide)
     record_decision(config_path, revert_to=0, reason="start over", **decide)
-    refused = "2026-02 was compared by the Feature Checks run of entry 1"
+    stored = json.loads(Path(feature_dir(env, cfg), "compared_periods.json").read_text())
+    assert stored == {"compared_periods_schema_version": 1, "periods": ["2025-02", *COMPARED]}
+    refused = "the validation period 2026-02 was compared by a Feature Checks run"
     with pytest.raises(ValueError, match=refused):
         record_decision(config_path, set={"time.validation_period": "2026-02-28"},
                         reason="later", **decide)  # fmt: skip
@@ -1222,6 +1190,34 @@ def test_validation_period_a_run_compared_is_refused(
                             reason="one more month", **decide)  # fmt: skip
     assert entry.stage == "eda"  # EDA reads the validation period, so it reruns from there
     assert str(resolve_config(cfg, env).time.validation_period) == "2025-12-31"
+
+
+def test_a_compared_periods_file_of_another_format_is_refused(
+    cfg: UseCaseConfig, env: EnvironmentConfig
+) -> None:
+    """A list this version cannot read never passes for one without the validation period."""
+    path = Path(feature_dir(env, cfg), "compared_periods.json")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"compared_periods_schema_version": 2, "periods": []}))
+    refused = "compared_periods_schema_version 2, this version reads 1: restore the file, or use"
+    with pytest.raises(ValueError, match=refused):
+        resolve_config(cfg, env)
+
+
+def test_findings_of_another_format_version_are_not_read(
+    cfg: UseCaseConfig, env: EnvironmentConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A Feature Checks result of another format, whatever its findings block looks like, holds
+    nothing and stops no config from resolving, so the stage can renew it; one line says so."""
+    _store_findings(cfg, env, _raised({LEAK: ["age"]}))
+    assert _held(cfg, env) == ["age"]
+    path = Path(feature_dir(env, cfg, "feature_checks"), "feature_checks.json")
+    path.write_text(json.dumps({"schema_version": 99, "written_at": "2026-10-27T09:00:00+00:00"}))
+    capsys.readouterr()
+    assert _held(cfg, env) == []
+    (line,) = capsys.readouterr().out.splitlines()
+    assert "schema_version 99" in line and line.endswith("rerun feature_checks")
+    assert stored_findings(cfg, env) == ({}, "")  # what `register` refuses as no result
 
 
 def test_validation_period_set_to_null_is_refused(
@@ -1236,40 +1232,15 @@ def test_validation_period_set_to_null_is_refused(
     assert read_entries(audit_log_dir(env, cfg)) == []
 
 
-def test_stage_writer_records_the_stage_and_refuses_missing_operands(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """`by` is the stage itself; a flag needs its finding, Feature Checks' run its periods, and a
-    stage writes no other op."""
-    entry = _flag(cfg, env, LEAK, ["age"])
-    assert (entry.by.kind, entry.by.id, entry.stage) == (
-        "stage",
-        "feature_checks",
-        "feature_checks",
-    )
-    write = dict(stage="feature_checks", reason="r")
-    with pytest.raises(ValidationError, match="op 'flag' needs `finding` and `features`"):
-        record_stage_entry(cfg, env, op="flag", features=["age"], **write)
-    with pytest.raises(ValueError, match="a Feature Checks `run` entry needs `periods`"):
-        record_stage_entry(cfg, env, op="run", **write)
-    with pytest.raises(ValueError, match="a stage writes `flag` or `run` entries, not 'exclude'"):
-        record_stage_entry(cfg, env, op="exclude", features=["age"], **write)
-    assert len(read_entries(audit_log_dir(env, cfg))) == 1
-
-
-def test_new_operands_belong_to_their_op(cfg: UseCaseConfig) -> None:
-    """`finding` only on a flag, `findings` only on a keep (needed there), `periods` only on a
-    run; a finding is written `<step>.<finding>`."""
-    with pytest.raises(ValidationError, match="op 'exclude' takes no `finding`"):
-        _entry(cfg, op="exclude", features=["age"], finding=LEAK)
+def test_findings_belong_to_a_keep(cfg: UseCaseConfig) -> None:
+    """`findings` only on a keep, needed there, each written `<step>.<finding>`; a feature op
+    names at least one feature."""
     with pytest.raises(ValidationError, match="op 'exclude' takes no `findings`"):
         _entry(cfg, op="exclude", features=["age"], findings=[LEAK])
-    with pytest.raises(ValidationError, match="op 'set' takes no `periods`"):
-        _entry(cfg, op="set", path="training.max_iter", to=300, periods=["2025-03"])
     with pytest.raises(ValidationError, match="op 'keep' needs `findings`"):
         _entry(cfg, op="keep", features=["age"])
     with pytest.raises(ValidationError, match="String should match pattern"):
-        _entry(cfg, op="flag", features=[], finding="too strong")
+        _entry(cfg, op="keep", features=["age"], findings=["too strong"])
     with pytest.raises(ValidationError, match="op 'exclude' needs a non-empty `features`"):
         _entry(cfg, op="exclude", features=[])
 
@@ -1277,13 +1248,13 @@ def test_new_operands_belong_to_their_op(cfg: UseCaseConfig) -> None:
 def test_set_under_a_step_the_config_does_not_run_is_refused(
     config_path: Path, env_path: Path
 ) -> None:
-    """A present `feature_checks` mapping without `leakage` runs no leakage step, so its
+    """A `feature_checks` mapping with `leakage: null` runs no leakage step, so its
     threshold can't be set (D-137); a listed step's can."""
     raw = yaml.safe_load(config_path.read_text())
-    raw["feature_checks"] = {"quality": {}}
+    raw["feature_checks"] = {"leakage": None}
     config_path.write_text(yaml.safe_dump(raw))
     decide = dict(env_path=str(env_path), reason="r")
-    with pytest.raises(ValueError, match="feature_checks.leakage is not in this config"):
+    with pytest.raises(ValueError, match="feature_checks.leakage is null in this config"):
         record_decision(config_path, set={"feature_checks.leakage.concordance_max": 0.9},
                         **decide)  # fmt: skip
     path = "feature_checks.quality.nulls_may_be_zeros.missing_min"
@@ -1299,13 +1270,12 @@ def test_decide_keep_with_findings_round_trip(
 ) -> None:
     """`decide --keep … --findings …` settles the named finding only; `--findings` without
     `--keep` is refused by `record_decision`."""
-    _flag(cfg, env, LEAK, LEAKS)
-    _flag(cfg, env, "quality.near_constant", LEAKS[:1])
+    _store_findings(cfg, env, _raised({LEAK: LEAKS, "quality.near_constant": LEAKS[:1]}))
     command = ["decide", str(config_path), "--env", str(env_path)]
     main([*command, "--reason", "known at scoring", "--keep", *LEAKS, "--findings", LEAK])
     entry = read_entries(audit_log_dir(env, cfg))[-1]
     keep = f"keep {', '.join(LEAKS)} (settles {LEAK})"
-    printed = f"entry 3: {keep} (by {entry.by.id}, stage feature_checks)"
+    printed = f"entry 1: {keep} (by {entry.by.id}, stage feature_checks)"
     assert printed in capsys.readouterr().out.splitlines()
     assert entry.findings == [LEAK] and _held(cfg, env) == LEAKS[:1]
     with pytest.raises(ValueError, match="`findings` goes with `keep` only"):
@@ -1319,8 +1289,7 @@ def test_keep_settles_only_pairs_open_on_every_feature(
     are accepted, and a finding raised later on the second feature holds it. A named finding not
     open on every feature, and `findings=[]` while flags are open, are refused."""
     decide = dict(env_path=str(env_path), reason="r")
-    _flag(cfg, env, LEAK, ["age"])
-    _flag(cfg, env, UNSTABLE_FINDING, ["income"])
+    _store_findings(cfg, env, _raised({LEAK: ["age"], UNSTABLE_FINDING: ["income"]}))
     with pytest.raises(ValueError, match="the features' open flags differ.*split the keep"):
         record_decision(config_path, keep=["age", "income"], **decide)
     with pytest.raises(ValueError, match=r"\['income: leakage.too_strong'\] are not open"):
@@ -1332,29 +1301,124 @@ def test_keep_settles_only_pairs_open_on_every_feature(
     assert split.findings == [UNSTABLE_FINDING] and _held(cfg, env) == []
     unflagged = record_decision(config_path, keep=["tenure_months"], findings=[], **decide)
     assert unflagged.findings == []
-    _flag(cfg, env, LEAK, ["age", "income"])
+    _store_findings(cfg, env, _raised({LEAK: ["age", "income"], UNSTABLE_FINDING: ["income"]}))
     assert _held(cfg, env) == ["income"]
+
+
+def _new_definition(config_path: Path, env: EnvironmentConfig) -> tuple[Path, str]:
+    """A config of another data definition (`_after_eda`; "gone" is no candidate any more) with a
+    Feature Checks result of its own, and the first one's folder name, which holds two excludes,
+    one reversed, and four keeps."""
+    old = load_config(config_path)
+    flags = {LEAK: ["age", "income", "segment", "gone"], UNSTABLE_FINDING: ["age"]}
+    _store_findings(old, env, _raised(flags))
+    decide = dict(env_path=str(config_path.with_name("environment.yml")))
+    record_decision(config_path, exclude=["branch_code", "nationality"], reason="policy", **decide)
+    record_decision(config_path, include=["nationality"], reason="allowed", **decide)
+    for finding in (LEAK, UNSTABLE_FINDING):
+        record_decision(config_path, keep=["age"], findings=[finding], reason="known", **decide)
+    record_decision(config_path, keep=["income", "segment", "gone"], reason="fine", **decide)
+    record_decision(config_path, keep=["tenure"], reason="needed", evidence=["#7"], **decide)
+    other = _variant(config_path, {"include": ["*"], "exclude": ["gone"]})
+    candidates = ["age", "income", "segment", "tenure", "branch_code", "nationality"]
+    new = _after_eda(other, env, candidates)
+    _store_findings(load_config(new), env, _raised({LEAK: ["age", "income"]}))
+    return new, short(data_definition_hash(old))
+
+
+def test_copied_decisions_apply_where_they_still_answer_something(
+    config_path: Path, env_path: Path, env: EnvironmentConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The excludes and keeps in force under another data definition are copied with their reason
+    and origin. Left out and printed: a feature that is no candidate, one decided here already,
+    and a keep whose finding is not open here. A second copy writes nothing."""
+    new, old = _new_definition(config_path, env)
+    cfg = load_config(new)
+    record_decision(new, exclude=["income"], reason="own", env_path=str(env_path))
+    capsys.readouterr()
+    copies = copy_decisions(new, old, env_path=str(env_path))
+    assert [(e.seq, e.op, e.features, e.findings, e.reason) for e in copies] == [
+        (2, "exclude", ["branch_code"], None, "policy"),
+        (3, "keep", ["age"], [LEAK], "known"),
+        (4, "keep", ["tenure"], [], "needed"),
+    ]
+    assert copies == read_entries(audit_log_dir(env, cfg))[1:]
+    assert copies[2].evidence[0] == "#7"
+    assert copies[2].evidence[1].startswith(f"copied from data definition {old}, entry 6 (by ")
+    features = resolve_config(cfg, env).features
+    assert (features.excluded, features.held) == (["branch_code", "income"], [])
+    printed = capsys.readouterr().out
+    assert "not copied, no candidate here: gone" in printed
+    assert "not copied, decided here already: income" in printed
+    assert "not copied, the flags kept there are not the ones open here: age, segment" in printed
+    assert f'undo: record_decision("{new}", revert_to=1, ' in printed
+    main(["decide", str(new), "--copy-from", old, "--env", str(env_path)])
+    assert "no feature decision to copy" in capsys.readouterr().out
+    assert len(read_entries(audit_log_dir(env, cfg))) == 4
+
+
+def test_copy_decisions_refusals(config_path: Path, env_path: Path, env: EnvironmentConfig) -> None:
+    """A data definition without a log is refused, naming the ones that have one, and so is a
+    copy before Feature Checks has run on the new one, since no flag is known then."""
+    new, old = _new_definition(config_path, env)
+    with pytest.raises(ValueError, match=rf"no audit log of .*'0000'.*\['{old}'\]"):
+        copy_decisions(new, "0000", env_path=str(env_path))
+    remove_stage(feature_dir(env, load_config(new), "feature_checks"))
+    with pytest.raises(ValueError, match="run eda and feature_checks first"):
+        copy_decisions(new, old, env_path=str(env_path))
+
+
+def test_a_copy_is_refused_when_its_source_compared_the_validation_period(
+    config_path: Path, env_path: Path, env: EnvironmentConfig
+) -> None:
+    """Decisions taken knowing a period's drift are not carried to a config that validates on it,
+    the validation period being the one in force after a `set` (D-088); nothing is written."""
+    new, old = _new_definition(config_path, env)
+    decide = dict(env_path=str(env_path))
+    record_decision(new, set={"time.validation_period": "2026-02-28"}, reason="later", **decide)
+    record_compared_periods(load_config(config_path), env, COMPARED)
+    refused = f"copy refused: the validation period 2026-02 .* data definition {old}, .*D-088"
+    with pytest.raises(ValueError, match=refused):
+        copy_decisions(new, old, **decide)
+    cfg = load_config(new)
+    assert len(read_entries(audit_log_dir(env, cfg))) == 1
+    assert not Path(feature_dir(env, cfg), "compared_periods.json").exists()
+
+
+def test_a_copy_brings_the_compared_periods_of_its_source(
+    config_path: Path, env_path: Path, env: EnvironmentConfig
+) -> None:
+    """The source's compared periods join this data definition's own, so a later `set` of the
+    validation period to one of them is refused."""
+    new, old = _new_definition(config_path, env)
+    record_compared_periods(load_config(config_path), env, COMPARED)
+    record_compared_periods(load_config(new), env, ["2025-02"])
+    copy_decisions(new, old, env_path=str(env_path))
+    path = Path(feature_dir(env, load_config(new)), "compared_periods.json")
+    assert json.loads(path.read_text())["periods"] == ["2025-02", *COMPARED]
+    with pytest.raises(ValueError, match="the validation period 2026-02 was compared by"):
+        record_decision(new, set={"time.validation_period": "2026-02-28"}, reason="later",
+                        env_path=str(env_path))  # fmt: skip
 
 
 def test_revert_is_checked_like_a_set(
     config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
     """A revert bringing back a validation period a run compared is refused at write; the same
-    revert written by hand stops `resolve_config` as stale, naming the run entry, while the
-    state before it still resolves."""
+    revert written by hand stops `resolve_config` as stale, while the state before it still
+    resolves."""
     decide = dict(env_path=str(env_path))
     record_decision(config_path, set={"time.validation_period": "2025-12-31"},
                     reason="one more month", **decide)  # fmt: skip
-    record_stage_entry(cfg, env, stage="feature_checks", op="run",
-                       periods=[*COMPARED, "2025-11"], reason="Feature Checks run")  # fmt: skip
-    compared = "the validation period 2025-11 was compared by the Feature Checks run of entry 2"
+    record_compared_periods(cfg, env, [*COMPARED, "2025-11"])
+    compared = "the validation period 2025-11 was compared by a Feature Checks run"
     with pytest.raises(ValueError, match=f"revert_to=0 refused: {compared}"):
         record_decision(config_path, revert_to=0, reason="start over", **decide)
-    _write_json(cfg, env, 3, by={"kind": "person", "id": "someone"}, stage="training",
+    _write_json(cfg, env, 2, by={"kind": "person", "id": "someone"}, stage="training",
                 op="revert", to_seq=0, reason="by hand")  # fmt: skip
     with pytest.raises(ValueError, match=f"the replayed config is stale: {compared}"):
         resolve_config(cfg, env)
-    assert str(resolve_config(cfg, env, upto=2).time.validation_period) == "2025-12-31"
+    assert str(resolve_config(cfg, env, upto=1).time.validation_period) == "2025-12-31"
 
 
 def test_revert_may_not_null_the_validation_period(
@@ -1375,30 +1439,6 @@ def test_revert_may_not_null_the_validation_period(
     assert len(read_entries(audit_log_dir(env, cfg))) == 3
 
 
-def test_run_periods_are_labels_of_the_configs_period(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """A run's `periods` is a non-empty list of labels as the framework writes them: a day on a
-    monthly config is refused naming the label and an example."""
-    write = dict(stage="feature_checks", op="run", reason="r")
-    refused = r"periods \['2026-01-31'\] are not month labels.*e.g. '2025-08'"
-    with pytest.raises(ValueError, match=refused):
-        record_stage_entry(cfg, env, periods=["2025-03", "2026-01-31"], **write)
-    with pytest.raises(ValueError, match="Checks `run` entry needs `periods`, a non-empty list"):
-        record_stage_entry(cfg, env, periods=[], **write)
-    assert read_entries(audit_log_dir(env, cfg)) == []
-
-
-def test_a_period_label_is_one_the_framework_writes() -> None:
-    """A label reads as its period's own label: a month, an ISO week or a day; a label of no real
-    period, or one in another period's form, is none."""
-    month, week, day = PERIODS["month"], PERIODS["week"], PERIODS["day"]
-    assert _is_period_label("2025-06", month) and not _is_period_label("2025-13", month)
-    assert _is_period_label("2025-W23", week) and not _is_period_label("2025-W53", week)
-    assert _is_period_label("2025-02-28", day) and not _is_period_label("2025-02-30", day)
-    assert not _is_period_label("2025-06-15", month) and not _is_period_label("2025-06", day)
-
-
 def test_a_writer_starting_a_new_log_says_where(
     config_path: Path,
     env_path: Path,
@@ -1408,25 +1448,26 @@ def test_a_writer_starting_a_new_log_says_where(
 ) -> None:
     """Entry 1 prints the log's folder, so a wrong root or a log left at an old path shows
     itself; a later entry does not."""
-    _flag(cfg, env, LEAK, ["age"])
-    folder = audit_log_dir(env, cfg)
-    assert capsys.readouterr().out == f"starting a new audit log at {folder}\n"
-    record_decision(config_path, keep=["age"], reason="r", env_path=str(env_path))
+    decide = dict(reason="r", env_path=str(env_path))
+    record_decision(config_path, exclude=["age"], **decide)
+    started = f"starting a new audit log at {audit_log_dir(env, cfg)}"
+    assert started in capsys.readouterr().out.splitlines()
+    record_decision(config_path, keep=["income"], **decide)
     assert "starting a new audit log" not in capsys.readouterr().out
 
 
 def test_stale_set_under_a_step_the_config_does_not_run(
     config_path: Path, env: EnvironmentConfig
 ) -> None:
-    """A hand-written `set` under a `feature_checks` step the config leaves out stops the replay
+    """A hand-written `set` under a `feature_checks` step the config turns off stops the replay
     naming the entry (`check_settable`)."""
     raw = yaml.safe_load(config_path.read_text())
-    raw["feature_checks"] = {"quality": {}}
+    raw["feature_checks"] = {"leakage": None}
     config_path.write_text(yaml.safe_dump(raw))
     cfg = load_config(config_path)
     _write_json(cfg, env, 1, by={"kind": "person", "id": "someone"}, stage="feature_checks",
                 op="set", path="feature_checks.leakage.concordance_max", to=0.9)  # fmt: skip
-    stale = "entry 1 is stale: feature_checks.leakage is not in this config"
+    stale = "entry 1 is stale: feature_checks.leakage is null in this config"
     with pytest.raises(ValueError, match=stale):
         resolve_config(cfg, env)
 
@@ -1441,13 +1482,7 @@ def _sign_off(cfg: UseCaseConfig, seq: int, run: str, signed: list[dict]) -> Ent
     names and signature, on the sign-off stage."""
     names = [feature["name"] for feature in signed]
     return _entry(cfg, seq, op="sign_off", stage="sign_off", run_id=run, features=names,
-                  signed_features=signed, signature=feature_signature(signed))  # fmt: skip
-
-
-def _run(cfg: UseCaseConfig, seq: int, stage: str, **operands: object) -> Entry:
-    """A stage's `run` entry built in code."""
-    by = {"kind": "stage", "id": stage}
-    return _entry(cfg, seq, op="run", stage=stage, by=by, reason="run", **operands)
+                  signed_features=signed, feature_signature=feature_signature(signed))  # fmt: skip
 
 
 def test_a_sign_off_covers_later_runs_of_the_same_feature_list(cfg: UseCaseConfig) -> None:
@@ -1455,47 +1490,48 @@ def test_a_sign_off_covers_later_runs_of_the_same_feature_list(cfg: UseCaseConfi
     budget), not a changed list or a changed direction; a revert past it undoes it (D-125)."""
     signed, changed = _numeric(["age", "income"]), _numeric(["age"])
     log = [
-        _run(cfg, 1, "training", run_id="r001"),
+        _entry(cfg, 1, op="exclude", features=["segment"]),
         _sign_off(cfg, 2, "r001", signed),
         _entry(cfg, 3, op="set", stage="training", path="training.max_iter", to=300),
-        _run(cfg, 4, "training", run_id="r002"),
     ]
     sig = feature_signature(signed)
-    assert signed_off(log, sig).run_id == "r001"  # r002 kept the list: still covered
+    assert signed_off(log, sig).run_id == "r001"  # the same list: still covered
     assert signed_off(log, feature_signature(changed)) is None  # a changed list: its own
     directed = [{**signed[0], "monotone": "increasing"}, signed[1]]
     assert signed_off(log, feature_signature(directed)) is None  # a new direction: its own
-    log.append(_entry(cfg, 5, op="revert", to_seq=1))
+    log.append(_entry(cfg, 4, op="revert", to_seq=1))
     assert signed_off(log, sig) is None
-    log.append(_sign_off(cfg, 6, "r003", signed))
-    assert signed_off(log, sig).seq == 6
+    log.append(_sign_off(cfg, 5, "r003", signed))
+    assert signed_off(log, sig).seq == 5
 
 
 def test_a_sign_off_names_its_run_signature_and_list(cfg: UseCaseConfig) -> None:
-    """Each of the three is required, the signed features carry the list's names in its order,
+    """Each of them is required, the signed features carry the list's names in its order,
     the signature is theirs and the run is a run number."""
     signed = _numeric(["age", "income"])
-    for missing in ("run_id", "signature"):
-        fields = {"run_id": "r001", "signature": feature_signature(signed), "features": ["age"]}
-        del fields[missing]
-        with pytest.raises(ValidationError, match="op 'sign_off' needs `run_id` and `signature`"):
+    given = {"run_id": "r001", "feature_signature": feature_signature(signed),
+             "features": ["age", "income"], "signed_features": signed}  # fmt: skip
+    for missing in ("run_id", "feature_signature", "signed_features"):
+        fields = {name: value for name, value in given.items() if name != missing}
+        with pytest.raises(ValidationError, match="op 'sign_off' needs `run_id`, `signed_fea"):
             _entry(cfg, op="sign_off", stage="sign_off", **fields)
     with pytest.raises(ValidationError, match="op 'sign_off' needs a non-empty `features`"):
-        _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", signature="s", features=[])
+        _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", feature_signature="s",
+               features=[])  # fmt: skip
     with pytest.raises(ValidationError, match="same order; .* features are \\['income', 'age'\\]"):
         _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", features=["income", "age"],
-               signed_features=signed, signature=feature_signature(signed))  # fmt: skip
+               signed_features=signed, feature_signature=feature_signature(signed))  # fmt: skip
     with pytest.raises(ValidationError, match="is not the signature of its signed_features"):
         _entry(cfg, op="sign_off", stage="sign_off", run_id="r001", features=["age", "income"],
-               signed_features=signed, signature=feature_signature(signed[:1]))  # fmt: skip
+               signed_features=signed, feature_signature=feature_signature(signed[:1]))  # fmt: skip
     with pytest.raises(ValidationError, match="run_id 'r7' is not a run number such as 'r007'"):
         _sign_off(cfg, 1, "r7", _numeric(["age"]))
-    with pytest.raises(ValidationError, match="entry 1: a sign_off is a person's, never a stage's"):
-        _entry(cfg, op="sign_off", stage="sign_off", by={"kind": "stage", "id": "training"},
+    with pytest.raises(ValidationError, match="entry 1: a sign_off is a person's, never a rule's"):
+        _entry(cfg, op="sign_off", stage="sign_off", by=_rule("training"),
                run_id="r001", features=["age", "income"], signed_features=signed,
-               signature=feature_signature(signed))  # fmt: skip
-    with pytest.raises(ValidationError, match="op 'set' takes no `signature`"):
-        _entry(cfg, op="set", path="training.max_iter", to=300, signature="s")
+               feature_signature=feature_signature(signed))  # fmt: skip
+    with pytest.raises(ValidationError, match="op 'set' takes no `feature_signature`"):
+        _entry(cfg, op="set", path="training.max_iter", to=300, feature_signature="s")
 
 
 def test_a_stored_sign_off_alone_recomputes_its_signature(
@@ -1509,7 +1545,7 @@ def test_a_stored_sign_off_alone_recomputes_its_signature(
     log_dir = Path(audit_log_dir(env, cfg))
     stored = json.loads((log_dir / "0001.json").read_text())
     assert (stored["features"], stored["signed_features"]) == (["tier", "age"], signed)
-    assert feature_signature(stored["signed_features"]) == stored["signature"]
+    assert feature_signature(stored["signed_features"]) == stored["feature_signature"]
     assert (log_dir.parent / "definition.json").exists()
 
 
@@ -1535,105 +1571,6 @@ def test_a_truncated_or_foreign_definition_json_stops_the_next_write(
     assert len(read_entries(audit_log_dir(env, cfg))) == 2
 
 
-def test_a_sign_off_stored_before_signed_features_loads_and_covers_nothing(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """A `sign_off` whose signature was taken over the names alone still loads, so the log reads,
-    and matches no signature taken over signed features; nor does one without `signed_features`
-    that carries such a signature, since nothing recomputed it."""
-    current = feature_signature(_numeric(["age"]))
-    person = {"kind": "person", "id": "someone"}
-    for seq, signature in ((1, "0" * 64), (2, current)):
-        _write_json(cfg, env, seq, by=person, stage="sign_off", op="sign_off", run_id="r001",
-                    features=["age"], signature=signature)  # fmt: skip
-    entries = read_entries(audit_log_dir(env, cfg))
-    assert [entry.signed_features for entry in entries] == [None, None]
-    assert signed_off(entries, current) is None
-
-
-@pytest.mark.parametrize(
-    ("stage", "operands", "message"),
-    [
-        ("training", {}, r"needs \['run_id'\]; missing \['run_id'\]"),
-        ("training", {"run_id": "r001", "periods": ["2025-03"]}, r"not taken \['periods'\]"),
-        ("evaluation", {"run_id": "r001"}, r"missing \['validation_period'\]"),
-        ("feature_checks", {"periods": ["2025-03"], "validation_period": "2025-11"},
-         r"not taken \['validation_period'\]"),
-        ("eda", {"run_id": "r001"}, "not by stage 'eda'"),
-        ("training", {"run_id": "run7"}, "'run7' is not a run number"),
-    ],
-)  # fmt: skip
-def test_a_run_entry_carries_its_stages_operands(
-    cfg: UseCaseConfig, stage: str, operands: dict, message: str
-) -> None:
-    """Feature Checks' run lists periods, Training's names its run, Evaluation's the run and the
-    validation period it scored; nothing else."""
-    with pytest.raises(ValidationError, match=message):
-        _run(cfg, 1, stage, **operands)
-
-
-def test_a_run_entry_stored_with_a_null_operand_loads(cfg: UseCaseConfig) -> None:
-    """A null is no operand: Feature Checks' run stored with `"run_id": null` is accepted."""
-    stored = _run(cfg, 1, "feature_checks", periods=["2025-03"])  # as the writer stores it:
-    data = stored.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    entry = Entry.model_validate({**data, "run_id": None})
-    assert entry.run_id is None and entry.periods == ["2025-03"]
-
-
-def test_a_training_run_without_periods_loads_and_blocks_no_move(
-    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """Training's run entry, written by the stage writer, carries its number and no periods; it
-    reads back and never blocks moving the validation period (D-088)."""
-    entry = record_stage_entry(cfg, env, stage="training", op="run", run_id="r001",
-                               replayed_to=0, reason="trained")  # fmt: skip
-    assert (entry.run_id, entry.periods) == ("r001", None)
-    assert read_entries(audit_log_dir(env, cfg)) == [entry]
-    record_decision(config_path, set={"time.validation_period": "2025-12-01"},
-                    reason="one more month", env_path=str(env_path))  # fmt: skip
-    with pytest.raises(ValueError, match="needs \\['run_id'\\]; missing"):
-        record_stage_entry(cfg, env, stage="training", op="run", reason="r")
-
-
-def test_an_evaluation_run_naming_the_validation_period_blocks_nothing(
-    config_path: Path, env_path: Path, cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """Evaluation scores the validation period by design: its entry names it in a field of its own,
-    `resolve_config` takes it, and the period may still move away and back; the label is checked
-    like Feature Checks' periods."""
-    write = dict(stage="evaluation", op="run", run_id="r001", reason="evaluated")
-    with pytest.raises(ValueError, match=r"validation_period \['2025-11-30'\] are not month"):
-        record_stage_entry(cfg, env, validation_period="2025-11-30", **write)
-    entry = record_stage_entry(cfg, env, validation_period="2025-11", **write)
-    assert entry.validation_period == "2025-11"
-    assert str(resolve_config(cfg, env).time.validation_period) == "2025-11-30"
-    decide = dict(reason="move", env_path=str(env_path))
-    record_decision(config_path, set={"time.validation_period": "2025-12-01"}, **decide)
-    record_decision(config_path, set={"time.validation_period": "2025-11-01"}, **decide)
-    assert str(resolve_config(cfg, env).time.validation_period) == "2025-11-30"
-
-
-def test_an_evaluation_rerun_finds_the_entry_that_records_it(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """Evaluation's own `run` entry leaves the resolved input as it was, so a rerun with the same
-    config finds that entry; another run, period or input finds none, nor does another stage's."""
-    before = resolve_config(cfg, env).housekeeping["resolved_input_hash"]
-    entry = record_stage_entry(cfg, env, stage="evaluation", op="run", run_id="r001",
-                               validation_period="2025-11", reason="evaluated",
-                               resolved_input_hash=before)  # fmt: skip
-    entries = load_entries(cfg, env)
-    again = resolve_config(cfg, env).housekeeping["resolved_input_hash"]
-    assert again == before
-    assert find_evaluation_entry(entries, "r001", "2025-11", again) == entry
-    assert find_evaluation_entry(entries, "r002", "2025-11", again) is None
-    assert find_evaluation_entry(entries, "r001", "2025-12", again) is None
-    assert find_evaluation_entry(entries, "r001", "2025-11", "0" * 64) is None
-    training = record_stage_entry(cfg, env, stage="training", op="run", run_id="r002",
-                                  replayed_to=1, reason="trained")  # fmt: skip
-    assert find_evaluation_entry([training], "r002", "2025-11", again) is None
-
-
 def test_a_dropped_entry_fails_as_an_unknown_op(cfg: UseCaseConfig, env: EnvironmentConfig) -> None:
     """Automated drops live in the per-run ledger only (D-125): an old `dropped` entry fails."""
     path = _write_json(cfg, env, 1, by=_rule("selection.importance"), stage="training",
@@ -1648,9 +1585,10 @@ def test_the_training_and_evaluation_settings_a_set_may_change() -> None:
     and the declared level orders rerun from Training; the views and intervals from Evaluation;
     the slices from EDA, which shows them."""
     modelling = {p: s for p, s in LOGGABLE_SETTINGS.items() if s in ("training", "evaluation")}
-    training = ["estimator_list", "max_iter", "trials", "time_budget_s", "folds", "fold_repeats",
+    training = ["estimator_list", "max_iter", "trials", "folds", "fold_repeats",
                 "objective", "tweedie_variance_power", "monotone", "search_space",
                 "selection.cluster", "selection.floor_z", "selection.prune", "selection.protect",
+                "drop_refit_clusters",
                 "categoricals.min_level_client_count", "categoricals.unordered",
                 "calibration.method", "sampling"]  # fmt: skip
     assert modelling == {
@@ -1681,133 +1619,6 @@ def test_a_set_on_a_task_filled_setting_records_the_value_in_force(
                             ("training.tweedie_variance_power", 1.3))
     ]  # fmt: skip
     assert [entry.from_value for entry in entries] == ["mean", 1.5]
-
-
-def test_entries_in_force_keep_what_the_log_still_needs(cfg: UseCaseConfig) -> None:
-    """A tidy keeps every decision and revert (an exclude undone with a kept run trained in
-    between), a revert's target, each finding's latest flag over the log and up to a kept run's
-    `replayed_to`, the Feature Checks runs that hold a compared period, the kept runs' entries, a
-    sign-off of a list a kept run shares and a promote; it drops an earlier flag, a Feature
-    Checks run a later one covers, and a deleted run's run and sign-off entries."""
-    signed, other = _numeric(["age", "income"]), _numeric(["age"])
-    later = dict(validation_period="2025-11")
-    log = [
-        _entry(cfg, 1, op="flag", finding=LEAK, features=LEAKS),
-        _run(cfg, 2, "training", run_id="r001", replayed_to=1),  # r001 was trained holding both
-        _entry(cfg, 3, op="flag", finding=LEAK, features=LEAKS[:1]),
-        _run(cfg, 4, "feature_checks", periods=["2025-03", "2025-04"]),
-        _run(cfg, 5, "feature_checks", periods=["2025-04"]),  # covered by entry 9
-        _run(cfg, 6, "training", run_id="r009", replayed_to=5),  # deleted; entry 10's target
-        _entry(cfg, 7, op="exclude", features=LEAKS[1:]),
-        _run(cfg, 8, "training", run_id="r002", replayed_to=7),  # trained with entry 7 in force
-        _run(cfg, 9, "feature_checks", periods=["2025-04", "2025-05"]),
-        _entry(cfg, 10, op="revert", to_seq=6),
-        _run(cfg, 11, "evaluation", run_id="r009", **later),
-        _run(cfg, 12, "evaluation", run_id="r002", **later),
-        _sign_off(cfg, 13, "r009", signed),  # r002 has the same final list
-        _sign_off(cfg, 14, "r009", other),
-        _entry(cfg, 15, op="keep", features=UNSTABLE[:1], findings=[]),
-        _entry(cfg, 16, op="register", stage="register", run_id="r002", version="v001",
-               model_hash="a" * 64),
-        _entry(cfg, 17, op="promote"),
-    ]  # fmt: skip
-    kept = entries_in_force(log, {"r001", "r002"}, {feature_signature(signed)})
-    assert [entry.seq for entry in kept] == [1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 15, 16, 17]
-    assert replay(cfg, kept) == replay(cfg, log) and open_flags(kept) == open_flags(log)
-    for upto in (1, 7):  # the state each kept run was trained from
-        before = [entry for entry in kept if entry.seq <= upto]
-        assert replay(cfg, before) == replay(cfg, log[:upto])
-        assert open_flags(before) == open_flags(log[:upto])
-
-
-@pytest.fixture
-def tidied(
-    config_path: Path,
-    env_path: Path,
-    cfg: UseCaseConfig,
-    env: EnvironmentConfig,
-    capsys: pytest.CaptureFixture[str],
-) -> list[Entry]:
-    """Entries 1–10 written, then tidied: a deleted run's entries (4, 10) and a flag neither the
-    log nor run `r002`, which keeps its folder, still holds (8) go; the set undone by the revert
-    (5, 6) stays. The entries before the tidy; `capsys` is taken here so the test reads what the
-    tidy printed."""
-    decide = dict(env_path=str(env_path))
-    _flag(cfg, env, LEAK, LEAKS)
-    record_stage_entry(cfg, env, stage="feature_checks", op="run", periods=COMPARED,
-                       reason="Feature Checks run")  # fmt: skip
-    record_decision(config_path, exclude=LEAKS[1:], reason="leak", **decide)
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001",
-                       replayed_to=3, reason="run")  # fmt: skip
-    record_decision(config_path, set={"training.max_iter": 300}, reason="A", **decide)
-    record_decision(config_path, revert_to=3, reason="back", **decide)
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r002",
-                       replayed_to=6, reason="run")  # fmt: skip
-    _flag(cfg, env, LEAK, LEAKS[:1])
-    _flag(cfg, env, LEAK, LEAKS[:1])
-    record_stage_entry(cfg, env, stage="evaluation", op="run", run_id="r001",
-                       validation_period="2025-11", reason="evaluated")  # fmt: skip
-    Path(models_dir(env, cfg, "r002")).mkdir(parents=True)
-    before = read_entries(audit_log_dir(env, cfg))
-    tidy_log(cfg, env)
-    return before
-
-
-def test_tidy_keeps_the_entries_in_force_and_saves_the_whole_log(
-    tidied: list[Entry],
-    config_path: Path,
-    env_path: Path,
-    cfg: UseCaseConfig,
-    env: EnvironmentConfig,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The kept entries keep their numbers and replay to the same config and open flags, also at
-    the kept run's `replayed_to`; the whole log is saved once beside the log folder; a second
-    tidy changes nothing; the next decision takes the last kept number plus one, here the
-    number of the dropped last entry."""
-    log_dir = audit_log_dir(env, cfg)
-    after = read_entries(log_dir)
-    assert [entry.seq for entry in after] == [1, 2, 3, 5, 6, 7, 9]
-    assert replay(cfg, after) == replay(cfg, tidied) and open_flags(after) == open_flags(tidied)
-    assert open_flags(after[:5]) == open_flags(tidied[:6])  # up to r002's replayed_to, 6
-    (saved,) = Path(log_dir).parent.glob("decisions_before_tidy_*.json")
-    document = json.loads(saved.read_text())
-    assert [Entry.model_validate(entry) for entry in document["entries"]] == tidied
-    assert "kept 7 of 10 entries" in capsys.readouterr().out
-    assert tidy_log(cfg, env) == after == read_entries(log_dir)
-    assert len(list(Path(log_dir).parent.glob("decisions_before_tidy_*.json"))) == 1
-    assert "nothing to remove" in capsys.readouterr().out
-    entry = record_decision(config_path, set={"training.max_iter": 250}, reason="B",
-                            env_path=str(env_path))  # fmt: skip
-    assert entry.seq == 10
-
-
-def test_after_a_tidy_a_revert_goes_to_a_kept_entry_only(
-    tidied: list[Entry], config_path: Path, env_path: Path
-) -> None:
-    """A revert to an entry the tidy kept is recorded; one to a flag it removed is refused."""
-    decide = dict(env_path=str(env_path))
-    with pytest.raises(ValueError, match="revert_to=8 is not an earlier state"):
-        record_decision(config_path, revert_to=8, reason="r", **decide)
-    entry = record_decision(config_path, revert_to=3, reason="r", **decide)
-    assert (entry.seq, entry.to_seq, entry.stage) == (10, 3, "training")
-
-
-def test_tidy_refuses_a_trained_run_whose_bundle_it_cannot_read(
-    cfg: UseCaseConfig, env: EnvironmentConfig
-) -> None:
-    """A trained run folder whose bundle this version cannot read stops the tidy before anything
-    is written, naming the folder, why and the way out."""
-    _flag(cfg, env, LEAK, LEAKS)
-    _flag(cfg, env, LEAK, LEAKS[:1])
-    training = Path(models_dir(env, cfg, "r005")) / "training"
-    training.mkdir(parents=True)
-    (training / "training.json").write_text("{}")
-    log_dir = audit_log_dir(env, cfg)
-    with pytest.raises(ValueError, match="r005: .*has no bundle.json.* delete those run folders"):
-        tidy_log(cfg, env)
-    assert len(read_entries(log_dir)) == 2
-    assert not list(Path(log_dir).parent.glob("decisions_before_tidy_*.json"))
 
 
 def test_a_decision_under_another_entitys_environment_file_is_refused(

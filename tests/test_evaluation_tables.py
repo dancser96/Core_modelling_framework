@@ -4,8 +4,9 @@ the bootstrap weights' inverse CDF, the edges' rules, the strata's levels, the p
 the scorer's loss and the families' thread counts without Spark; then, in real local Spark (run
 by the main thread), `score_parts` and `write_scores` on a bundle from `test_bundle.py`'s
 helpers, the client weights, the cells against `cells_from_rows`, the tests' pandas oracle
-(`cells_oracle.py`), on a small scores table built here, and the null-target rows the scores
-keep for the drift reference, which change no cell.
+(`cells_oracle.py`), on a small scores table built here, the null-target rows the scores
+keep for the drift reference, which change no cell, and a column baseline with nulls judged on
+the same rows as the model beside it.
 """
 
 import json
@@ -22,11 +23,17 @@ from conftest import REGRESSION, with_training
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from scipy.stats import poisson
+from sklearn.metrics import log_loss, roc_auc_score
 from test_bundle import IDENTITY, raw_frame, trained
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.dataset.counts import OTHER, cap_levels
 from core_modelling.environment import EnvironmentConfig, Roots
+from core_modelling.evaluation.metrics.baselines import (
+    SAME_ROWS,
+    add_baselines,
+    describe_baseline_columns,
+    resolve_baselines,
+)
 from core_modelling.evaluation.metrics.cells import (
     POISSON_CDF,
     POISSON_MAX,
@@ -38,21 +45,27 @@ from core_modelling.evaluation.metrics.cells import (
     _poisson_weight,
     _uniform,
     client_weights,
+    loss_unavailable,
     reference_score_counts,
     score_cells,
     score_edges,
     scorer_loss,
     stratum_labels,
+    target_edges,
 )
 from core_modelling.evaluation.metrics.scores import score_parts, write_scores
+from core_modelling.evaluation.metrics.tables import pooled_metrics
+from core_modelling.evaluation.records.meta import Opened
+from core_modelling.evaluation.run import _baseline_metrics
 from core_modelling.model import load_bundle, score_frame
 from core_modelling.model.bundle import OUTPUT_COLUMNS, write_bundle
 from core_modelling.model.encoder import encode_frame
 from core_modelling.model.families import FAMILIES
 from core_modelling.model.scoring import _task_threads
 from core_modelling.periods import period_spec
+from core_modelling.statistics.levels import OTHER, cap_levels
 from core_modelling.statistics.score_cells import bin_quantiles, pool_cells, quantile_passes
-from core_modelling.tasks import TASK_SPECS
+from core_modelling.tasks import TAIL_START, TASK_SPECS
 
 WINDOW = [date(2025, 6, 1), date(2025, 7, 1)]  # two months of the test part
 VALIDATION = date(2025, 11, 1)  # the test config's validation period
@@ -236,7 +249,7 @@ def test_the_two_quantile_passes_are_the_grid_and_the_strata_whole_score_bins() 
     for task, strata_bins, tail_cuts in (("binary", 95, 189), ("regression", 100, 49)):
         spec = TASK_SPECS[task]
         cuts = bin_quantiles(spec["score_grid"])
-        body, tail = quantile_passes(spec["score_grid"], spec["tail_start"])
+        body, tail = quantile_passes(spec["score_grid"], TAIL_START)
         start = body[-1]
         np.testing.assert_allclose(np.concatenate([body, start + tail * (1 - start)]), cuts)
         assert start == 0.99 and tail.size == tail_cuts
@@ -266,20 +279,22 @@ def test_a_column_with_no_quantile_to_cut_bins_on_is_refused() -> None:
 
 def test_the_split_cells_pooled_over_split_are_the_unsplit_cells() -> None:
     """`pool_cells` over `split` gives the cells `cells_from_rows` builds without it, with and
-    without a loss (whose null sums stay null); a cell key is no `by` column to pool."""
+    without a loss (whose null sums stay null); cells without `split` are refused."""
     rows = random_rows(seed=4)
     for loss in ("log_loss", None):
-        pooled = pool_cells(cells_from_rows(rows, ["split"], loss), "split")
+        pooled = pool_cells(cells_from_rows(rows, ["split"], loss))
         pd.testing.assert_frame_equal(pooled, cells_from_rows(rows, [], loss), rtol=1e-12)
-    with pytest.raises(ValueError, match="'part' is no `by` column"):
-        pool_cells(cells_from_rows(rows, ["split"], None), "part")
+    with pytest.raises(ValueError, match="no `split` column"):
+        pool_cells(cells_from_rows(rows, [], None))
 
 
 def test_the_scorer_loss_follows_the_metric_then_the_objective(
     in_memory: UseCaseConfig, variant: Callable[..., UseCaseConfig]
 ) -> None:
     """Binary's loss is the log loss; regression's is the decision's deviance when it names
-    one, else the run's objective's (not the config's), else none (squared error)."""
+    one, else the run's objective's (not the config's), else none (squared error). A deviance is
+    declared not available, before any scoring, for a run whose objective has no log link: its
+    scores can be negative."""
     regression = variant(**REGRESSION)
     assert scorer_loss(in_memory, in_memory.training.objective) == "log_loss"
     assert scorer_loss(regression, regression.training.objective) is None
@@ -288,7 +303,17 @@ def test_the_scorer_loss_follows_the_metric_then_the_objective(
     assert scorer_loss(tweedie, "tweedie") == "tweedie_deviance"
     data = tweedie.model_dump()
     data["decision"]["metric"] = "poisson_deviance"
-    assert scorer_loss(UseCaseConfig.model_validate(data), "tweedie") == "poisson_deviance"
+    poisson = UseCaseConfig.model_validate(data)
+    assert scorer_loss(poisson, "tweedie") == "poisson_deviance"
+    assert loss_unavailable(poisson, "tweedie") is None
+    assert scorer_loss(poisson, "regression") is None
+    assert "the run's 'regression' objective" in loss_unavailable(poisson, "regression")
+
+
+def test_a_binary_target_is_its_own_bin_without_a_quantile_sketch(in_memory: UseCaseConfig) -> None:
+    """A 0/1 target has no edges to cut, so no Spark job sketches its quantiles: the scores are
+    never read."""
+    assert target_edges(None, in_memory) is None
 
 
 @pytest.mark.parametrize("family", list(FAMILIES))
@@ -422,9 +447,9 @@ def test_score_cells_equal_their_pandas_oracle_at_replicates_0_and_1(
     cfg = with_replicates(in_memory if task == "binary" else regression_cfg, 20)
     table = scores_table(task)
     scores = spark.createDataFrame(table).repartition(4)
-    edges = score_edges(scores, cfg)
+    edges = score_edges(scores, cfg, target_edges(scores, cfg))
     assert set(edges["strata"]) <= set(edges["score"]) and (np.diff(edges["score"]) > 0).all()
-    body, _ = quantile_passes(TASK_SPECS[task]["score_grid"], TASK_SPECS[task]["tail_start"])
+    body, _ = quantile_passes(TASK_SPECS[task]["score_grid"], TAIL_START)
     if task == "binary":  # distinct scores: each body edge cuts its share of the rows
         found = edges["score"][: body.size]
         below = (table["score"].to_numpy()[:, None] < found).mean(axis=0)
@@ -458,20 +483,20 @@ def test_score_cells_equal_their_pandas_oracle_at_replicates_0_and_1(
                 found.reset_index(drop=True), expected, check_dtype=False, rtol=1e-9
             )
     order = ["replicate", "part", "period", "score_bin", "target_bin"]
-    pooled = pool_cells(found_by[("split",)], "split").sort_values(order, ignore_index=True)
+    pooled = pool_cells(found_by[("split",)]).sort_values(order, ignore_index=True)
     unsplit = found_by[()].sort_values(order, ignore_index=True)
     pd.testing.assert_frame_equal(pooled, unsplit, check_dtype=False, rtol=1e-9)
 
 
-def test_score_cells_refuse_a_part_without_rows_and_a_bad_request(
+def test_score_cells_refuse_a_part_without_rows_and_a_stratum_named_like_a_key(
     spark: SparkSession, in_memory: UseCaseConfig
 ) -> None:
     """Scores without a validation row fail loud, as do a binary score outside [0, 1] under
-    the log loss, a `by` column the scores lack or that is a cell key, and an unknown loss."""
+    the log loss and a `by` column, a stratum of the config, named like a cell key."""
     cfg = with_replicates(in_memory, 20)
     table = scores_table("binary", clients=200)
     scores = spark.createDataFrame(table)
-    edges = score_edges(scores, cfg)
+    edges = score_edges(scores, cfg, target_edges(scores, cfg))
     tested = scores.where(F.col("part") == "test")
     with pytest.raises(ValueError, match="the validation part has no scored row"):
         score_cells(tested, cfg, [], edges, loss="log_loss")
@@ -479,12 +504,8 @@ def test_score_cells_refuse_a_part_without_rows_and_a_bad_request(
         F.col("score")))  # fmt: skip
     with pytest.raises(ValueError, match="the log_loss of `score` is undefined"):
         score_cells(above, cfg, [], edges, loss="log_loss")
-    with pytest.raises(ValueError, match=r"the scores lack the columns \['nope'\]"):
-        score_cells(scores, cfg, ["nope"], edges, loss="log_loss")
-    with pytest.raises(ValueError, match=r"by names the cell keys \['period'\]"):
-        score_cells(scores, cfg, ["period"], edges, loss="log_loss")
-    with pytest.raises(ValueError, match="unknown loss 'rmse'"):
-        score_cells(scores, cfg, [], edges, loss="rmse")
+    with pytest.raises(ValueError, match=r"by names the cell keys \['target_bin'\]"):
+        score_cells(scores, cfg, ["target_bin"], edges, loss="log_loss")
 
 
 def test_spark_null_target_rows_change_no_cell_and_count_in_the_reference(
@@ -505,8 +526,8 @@ def test_spark_null_target_rows_change_no_cell_and_count_in_the_reference(
     )
     with_nulls = known.unionByName(unlabelled.select(*known.columns))
     labelled = with_nulls.where(F.col("target").isNotNull())
-    edges = score_edges(known, cfg)
-    for name, values in score_edges(labelled, cfg).items():
+    edges = score_edges(known, cfg, target_edges(known, cfg))
+    for name, values in score_edges(labelled, cfg, None).items():
         np.testing.assert_array_equal(values, edges[name], err_msg=name)
     expected = score_cells(known, cfg, ["split"], edges, loss="log_loss")
     found = score_cells(labelled, cfg, ["split"], edges, loss="log_loss")
@@ -519,3 +540,40 @@ def test_spark_null_target_rows_change_no_cell_and_count_in_the_reference(
     unscored = unlabelled.withColumn("score", F.lit(float("nan")))
     with pytest.raises(ValueError, match="`score` is null or NaN on 40 scored rows"):
         reference_score_counts(known.unionByName(unscored.select(*known.columns)), cfg, edges)
+
+
+def test_spark_a_column_baseline_with_nulls_and_the_model_are_judged_on_the_same_rows(
+    spark: SparkSession, variant: Callable[..., UseCaseConfig]
+) -> None:
+    """A previous model that is the model's own score on about 80% of the test rows and null on
+    the rest and on all of validation: its table and the model's beside it hold test alone, count
+    the known rows, agree on every metric and give scikit-learn's values on those rows, which are
+    not the model's on every test row. The scores are rounded, so each is a bin of its own and
+    the ranking is exact."""
+    cfg = with_replicates(variant(decision={"baselines": [{"previous_model": "old_score"}]}), 20)
+    table = scores_table("binary")
+    table["score"] = table["score"].round(1).clip(0.1, 0.9)
+    test = table["part"] == "test"
+    is_known = test & (np.random.default_rng(1).random(len(table)) < 0.8)
+    rows = spark.createDataFrame(table.assign(old_score=table["score"].where(is_known)))
+    choice = {"features": [], "single_feature": None}
+    baselines = resolve_baselines(cfg, None, 0.3)
+    opened = Opened(resolved=cfg, earlier_validations=[], run="r001", passed_over=[], read=None,
+                    trained={}, objective="log_loss", base=0.3, choice=choice,
+                    baselines=baselines, trained_decision={}, earlier_decisions=[])  # fmt: skip
+    facts = describe_baseline_columns(rows, cfg)
+    scores = add_baselines(rows, cfg, baselines, choice)
+    edges = score_edges(scores, cfg, None)
+    metrics = _baseline_metrics(opened, scores, facts, edges)
+    same_rows = SAME_ROWS.format(form="previous_model")
+    assert set(metrics) == {"previous_model", same_rows}
+    pd.testing.assert_frame_equal(metrics["previous_model"], metrics[same_rows])
+    known, every = table.loc[is_known], table.loc[test]
+    for found in metrics.values():
+        assert set(found["part"]) == {"test"}
+        pooled = pooled_metrics(found).set_index("metric")
+        assert (pooled["rows"] == len(known)).all()
+        for name, metric in (("roc_auc", roc_auc_score), ("log_loss", log_loss)):
+            expected = metric(known["target"], known["score"])
+            assert pooled.loc[name, "value"] == pytest.approx(expected)
+            assert metric(every["target"], every["score"]) != pytest.approx(expected)

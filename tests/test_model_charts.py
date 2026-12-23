@@ -111,6 +111,16 @@ def test_pr_chart_marks_each_parts_base_rate() -> None:
     assert list(fig.data[2].y) == pytest.approx([0.05, 0.05])
 
 
+def test_pr_chart_axis_ignores_the_precision_of_the_first_few_rows() -> None:
+    """A first bin of two rows, both events, does not set the y axis: it follows the lists from
+    `MIN_DEPTH` down; a precise model's axis stops at 100%."""
+    curves = _curves(parts=("test",))
+    first = curves.iloc[[0]].assign(depth=0.0001, capture=0.001, rate=1.0)
+    fig = pr_chart(pd.concat([first, curves], ignore_index=True))
+    assert list(fig.layout.yaxis.range) == pytest.approx([0, 1.25 * curves["rate"].max()])
+    assert list(pr_chart(curves.assign(rate=0.95)).layout.yaxis.range) == [0, 1]
+
+
 def test_reliability_chart_zooms_to_the_rare_rates() -> None:
     """One line per part and the diagonal; both axes run from zero to 1.25 times the highest
     value, not to 100%, and the diagonal ends there."""
@@ -139,6 +149,26 @@ def test_score_distribution_draws_each_class_per_part() -> None:
     assert list(fig.data[2].y) == [1, 1]
     single = score_distribution(_distribution(with_part=False))
     assert _names(single) == ["class 0", "class 1", "chance (ratio 1)"]
+
+
+def test_score_distribution_merges_the_bins_of_a_few_rows() -> None:
+    """Three top bins of one or two rows join the full bin below them: the merged point holds the
+    ratio and the mean score of its rows, and the axis follows it, not the sawtooth."""
+    zeros, ones = np.array([500, 490, 1, 0, 1]), np.array([5, 10, 0, 1, 1])
+    size, score = zeros + ones, np.array([0.1, 0.2, 0.7, 0.8, 0.9])
+    table = pd.concat([
+        pd.DataFrame({"score_bin": np.arange(5), "score": score, "class": label, "rows": rows,
+                      "percentile": np.cumsum(size) / size.sum(),
+                      "ratio": rows / rows.sum() / (size / size.sum())})
+        for label, rows in (("0", zeros), ("1", ones))
+    ], ignore_index=True)  # fmt: skip
+    fig = score_distribution(table)
+    events, top = fig.data[1], slice(1, 5)
+    assert list(events.x) == pytest.approx([size[0] / size.sum(), 1.0])
+    merged = (ones[top].sum() / ones.sum()) / (size[top].sum() / size.sum())
+    assert events.y[-1] == pytest.approx(merged)
+    assert events.customdata[-1][0] == pytest.approx(np.average(score[top], weights=size[top]))
+    assert fig.layout.yaxis.range[1] == pytest.approx(1.25 * merged)
 
 
 def test_metric_lines_greys_insufficient_and_leaves_out_the_pooled_row() -> None:

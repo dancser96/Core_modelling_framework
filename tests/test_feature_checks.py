@@ -4,8 +4,8 @@ spend leak: the rare-value leak by Cohen's d), each run once in a module fixture
 session's EDA runs (`conftest.py`), on a copy of their data root, so its audit-log entries reach
 no other test module. What a run must leave: every file and table of `feature_checks/`,
 `feature_checks.json` with the keys Training and the report read, the ledger with every Feature
-Checks column, the `flag` entries written once (a rerun writes only a `run` entry, with the
-compared periods and never the validation period), a held feature released by a `keep`, the
+Checks column, the flagged features held with no audit-log entry written, the compared periods
+recorded and never the validation period among them, a held feature released by a `keep`, the
 refusals of a missing or stale EDA and of a ledger from another EDA run, a report with plotly.js
 once and every section, and a skipped step's null columns. EDA then Feature Checks in one root,
 through `run`, is `test_run.py`'s.
@@ -26,7 +26,7 @@ from pyspark.sql import SparkSession
 
 from core_modelling.artifacts import StageResult, check_upstream, read_stage
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.audit_log import read_entries, record_decision
+from core_modelling.config.audit_log import read_entries, record_decision, resolve_config
 from core_modelling.config.identities import data_definition_hash
 from core_modelling.config.replay import open_flags
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, feature_dir
@@ -35,16 +35,16 @@ from core_modelling.feature_checks.findings import STEP_ORDER
 from core_modelling.ledger import COLUMNS_BY_STAGE, read_ledger, resolve_features
 from core_modelling.periods import period_spec
 
-TABLES = {"findings", "unavailable", "per_period", "clusters", "proposed_decisions"}
+TABLES = {"findings", "unavailable", "clusters", "proposed_decisions"}
 META_KEYS = {"config_hash", "data_definition_hash", "resolved_input_hash", "replayed_to",
              "run_token", "settings_digest", "settings", "compared_periods", "steps_run",
-             "steps_skipped", "findings", "held", "entries_written", "eda_headline",
+             "steps_skipped", "findings", "held", "eda_headline",
              "timings"}  # fmt: skip
 HEADINGS = ["Summary", "Choices", "How to read", "EDA headline", "Warnings", "Flags and notes",
             "Held features", "Core", "Findings per step", "Quality", "Leakage", "Time alignment",
             "Stability", "Redundancy", "Proposed decisions", "Ledger with decisions", "Extended",
             "Per period", "Appendix",
-            "Resolved config", "Decisions", "Entries written", "Timings"]  # fmt: skip
+            "Resolved config", "Decisions", "Timings"]  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -148,29 +148,25 @@ def test_a_rare_spend_marker_is_a_rare_value_leak_by_cohens_d(
     assert leak["value"].iloc[0] >= leak["threshold"].iloc[0]
 
 
-def test_flag_entries_are_written_once_and_a_rerun_writes_a_run_entry(
-    card: StageResult, in_memory: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
+def test_a_run_holds_its_flags_and_writes_no_audit_log_entry(
+    card: StageResult, in_memory: UseCaseConfig, env: EnvironmentConfig
 ) -> None:
-    """The first run writes one `flag` entry per raised flag finding with its features, then one
-    `run` entry listing the window, gap and latest periods, never the validation period; an
-    unchanged rerun writes only a `run` entry and holds the same features."""
-    log = audit_log_dir(env, in_memory)
-    entries = read_entries(log)[: len(card.meta["entries_written"])]  # the first run's
+    """The json's findings are the raised ones, and the features they flag are held, by the run
+    and by `resolve_config` after it, with no audit-log entry written; the data definition's list
+    of compared periods holds the window, gap and latest periods, never the validation period."""
     findings = card.tables["findings"]
     flags = findings.loc[findings["kind"] == "flag"].groupby("finding")["feature"].agg(sorted)
-    written = {entry.finding: entry.features for entry in entries if entry.op == "flag"}
-    assert written == flags.to_dict() and entries[-1].op == "run"
-    assert len(entries) == len(written) + 1 == len(card.meta["entries_written"])
-    periods = card.meta["compared_periods"]
-    assert entries[-1].periods == [*periods["window"], *periods["gap"], *periods["latest"]]
-    validation = period_spec(in_memory).label(in_memory.time.validation_period)
-    assert validation not in entries[-1].periods
-    assert entries[-1].replayed_to == 0
-    before = len(read_entries(log))
-    rerun = run_feature_checks(in_memory, env, spark)
-    assert rerun.meta["entries_written"] == [{"seq": before + 1, "op": "run", "finding": None}]
-    assert card.config.features.held == sorted(open_flags(entries))
-    assert rerun.config.features.held == sorted(open_flags(read_entries(log)))
+    raised = card.meta["findings"]
+    stored = {name: sorted(found["features"]) for name, found in raised.items()
+              if found["kind"] == "flag" and found["features"]}  # fmt: skip
+    assert stored == flags.to_dict()
+    assert card.config.features.held == sorted(open_flags([], raised))
+    assert read_entries(audit_log_dir(env, in_memory)) == []
+    assert resolve_config(in_memory, env).features.held == card.config.features.held
+    path = Path(feature_dir(env, in_memory), "compared_periods.json")
+    compared, periods = json.loads(path.read_text())["periods"], card.meta["compared_periods"]
+    assert compared == sorted([*periods["window"], *periods["gap"], *periods["latest"]])
+    assert period_spec(in_memory).label(in_memory.time.validation_period) not in compared
 
 
 def test_a_keep_releases_the_held_feature(
@@ -182,7 +178,7 @@ def test_a_keep_releases_the_held_feature(
 ) -> None:
     """A `keep` recorded on a held feature (every flag open on it) takes it out of the next run's
     held set and proposed decisions, and `resolve_features` gives it back to Training; the run
-    writes no flag entry."""
+    writes no entry."""
     config_path, env_path = _files(in_memory, env, tmp_path)
     assert data_definition_hash(in_memory) == card.meta["data_definition_hash"]
     feature = card.config.features.held[0]
@@ -194,7 +190,7 @@ def test_a_keep_releases_the_held_feature(
     assert not any(feature in features for features in proposed["features"])
     assert feature in resolve_features(after.ledger, after.config)
     assert feature not in resolve_features(card.ledger, card.config)
-    assert [entry["op"] for entry in after.meta["entries_written"]] == ["run"]
+    assert [entry.op for entry in read_entries(audit_log_dir(env, in_memory))] == ["keep"]
 
 
 def test_a_missing_or_stale_eda_is_refused(
@@ -215,6 +211,20 @@ def test_a_missing_or_stale_eda_is_refused(
     with pytest.raises(ValueError, match=r"eda ran with eda = "):
         run_feature_checks(other, env, None)
     assert len(read_entries(log)) == before
+
+
+def test_a_leftover_of_an_interrupted_write_is_refused_first(
+    in_memory: UseCaseConfig, unit_env: EnvironmentConfig, tmp_path: Path
+) -> None:
+    """A `feature_checks.old-*` folder of a write that stopped half-way is refused before EDA's
+    artifacts are read (there are none here)."""
+    env = unit_env.model_copy(
+        update={"roots": unit_env.roots.model_copy(update={"data": str(tmp_path)})}
+    )
+    folder = Path(feature_dir(env, in_memory, "feature_checks"))
+    (folder.parent / "feature_checks.old-123").mkdir(parents=True)
+    with pytest.raises(ValueError, match=r"feature_checks\.old-123.*rename it back"):
+        run_feature_checks(in_memory, env, None)
 
 
 def test_a_ledger_from_another_eda_run_is_refused(
@@ -253,8 +263,8 @@ def test_a_step_left_out_is_skipped_with_null_columns(
     env: EnvironmentConfig,
     spark: SparkSession,
 ) -> None:
-    """A step left out of a present mapping is not run: no finding of it, its ledger columns null
-    (the column set stays), no clusters, and the report says so; no flag entry is written."""
+    """A step set to null is not run: no finding of it, its ledger columns null
+    (the column set stays), no clusters, no feature held by it, and the report says so."""
     raw = regression_cfg.model_dump()
     raw["feature_checks"]["redundancy"] = None
     out = run_feature_checks(UseCaseConfig.model_validate(raw), env, spark)
@@ -265,6 +275,6 @@ def test_a_step_left_out_is_skipped_with_null_columns(
         ledger.columns.tolist()[-len(COLUMNS_BY_STAGE["feature_checks"]) :]
         == (COLUMNS_BY_STAGE["feature_checks"])
     )
-    assert ledger[["cluster", "explained_by_others", "partners"]].isna().all().all()
+    assert ledger[["cluster", "explained_by_others"]].isna().all().all()
     assert "Not run" in out.views["steps"]["redundancy"][0]
-    assert [entry["op"] for entry in out.meta["entries_written"]] == ["run"]
+    assert not any(name.startswith("redundancy.") for name in out.meta["findings"])

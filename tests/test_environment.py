@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -13,12 +14,14 @@ from pyspark.sql import SparkSession
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import data_definition_hash, short
 from core_modelling.environment import (
+    ENVIRONMENT_MIGRATIONS,
     ENVIRONMENT_VARIABLE,
     EnvironmentConfig,
     Roots,
     ScoreSettings,
     Source,
     SparkSettings,
+    _running_value,
     _spark_settings,
     audit_log_dir,
     check_entity,
@@ -71,21 +74,15 @@ def test_example_file_loads_once_its_placeholders_are_filled(
     assert load_environment() == env
 
 
-def test_new_keys_refuse_wrong_values(tmp_path: Path) -> None:
+def test_new_keys_refuse_wrong_values() -> None:
     """`python_on` takes driver or executors; `roots.production` takes no value until M3;
-    `roots.data` takes no URI; the removed `roots.registered` is refused by name, also null."""
+    `roots.data` takes no URI."""
     with pytest.raises(ValidationError, match="Input should be 'driver' or 'executors'"):
         SparkSettings(python_on="cluster")
     with pytest.raises(ValidationError, match="reserved for M3"):
         Roots(data="/data", production="/production")
     with pytest.raises(ValidationError, match="takes a path, not a URI.*roots.shared"):
         Roots(data="hdfs://namenode/data")
-    path = _write_environment(
-        tmp_path,
-        f"schema_version: 1\nentity: {ENTITY}\nroots: {{data: {tmp_path}, registered: null}}\n",
-    )
-    with pytest.raises(ValueError, match="roots.registered is gone.*use roots.shared"):
-        load_environment(path)
 
 
 def test_spark_path_prefixes_only_a_bare_path() -> None:
@@ -117,14 +114,25 @@ def test_load_environment_fails_loud(tmp_path: Path, monkeypatch: pytest.MonkeyP
         load_environment(path)
 
 
-def test_sources_keyed_by_entity_refused_naming_the_new_shape(tmp_path: Path) -> None:
-    """An environment file of the old shape, its sources under an entity, fails at load saying
-    the file names one `entity` and lists its sources flat (D-034)."""
-    mart = {"format": "parquet", "path": f"{tmp_path}/mart"}
-    head = f"schema_version: 1\nroots: {{data: {tmp_path}}}\n"
-    path = _write_environment(tmp_path, head + f"sources: {{{ENTITY}: {{retail_mart: {mart}}}}}\n")
-    with pytest.raises(ValueError, match="no longer keyed by entity.*`entity: <name>`"):
+def test_old_environment_file_migrates_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version-0 environment file loads through its migration and warns; without one it fails
+    naming it (CLAUDE.md §2)."""
+    old_file = f"schema_version: 0\nentity: {ENTITY}\ndata_root: {tmp_path}\n"
+    path = _write_environment(tmp_path, old_file)
+
+    def nest_data_root(old: dict) -> dict:
+        """The dummy 0 → 1 migration."""
+        roots = {"data": old.pop("data_root")}
+        return {**old, "roots": roots, "schema_version": 1}
+
+    with pytest.raises(ValueError, match="no migration from environment file schema_version 0"):
         load_environment(path)
+    monkeypatch.setitem(ENVIRONMENT_MIGRATIONS, 0, nest_data_root)
+    with pytest.warns(FutureWarning, match="environment file schema_version 0 is deprecated"):
+        env = load_environment(path)
+    assert env.roots.data == str(tmp_path)
 
 
 def test_check_entity_refuses_a_config_of_another_entity(cc_config: UseCaseConfig) -> None:
@@ -233,6 +241,17 @@ def test_a_session_launched_with_other_settings_is_refused(tmp_path: Path) -> No
     assert result.returncode != 0
     assert "spark.driver.memory: running '1g', requested '2g'" in result.stderr
     assert "'--driver-memory 1g pyspark-shell'" in result.stderr
+
+
+def test_a_launch_setting_the_jvm_lacks_is_not_read_from_the_conf() -> None:
+    """A JVM launched without the driver's memory (a plain session came first, then
+    `spark.stop()`) gives None, not the conf's value, which only repeats what was asked (T60)."""
+    system = SimpleNamespace(getProperty=lambda key: None)
+    session = SimpleNamespace(
+        _jvm=SimpleNamespace(java=SimpleNamespace(lang=SimpleNamespace(System=system))),
+        sparkContext=SimpleNamespace(getConf=lambda: {"spark.driver.memory": "10g"}),
+    )
+    assert _running_value(session, "spark.driver.memory") is None
 
 
 def test_ansi_mode_is_fixed_off(spark: SparkSession, unit_env: EnvironmentConfig) -> None:

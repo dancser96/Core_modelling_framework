@@ -22,7 +22,6 @@ from core_modelling.model.encoder import check_encoder
 from core_modelling.model.family_inputs import (
     allowed_params,
     check_known_params,
-    check_vector_lengths,
     declared_categoricals,
     monotone_directions,
     objective_params,
@@ -32,6 +31,7 @@ from core_modelling.model.family_inputs import (
 
 FAMILY = "xgboost / xgb_limitdepth"  # one module serves both entries, so messages name both
 FILE_NAME = "model.json"
+LIBRARY = "xgboost"  # whose installed version the bundle records
 MODEL_CLASSES = {"binary": xgb.XGBClassifier, "regression": xgb.XGBRegressor}
 OBJECTIVES = {  # the config's objective names in XGBoost's words
     "binary": {"log_loss": {"objective": "binary:logistic"}},
@@ -104,7 +104,6 @@ def fit(X: pd.DataFrame, y: np.ndarray, params: dict, task: str) -> xgb.Booster:
     `fixed_params`), checked by name and translated as FLAML translates them. A configuration
     with neither a positive `max_depth` nor `max_leaves` fails: its trees would grow unlimited."""
     check_known_params(FAMILY, params, ALLOWED_PARAMS)
-    check_vector_lengths(FAMILY, params, X)
     library = dict(params)
     library["max_depth"] = library.get("max_depth", 0)
     if library["max_depth"] <= 0 and library.get("max_leaves", 0) <= 0:
@@ -153,20 +152,15 @@ def _predict(
 
 
 def describe(booster: xgb.Booster) -> dict:
-    """What the model file records, the same for a fitted and a reloaded booster: the tree
-    count, the features in order, the total split gain and the split count per feature, and the
-    objective and model parameters the JSON file keeps (it keeps no training parameters)."""
+    """What the model file records, the same for a fitted and a reloaded booster: the features
+    in order, and the total split gain and the split count per feature."""
     names = booster.feature_names
     gain = booster.get_score(importance_type="total_gain")
     splits = booster.get_score(importance_type="weight")
-    learner = json.loads(booster.save_raw("json"))["learner"]
     return {
-        "trees": booster.num_boosted_rounds(),
         "features": names,
         "gain": {name: float(gain.get(name, 0.0)) for name in names},
-        "gain_type": "total_gain",
         "splits": {name: int(splits.get(name, 0)) for name in names},
-        "parameters": {"objective": learner["objective"], "model": learner["learner_model_param"]},
     }
 
 

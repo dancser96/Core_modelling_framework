@@ -6,13 +6,10 @@
 #   `# required`        no default: the line must stay; fill the <angle brackets>, a plain value
 #                       is the common choice
 #   a plain value       the default: deleting the line gives exactly this value
-#   null · level: …     the automation level fills it; the comment names both levels' values
-#                       (D-132); for a key inside {…}, the comment names the key first
-#   any other null      off, or derived as the comment says
+#   null                off, or filled as the comment says
 #   # key: …            a commented-out alternative to the line above it
-# A short comment sits on the line it explains; a longer one sits right above its key; a
-# `null · level` line always names both values on its own line. The resolved config records
-# every value a run used, defaults included.
+# A short comment sits on the line it explains; a longer one sits right above its key. The
+# resolved config records every value a run used, defaults included.
 schema_version: 1                        # required · the schema version; older files migrate
 task: binary                             # required · binary (0/1 outcome) | regression (amount)
 use_case: <use_case>   # required · letters, digits, _ and -; names folders and target_<use_case>
@@ -25,12 +22,16 @@ entity: <entity>                         # required · letters, digits, _ and -
 # no EDA or Feature Checks folder and needs no retrain
 product: null                            # what is sold, e.g. credit_card
 activity: null                           # what the business does with the score
-# autonomous: rules decide, a first model fast | assisted: a person reviews each stage
+# what `run --stages training` does when EDA or Feature Checks is missing: assisted: it stops and
+# names them | autonomous: it runs them first. Nothing else depends on the level: a plain `run`
+# trains at both, every default is the same, and a person signs off before registration
 automation_level: assisted               # required
 
 decision:                                # required · set before any result, never changed (§4.3)
   # how the scores are used: top_n: a fixed-size list | threshold: act above a cut | ranking:
-  # order only | probability: a calibrated score, comparable across products (D-049)
+  # order only | probability: a calibrated score, comparable across products (D-049). The type
+  # sets the default metric and calibration of a binary target; for regression it changes no
+  # default
   type: probability                      # required
   n: null  # top_n only (required there, refused elsewhere): the list size
   # the search metric and the report's headline. null: binary log_loss for probability and
@@ -44,8 +45,10 @@ decision:                                # required · set before any result, ne
   # what the model is compared with: the train base rate (regression: the train mean) and the
   # best single feature by train concordance; add a score column of a source for a model it
   # replaces, e.g. {previous_model: old_score}, {historic_predicted_rate: 0.02} for a rate already
-  # in use (or a column holding it). Name each form at most once: its score column is
-  # baseline_ plus the form's name, one per form
+  # in use (or a column holding it). A column named here is never a feature of the model: the
+  # framework leaves it out of the feature set by itself, and the model is compared with it on the
+  # rows where it is known. Name each form at most once: its score column is baseline_ plus the
+  # form's name, one per form
   baselines: [population_base_rate, single_feature]
 
 data:                                    # required
@@ -93,17 +96,21 @@ data:                                    # required
   target:                                # required
     # the upstream target, or the column a rule reads; excluded from the candidates
     column: <target_column>              # required
-    # null: `column` is an upstream target, used as is. flag_goes_up: the flag is 1 in some
-    # period of t+1 … t+w and 0 at t (acquisition, activation); flag_goes_down: the flag is 1 at
-    # t and 0 in some period of t+1 … t+w (closure, attrition). A null or NaN in the column is
-    # never an event and gives a null target when nothing can be compared, so fill nulls that
-    # mean a value upstream. The count and amount rules come later
+    # null: `column` is an upstream target, used as is.
+    # Binary: flag_goes_up: the flag is 1 in some period of t+1 … t+w and 0 at t (acquisition,
+    # activation); flag_goes_down: the flag is 1 at t and 0 in some period of t+1 … t+w (closure,
+    # attrition). A null or NaN in the column is never an event and gives a null target when
+    # nothing can be compared, so fill nulls that mean a value upstream.
+    # Regression: forward_sum: the sum of an amount over t+1 … t+w, nulls skipped; null when
+    # none is known. A rule of the other task fails at load
     rule: null
     lineage: []                          # upstream only: the columns it was built from,
                                          # excluded from the candidates; a name of no source
                                          # column is refused
   split: {test_share: 0.3, seed: 42}     # the client split, a seeded hash; smaller for few clients
-  rate_band: {max: 0.5}                  # the target rate's ceiling; above it the data is suspect
+  # the positive rate's ceiling: above it the data is suspect. null: 0.5 for binary; a regression
+  # has no rate and refuses a value
+  rate_band: {max: null}
 
 time:                                    # required
   # the unit of analysis, one row per unit per period. month: the usual grain of a feature mart
@@ -145,9 +152,7 @@ eda:
   # known disruption. A period with fewer clients changes every snapshot statistic
   snapshot: last
   # quantile bins per numeric for every statistic over the window's periods; a value on at least
-  # 1/bins of the rows (0, a dominant value) is its own bin. null: every value its own bin and every
-  # statistic exact, for small populations (a subsegment, SME, corporate); refused above 50 million
-  # cells
+  # 1/bins of the rows (0, a dominant value) is its own bin
   bins: 100
   key_features:                          # the deep dives: the ranking's top-N plus the listed ones
     top_n: 10                            # how many from the ranking; 0: only the listed ones
@@ -156,11 +161,11 @@ eda:
     # represented by it; lower it for more variety, 1 skips none
     max_correlation: 0.9
 
-# Feature Checks: five steps, always in this order. A step left out of this mapping is not run;
-# the section left out runs all five with these defaults. A flag holds its feature out of training
-# until a person records keep or exclude; a note only informs (D-134). A concordance is a feature's
-# ranking power in its own direction: 0.5 none, 1 perfect. After the config freezes, a value
-# changes through a set entry in the audit log
+# Feature Checks: five steps, always in this order. A step or a threshold left out takes the
+# defaults below; a step set to null, e.g. `leakage: null`, is off; at least one stays on. A flag
+# holds its feature out of training until a person records keep or exclude; a note only informs
+# (D-134). A concordance is a feature's ranking power in its own direction: 0.5 none, 1 perfect.
+# After the config freezes, a value changes through a set entry in the audit log
 feature_checks:
   quality:
     dominant_share_max: 0.99             # flag near_constant: one value (null too) on this share
@@ -205,18 +210,17 @@ feature_checks:
 # After the config freezes, every training value but path and seed changes through a set entry
 # in the audit log
 training:
-  path: automl                           # FLAML, the only path in Phase 2
+  path: automl                           # FLAML; one allowed value until Phase 3
   # the families searched, FLAML's names: xgboost grows leaf-wise, xgb_limitdepth level by level;
   # one entry fixes the family (D-037)
   estimator_list: [lgbm, xgboost, xgb_limitdepth, catboost]
   # the run's trial budget, split equally over the families (the remainder to the first ones); a
   # rerun gives the same model; raise it when the metric still rises at the last trials
-  max_iter: null                         # null · level: autonomous 60 · assisted 60
-  # a budget per family, naming every listed family, in place of max_iter: e.g. a main run that
-  # gives more trials to the family a quick run found best, {lgbm: 80, xgboost: 20, …}
+  max_iter: null                         # null: 60, unless trials gives the budget
+  # a budget per family, naming every listed family, in place of max_iter, which must then be
+  # null: e.g. a main run that gives more trials to the family a quick run found best,
+  # {lgbm: 80, xgboost: 20, …}
   trials: null
-  # an optional wall-clock cap per family; with it a rerun reproduces the recipe, not the model
-  time_budget_s: null                    # null: no cap
   seed: 42
   folds: 5                               # client folds of train; never fewer for few events
   # further dealings of the folds, every trial judged on all of them: a less lucky choice among
@@ -235,7 +239,7 @@ training:
   # {family: {parameter: leaf}}: an entry replaces one leaf of the family's default space. A leaf
   # is a range {low, high, log, integer, start} (low, high, log and integer required, start
   # optional) or a constant {value}; start is the first trial's value, where the local search
-  # begins (left out: the default start below). Refused, in any case: a class weight
+  # begins (left out: the default start below). Refused: a class weight
   # (scale_pos_weight, is_unbalance, class_weight, class_weights, auto_class_weights): use
   # sampling; a parameter the framework sets for every fit (objective, the seeds, the threads,
   # monotone_constraints, the categorical declarations, missing): use its training field; a
@@ -282,6 +286,10 @@ training:
     # features every rule measures and none drops, as a `keep` in the audit log does; an open
     # flag still holds a named feature out of training until a person keeps or excludes it
     protect: []
+  # drop and refit: the fold models are refitted without each of the largest redundancy clusters
+  # by contribution share, at most this many, to show what the model loses without one. It
+  # informs a person and drops nothing; each cluster costs one refit per fold. 0 or null: off
+  drop_refit_clusters: 10
   categoricals:
     min_level_client_count: 50           # a level in fewer distinct train clients joins __other__
     # native: unordered categoricals declared to the library | codes: the same integers passed
@@ -306,12 +314,12 @@ evaluation:
   # feature alone at the slices), plus decision.n as a slice for a top_n decision
   # order matters: when the decision names none, the strata's list and the cut row use the first
   slices:
-    top_pct: null  # null · level: autonomous [0.01, 0.1] · assisted [0.01, 0.05, 0.1]
+    top_pct: [0.01, 0.05, 0.1]
     top_n: []                            # e.g. [10000]
   # the report's views to leave out; every view renders by default and the summary always.
   # Names: metrics, curves, capture, reliability, score_distribution, strata, importance,
-  # beeswarm, effects, waterfalls, sign_off, search and the extended thresholds, effects_all,
-  # pdp_ice, validation_test_clients. A regression has no classes, so
+  # beeswarm, effects, waterfalls, sign_off, search and the extended thresholds and pdp_ice.
+  # A regression has no classes, so
   # curves, score_distribution and thresholds are not available there. A wrong name is refused
   # before anything is scored
   skip_views: []
@@ -321,7 +329,7 @@ evaluation:
   # coverage, 0.95 a 95% interval
   intervals: {replicates: 200, level: 0.95}
 
-monitoring:
+monitoring:                              # not read until M3: no stage uses these fields yet
   drift: {psi_max: 0.25}                 # PSI above it flags a feature or the score
   outcome_join: true                     # join matured labels to the scores (D-054)
   # "retrain recommended" after this age or this many flags

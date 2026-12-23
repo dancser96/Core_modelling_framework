@@ -40,19 +40,8 @@ from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, feature_dir, find_source
 from core_modelling.sources import feature_source_names, source_name
 
-# Each stage json's format version, read back by `read_stage`. EDA and Feature Checks: 2 the
-# run's `run_token` (11-10), 3 the sources' digest (11-11), 4 EDA's digest narrowed to the
-# decision fields it reads (11-13), 5 EDA's `edges` table, the numeric bin edges at full
-# precision (11-16), so a json stored before reruns EDA, then Feature Checks. Training and
-# Evaluation: 2 the audit-fix build's tables and keys (11-23), 3 the warnings as records, the
-# `analysis/` copy's name, Training's `drop_refit` table and Evaluation's permutation and
-# effects columns (11-24), so a run trained before is trained again. Training 4: the `selection`
-# table's `hits` and `client_hits` and the rules' new order (12-09). Training 5: `drop_refit`'s
-# `level` and the `unused` rule's rows; Evaluation 4: `level` in `permutation_importance` and
-# the carried `training_drop_refit` (12-10). Training 6: no `analysis` (`run.json` holds the
-# run tokens). EDA 6 and Feature Checks 5: the report's audit-log appendix names no run, so a
-# registered version can hold the report; a folder written before is rerun. Evaluation 5: the
-# passed-over warning's values, `trained_at` from the manifest, drift reference 3 (12-15).
+# Each stage json's format version, read back by `read_stage`: a raised number makes the stage
+# rerun.
 STAGE_SCHEMA_VERSIONS = {"eda": 6, "feature_checks": 5, "training": 6, "evaluation": 5}
 STAMP_KEYS = ("schema_version", "stage", "framework_version", "written_at", "tables")
 HOUSEKEEPING_KEYS = ("config_hash", "data_definition_hash", "resolved_input_hash", "hash_version",
@@ -64,14 +53,15 @@ _EDA_SETTINGS = ["features.kinds", "strata", "eda", "time.validation_period", "d
                  "decision.n", "evaluation.slices"]  # fmt: skip
 # The settings each stage's digest covers, which a later stage checks (D-137, D-139): Feature
 # Checks' adds its thresholds to EDA's (the cells its steps read); Training's are what it reads,
-# the feature decisions among them; Evaluation's are its own section, the decision and the
-# strata, so an evaluation setting or a baseline never orphans a trained run. Both carry the
+# the feature decisions among them, but for `decision.baselines`, whose columns it leaves out of
+# the features: Evaluation refuses a run trained on one, so any other new baseline orphans no
+# trained run. Evaluation's are its own section, the decision and the strata. Both carry the
 # client split, outside the data-definition hash: another draw would make a run's train clients
 # Evaluation's test clients.
 SETTINGS_PATHS_BY_STAGE: dict[str, list[str]] = {
     "eda": _EDA_SETTINGS,
     "feature_checks": [*_EDA_SETTINGS, "feature_checks"],
-    "training": ["training", "data.split", "features.order", "features.kinds",
+    "training": ["training", "data.split", "eda.bins", "features.order", "features.kinds",
                  "features.excluded", "features.kept", "features.held", "decision.type",
                  "decision.metric"],
     "evaluation": ["evaluation", "data.split", "decision", "strata"],
@@ -444,16 +434,18 @@ def check_upstream(meta: dict, resolved: UseCaseConfig, env: EnvironmentConfig) 
     """Refuse an upstream stage's artifacts that no longer fit the resolved config and `env`:
     written for another data definition, read from sources `env` now maps elsewhere (naming the
     first one that moved), or computed with other values at the stage's settings paths
-    (`SETTINGS_PATHS_BY_STAGE`, naming the first one that changed)."""
+    (`SETTINGS_PATHS_BY_STAGE`, naming the first one that changed). Artifacts that fit but come
+    from another framework version pass with a printed note."""
     check_resolved(resolved, "check_upstream")
-    required = ("stage", "data_definition_hash", "settings_digest", "sources_digest", "run_token")
+    required = ("stage", "data_definition_hash", "settings_digest", "sources_digest", "run_token",
+                "framework_version")  # fmt: skip
     missing = [k for k in required if k not in meta]
     if missing:
         stage = meta.get("stage", "the upstream stage")
         raise ValueError(
-            f"{stage}'s meta lacks {missing}: write_stage stamps `stage`, and the stage's meta "
-            "carries stage_identity(...) and its run_token (an older framework's artifacts lack "
-            f"some); rerun {stage}"
+            f"{stage}'s meta lacks {missing}: write_stage stamps `stage` and "
+            "`framework_version`, and the stage's meta carries stage_identity(...) and its "
+            f"run_token (an older framework's artifacts lack some); rerun {stage}"
         )
     stage = meta["stage"]
     paths = SETTINGS_PATHS_BY_STAGE[stage]
@@ -466,6 +458,12 @@ def check_upstream(meta: dict, resolved: UseCaseConfig, env: EnvironmentConfig) 
         )
     _check_sources(meta, _sources(env, resolved))
     if meta["settings_digest"] == settings_digest(resolved, paths):
+        if meta["framework_version"] != __version__:
+            print(
+                f"note: the {stage} artifacts were written by core_modelling "
+                f"{meta['framework_version']}, this is {__version__}: the zip's notes say whether "
+                f"to rerun {stage}"
+            )
         return
     current, recorded = _settings(resolved, paths), meta.get("settings", {})
     changed = next((p for p in paths if p not in recorded or recorded[p] != current[p]), None)
@@ -514,14 +512,14 @@ def list_data_definitions(env: EnvironmentConfig, cfg: UseCaseConfig) -> pd.Data
     `data_definition` (the folder's name), `in_use` (the one `cfg` defines, listed
     first, also before its first run), `entity` (EDA's record; `cfg.entity` for the one in use),
     `eda_run` and `feature_checks_run` (when each
-    stage last wrote its folder, '' when it has not; read whatever the stage json's format
-    version) and `path`; the others by their last EDA run, newest first."""
+    stage last wrote its folder, '' when it has not, why when its json is damaged; read whatever
+    the json's format version) and `path`; the others by their last EDA run, newest first."""
     in_use = local_path(feature_dir(env, cfg))
     parent = in_use.parent
     folders = {p for p in parent.iterdir() if p.is_dir()} if parent.is_dir() else set()
     rows = []
     for folder in sorted(folders | {in_use}):
-        eda, checks = stage_json(folder, "eda"), stage_json(folder, "feature_checks")
+        eda, checks = _listed_json(folder, "eda"), _listed_json(folder, "feature_checks")
         rows.append({"data_definition": folder.name, "in_use": folder == in_use,
                      "entity": eda.get("entity", cfg.entity if folder == in_use else ""),
                      "eda_run": eda.get("written_at", ""),
@@ -531,11 +529,20 @@ def list_data_definitions(env: EnvironmentConfig, cfg: UseCaseConfig) -> pd.Data
     return table.sort_values(["in_use", "eda_run"], ascending=False).reset_index(drop=True)
 
 
+def _listed_json(folder: Path, stage: str) -> dict:
+    """`stage_json`, or why it cannot be read as its `written_at`: one damaged file stops no
+    listing."""
+    try:
+        return stage_json(folder, stage)
+    except ValueError as err:
+        return {"written_at": f"unreadable: {err}"}
+
+
 def stage_json(folder: Path, stage: str) -> dict:
     """`<stage>/<stage>.json` under a data definition's or a run's folder as stored, whatever its
-    format version, or {} when the stage has not run."""
+    format version, or {} when the stage has not run; a damaged one fails naming it."""
     path = folder / stage / f"{stage}.json"
-    return json.loads(path.read_text()) if path.is_file() else {}
+    return read_json(path, f"remove {path.parent}, then rerun {stage}") if path.is_file() else {}
 
 
 def remove_stage(folder: str) -> None:

@@ -1,11 +1,10 @@
 """The counts passes on real local Spark (D-135): the cells against a pandas groupby on the
 collected rows (a categorical's window cells by client fold), the lagged cells against a shift
 by client, the client-constant shares, the population counts against Target Factory's summary,
-the window's effective clients, the compared periods with and without a
-validation period, the `eda.bins: null` guard over both passes and exactness, the edges rule
-through the `Bucketizer` (T25) on the eligible rows, `-0.0`, null and NaN in the null bin, the
-level pooling and its ceiling, reserved level names, the pinned encoding folds, the refusals
-and the kinds from the Spark schema.
+the window's effective clients, the compared periods with and without a validation period, the
+edges rule through the `Bucketizer` (T25) on the eligible rows, `-0.0`, null and NaN in the null
+bin, the level pooling and its ceiling, reserved level names, the pinned encoding folds, the
+refusals and the kinds from the Spark schema.
 
 The unit preset gives the real frames (`conftest.py`'s, built once for the session); the lag and
 client-constant semantics, the level pooling and the Bucketizer corner cases run on hand-made
@@ -14,6 +13,7 @@ frames, so each case is visible in the test.
 
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -23,28 +23,24 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.dataset import Frames, counts
-from core_modelling.dataset.counts import (
-    CELL_COLUMNS,
-    LEVEL_CAP,
-    NEW,
-    NULL_BIN,
-    OTHER,
+from core_modelling.dataset import Frames
+from core_modelling.dataset.frames import compared_periods, population_counts
+from core_modelling.dataset.kinds import detect_kinds
+from core_modelling.dataset.panel import build_panel
+from core_modelling.eda import counts
+from core_modelling.eda.counts import (
     bin_edges,
     client_constant_shares,
-    compared_periods,
     count_cells,
     count_lagged_cells,
-    estimate_cells,
-    population_counts,
     window_clients,
     window_levels,
 )
-from core_modelling.dataset.frames import detect_kinds
-from core_modelling.dataset.panel import build_panel
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.periods import PERIODS
+from core_modelling.statistics.cells import CELL_COLUMNS
 from core_modelling.statistics.distributions import bin_labels, quantile_edges
+from core_modelling.statistics.levels import LEVEL_CAP, NEW, NULL_BIN, OTHER, cap_levels
 from core_modelling.target_factory import run_target_factory
 from core_modelling.tasks import TASK_SPECS
 
@@ -265,9 +261,10 @@ def test_client_constant_shares_on_the_unit_preset(eda_frames: Frames, window: l
 def test_population_counts_equal_target_factorys_summary_where_both_exist(
     spark: SparkSession, unit_env: EnvironmentConfig, variant: Callable[..., UseCaseConfig]
 ) -> None:
-    """On a config without eligibility steps whose spine is the target source: per window
-    period the rows, positive rows and positive events equal Target Factory's summary; the
-    labelled counts are null for the gap and latest periods (N10); eligible rows equal rows."""
+    """On a config without eligibility steps whose spine is the target source: per window period the
+    rows and positive rows equal Target Factory's summary, whose distinct positive units equal the
+    positive rows; the labelled counts are null for the gap and latest periods (N10); eligible rows
+    equal rows."""
     plain = variant(
         data={
             "model_input": None,
@@ -281,15 +278,15 @@ def test_population_counts_equal_target_factorys_summary_where_both_exist(
     table = population_counts(panel, plain, periods).set_index("period")
     summary = run_target_factory(plain, unit_env, spark).per_period.set_index("period")
     window = [MONTH.label(period) for period in periods["window"]]
-    for column in ("rows", "positive_rows", "positive_events"):
+    for column in ("rows", "positive_rows"):
         assert table.loc[window, column].tolist() == summary.loc[window, column].tolist()
+    units = summary.loc[window, "positive_events"].tolist()
+    assert table.loc[window, "positive_rows"].tolist() == units
     assert (table["eligible_rows"] == table["rows"]).all()
-    labelled = ["known_target", "positive_rows", "positive_events", "non_event_units"]
+    labelled = ["known_target", "positive_rows"]
     outside = [MONTH.label(period) for period in [*periods["gap"], *periods["latest"]]]
     assert outside and table.loc[outside, labelled].isna().all().all()
     assert (table[labelled].dtypes == "Int64").all()  # 3042 in eda.json, never 3042.0
-    events = table.loc[window, "positive_events"] + table.loc[window, "non_event_units"]
-    assert (table.loc[window, "known_target"] == events).all()
 
 
 def test_compared_periods_with_and_without_a_validation_period(
@@ -314,34 +311,6 @@ def test_compared_periods_with_and_without_a_validation_period(
     assert eda_only == {"window": months[2:8], "gap": [], "latest": [months[-1]]}
     lacking = compared_periods(in_memory, [month for month in months if month != months[4]])
     assert lacking["window"] == [months[i] for i in (2, 3, 5, 6, 7)]
-
-
-def test_estimate_cells_refuses_bins_null_above_the_cap(
-    eda_frames: Frames, window: list[date], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The estimate (of `eda.bins: null`, every distinct value a bin) is a positive count that
-    grows with the lagged pass's window periods; above a planted `MAX_CELLS` of 10 it fails
-    naming `eda.bins`."""
-    rows = eda_frames.rows.select("unit_id", "period", *FEATURES, "target")
-    kinds = {name: eda_frames.meta["kinds"][name] for name in FEATURES}
-    both_passes = estimate_cells(rows, kinds, window)
-    assert both_passes > estimate_cells(rows, kinds, []) > 0
-    monkeypatch.setattr(counts, "MAX_CELLS", 10)
-    with pytest.raises(ValueError, match=r"eda.bins: null would give about [\d,]+ cells over"):
-        estimate_cells(rows, kinds, window)
-
-
-def test_bins_null_gives_one_bin_per_distinct_value(eda_frames: Frames, window: list[date]) -> None:
-    """`eda.bins: null` on `product_cnt` (eight values): every value its own `= v` bin, the
-    snapshot period's cells exactly the values its eligible rows hold, no other bin."""
-    edges = bin_edges(eda_frames.snapshot, {"product_cnt": "numeric"}, None)
-    rows = eda_frames.rows.select("unit_id", "period", "product_cnt", "target")
-    cells = count_cells(
-        rows.where(F.col("period") == window[-1]), edges, {}, [], None, window, MONTH
-    )
-    eligible = eda_frames.snapshot[eda_frames.snapshot["eligible"] == 1]
-    assert set(cells["bin"]) == {f"= {value:g}" for value in eligible["product_cnt"].unique()}
-    assert cells.groupby("bin")["n"].sum().sum() == len(eligible)
 
 
 def test_zero_inflated_column_keeps_its_tail_bins_through_the_bucketizer(
@@ -406,7 +375,7 @@ def test_regression_target_bins_through_the_target_edges(spark: SparkSession) ->
     """A regression target binned on the edges the task spec builds (0 its own bin): the target
     bin is the bucket's label, `sum_y` the summed amounts, `sum_y2` their squares."""
     amounts = [0.0] * 5 + [10.0, 20.0, 30.0, 40.0]
-    target_edges = TASK_SPECS["regression"]["target_bins"](np.array(amounts), exact=False)
+    target_edges = TASK_SPECS["regression"]["target_bins"](np.array(amounts))
     rows = [(str(i), MONTHS[0], float(i), amount) for i, amount in enumerate(amounts)]
     schema = "unit_id string, period date, x double, target double"
     edges = {"x": quantile_edges(np.arange(9, dtype=float), 3)}
@@ -476,6 +445,23 @@ def test_reserved_level_names_are_quoted_and_a_nan_level_is_the_null_bin(
     assert by_bin["f"].to_dict() == {"1.5": 4, NULL_BIN: 2}
     assert cells.loc[cells["bin"] == "'null'", "is_null"].eq(False).all()
     assert cells.loc[cells["bin"] == NULL_BIN, "is_null"].all()
+
+
+def test_a_level_has_one_text_in_the_cells_and_the_snapshot(spark: SparkSession) -> None:
+    """A double and a decimal counted as categoricals: an integral value reads `1`, `3` in the
+    cells (Spark) and in the snapshot's tables and the encoder (`level_text`), another its
+    decimals, in both alike."""
+    values = [(1.0, "3.00"), (2.5, "3.50"), (None, None)]
+    rows = [(f"u{i}", MONTHS[0], x, d and Decimal(d), 0) for i, (x, d) in enumerate(values)]
+    schema = "unit_id string, period date, x double, d decimal(10,2), target int"
+    frame = spark.createDataFrame(rows, schema)
+    levels, _ = window_levels(frame, ["x", "d"], [MONTHS[0]])
+    assert levels == {"x": ["1", "2.5"], "d": ["3", "3.50"]}
+    cells = count_cells(frame, {}, levels, [], None, [MONTHS[0]], MONTH)
+    snapshot = frame.toPandas()
+    for name in ("x", "d"):
+        in_cells = set(cells.loc[cells["feature"] == name, "bin"])
+        assert in_cells == {*levels[name], NULL_BIN} == set(cap_levels(snapshot[name], 10))
 
 
 def test_the_encoding_folds_are_pinned(spark: SparkSession) -> None:

@@ -3,7 +3,7 @@
 An error here makes every score silently wrong, so each number is checked against what the
 simulation planted or against an independent maximum-likelihood fit: Platt recovers a known
 pair and leaves a calibrated margin alone, beta drops a negative term and refits, the offset
-follows the method of sampling, the level factor's interval is a client bootstrap that a rerun
+follows the sampled rate, the level factor's interval is a client bootstrap that a rerun
 draws again, from weights pinned to their SHA-256 and SplitMix64 values, and that warns when a
 few rows decide the level, every allowed method of each task
 gives a calibration the bundle accepts, and an anti-predictive model stops Training. Training's
@@ -160,11 +160,13 @@ def test_beta_refits_without_a_negative_term(a: float, b: float, dropped: str) -
     assert [fitted[kept], fitted["c"]] == pytest.approx(oracle, abs=1e-6)
 
 
-def test_the_offset_follows_the_method_of_sampling(cc_config: UseCaseConfig) -> None:
-    """Zero without sampling and under `client_sample` whatever the record's two rates (they
-    differ by noise); `logit(true) − logit(sampled)` under `negative_downsampling`, which is
-    ln(keep fraction) at the expected sampled rate. The log loss stays on the margins as
-    trained, without the offset."""
+def test_any_sampling_of_a_binary_target_gives_an_offset(
+    cc_config: UseCaseConfig, variant: Callable[..., UseCaseConfig]
+) -> None:
+    """Zero without sampling and for a regression target; `logit(true) − logit(sampled)` under
+    both methods: a client sample's own noise, and ln(keep fraction) at the expected sampled
+    rate under `negative_downsampling`. The log loss stays on the margins as trained, without
+    the offset."""
     margin, y, clients = _binary_rows(1.0, 0.0)
     true_rate, keep = 0.01, 0.1
     sampled_rate = true_rate / (true_rate + keep * (1 - true_rate))
@@ -179,7 +181,11 @@ def test_the_offset_follows_the_method_of_sampling(cc_config: UseCaseConfig) -> 
         name: calibrate(margin, y, clients, cc_config, record) for name, record in records.items()
     }
     assert results["none"][0]["offset"] == 0.0
-    assert results["client"][0]["offset"] == 0.0
+    by_chance = logit(0.010) - logit(0.013)
+    assert results["client"][0]["offset"] == pytest.approx(by_chance, rel=1e-12)
+    amounts = {**records["client"], "true_rate": 12.0, "sampled_rate": 11.5}
+    regression = _config(variant, "regression", "squared_error", "none")
+    assert calibrate(*_amounts(), regression, amounts)[0]["offset"] == 0.0
     assert results["negative"][0]["offset"] == pytest.approx(np.log(keep), rel=1e-12)
     assert prior_shift_offset(0.02, 0.2) == pytest.approx(logit(0.02) - logit(0.2), rel=1e-12)
     table = results["negative"][1]

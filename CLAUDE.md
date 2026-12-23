@@ -93,11 +93,11 @@ complete or "future-proof" code. When in doubt, write less.
 11. **Use the library.** Prefer pandas / PySpark / scikit-learn / scipy built-ins over hand-rolled
     versions.
 12. **No new dependency without asking.** It must also be installable inside the bank (see §5).
-13. **Reviewable steps.** One logical change per minor step, with no cap on changed lines. A minor
-    step ends in the review skills and subagents, a major step in the EDS's review (the two-tier
-    plan below, D-072 (a)). A major step ships with a review guide for the EDS that says what to
-    read, in which order, and what "right" looks like (D-003); an LDS review is written only when
-    the EDS asks for one (D-072 (i)).
+13. **Reviewable steps.** One logical change per minor step, with no cap on changed lines. A major
+    step ships with a review guide for the EDS that says what to read, in which order, and what
+    "right" looks like (D-003). It opens with the plan's budget against the actual and with the
+    unread share (lines changed, lines it points a person to). An LDS review is written only
+    when the EDS asks for one (D-072 (i)).
 
 **Workflow for any non-trivial task**
 
@@ -111,30 +111,24 @@ the smaller one and say so.
     prompt, small diff").
 - **Minor step**: one logical change inside an approved plan, of any length.
   - Reads its component doc and the docs in that doc's **Related** line.
-  - Ends in the tests of the modules it touched, `ruff check`, `code-reviewer` and
-    `simplicity-review`, then a checkpoint.
+  - Ends in the tests of the modules it touched, `ruff check`, the review of step 3, then a
+    checkpoint.
 - **Major step**: defined in step 0 below.
   - Starts wide (step 0) and with a two-tier plan (step 1).
-  - Ends in the specialised subagents of §10 on its whole diff, the full suite once, `doc-sync`,
-    the review guide and the EDS's review.
+  - Ends in the reviews of step 3 on its whole diff, the full suite once, the clean-folder run
+    and the component reads (`holistic-review` → At a major step's close), `doc-sync`, a
+    `holistic-review` of the whole run by a subagent in a fresh context (D-072 (j)), the review
+    guide and the EDS's review.
 
 **Parallel by default** (D-072): split the work into independent pieces and run them at the same
-time. A piece goes to a subagent when it has one deliverable, can be checked, owns its files and
-is big enough to repay the agent's start-up reading; a piece of a handful of tool calls, or one
-that needs the whole picture, stays on the main thread. The `delegation` skill is the procedure
-(the split, which model takes which piece, the brief template, integration). Always:
-- integrate and verify every result yourself: the tests, `ruff` and the interfaces between
-  pieces on the main thread, a delegated code piece's diff through the `code-reviewer`'s
-  findings (`delegation` §6, D-072 (x));
+time. The `delegation` skill is the procedure: the split, which model takes which piece (with
+the routing plan of a Fable session), the brief, and how every result is integrated and
+verified on the main thread. Always:
 - run at most one memory-heavy job at a time (the dev machine's memory is the limit);
 - end every minor step with a checkpoint (`worknotes/handovers/<topic>.md`, written as the last
   tool call): the main thread's context is compacted only there, so a long build stays small
   without losing state (D-072 (p)). A session with no topic of its own (a question round, an
-  audit) writes `worknotes/handovers/_scratch.md` instead, which git ignores;
-- on a Fable session, start every major task with a routing plan shown with the plan: each piece
-  with its agent, model and effort. Fable keeps design, integration, the ML-correctness audit
-  and the architecturally hardest code pieces (25–30% of the tokens at most); Opus, Sonnet and
-  Haiku take the rest, at `xhigh` effort where a wrong answer is costly (D-072 (l)).
+  audit) writes `worknotes/handovers/_scratch.md` instead, which git ignores.
 
 0. **Major steps start wide.** A major step is a new component, config section, public function or
    dependency, or anything the user calls a significant redesign or extension. Before the plan:
@@ -144,24 +138,27 @@ that needs the whole picture, stays on the main thread. The `delegation` skill i
 
    **Never tunnel:** no component, and no legacy port, is extended in isolation. Outcomes go to
    `docs/decisions.md` with sources; there is no research folder.
-1. Propose a plan in two tiers (D-072):
-   - **major steps**, each ending in the EDS's review;
-   - **minor steps** inside them, each ending in the review skills and subagents of step 3.
-
-   Per step: the files to touch, the function names and signatures, and what is deliberately left
-   out. Wait for approval.
-2. Implement minor step by minor step. After each, run the tests of the modules it touched and
-   `ruff check` on the touched files, then step 3's reviews. The full suite runs once, on the main
-   thread in the background, when a major step or a multi-module build is finished: never for
-   small, targeted fixes and never by subagents (D-072 (m)). Stop for the EDS at the end of each
-   major step.
-3. Run the **code-reviewer** subagent and `simplicity-review` on each minor step's diff. The
-   specialised subagents of §10 run once per major step, on its whole diff, and earlier only on the
-   minor step that builds the piece their trigger names (a split, a target, a fitted transform, a
-   calibration, a schema, an error path). Fix or explicitly justify every finding.
+1. Propose a plan in two tiers (D-072): **major steps**, each ending in the EDS's review, and
+   **minor steps** inside them. Per step: the files to touch, the function names and signatures,
+   and what is deliberately left out; per major step its budget (net lines of `src/`, new config
+   fields, stored files and public functions). Wait for approval.
+2. Implement minor step by minor step, each ending as Task sizes says. The full suite runs once,
+   on the main thread in the background, when a major step or a multi-module build is finished:
+   never for small, targeted fixes and never by subagents (D-072 (m)). Stop for the EDS at the
+   end of each major step.
+3. **Reviews.** Fix or explicitly justify every finding. A reviewer marks each finding likely or
+   unlikely in practice (unlikely: declined, rule 1) and names up to three things that can go.
+   - Each minor step's diff: the **code-reviewer** subagent, and the `simplicity-review` skill
+     on code the main thread wrote itself (a delegated piece gets the `code-reviewer` only).
+   - Once per major step, on its whole diff, and earlier only on the minor step that builds the
+     piece the trigger names:
+     - **ml-correctness-auditor** (§4): Target Factory, the dataset and its splits, features,
+       training, calibration, evaluation, inference;
+     - **compat-guardian** (§2): config schemas, public functions, artifact formats;
+     - **silent-failure-hunter**: error handling, fallbacks, coercion, IO, validation;
+     - `simplicity-review`, delegated code included: what can go across the pieces.
 4. Update docs per §8, including `worknotes/log.md` (`sync.md` only via `/brief` or when the EDS
-   asks). Report: what changed, why, what to review
-   first, open risks.
+   asks). Report: what changed, why, what to review first, open risks.
 
 ---
 
@@ -185,11 +182,10 @@ release 1.0 the procedure below applies in full (D-007 (c)).
   emit a deprecation warning.
 - **Artifact formats are versioned the same way:** model bundle (D-051; never pickle once promoted),
   model card, manifest, scores schema, feature ledger, drift reference, registry records,
-  monitoring tables.
+  monitoring tables. A new stored file, key or column gets its pin in
+  `tests/test_stored_formats.py` in the same step.
 - **Deprecate before removing:** keep the deprecated path for at least one minor version.
 - **Semantic versioning** via `__version__` in `src/core_modelling/__init__.py`.
-- Run the **compat-guardian** subagent on a step that touches config schemas, public functions or
-  artifact formats, at the time §1 step 3 sets.
 
 ---
 
@@ -231,8 +227,8 @@ release 1.0 the procedure below applies in full (D-007 (c)).
   what it removed or flagged and why. Every candidate feature's path (checks, human decisions,
   automated selection, use in the model) is recorded in the feature ledger.
 - **Guided, not guessed.** Every non-trivial choice (decision/metric, split, sampling, modelling path)
-  has documented options with when-to-use guidance. Automation levels set the defaults, and reports open by
-  stating what was chosen (D-032).
+  has documented options with when-to-use guidance. The defaults are the same at every automation
+  level, and reports open by stating what was chosen (D-032).
 - **Lifecycle tiers: local → registered → production.** register, promote and deploy are explicit,
   gated steps, separate from inference. A DS session never writes to production: deploy runs through
   the change-request process (D-033). Inference consumes registered/production models only; an
@@ -282,10 +278,6 @@ release 1.0 the procedure below applies in full (D-007 (c)).
     every feature, in one gate after training and before the model is registered, at every
     automation level; an LLM never passes this gate (D-031).
 
-Run the **ml-correctness-auditor** subagent on a step that touches Target Factory, the
-dataset/splits, features, training, evaluation, calibration or inference, at the time §1 step 3
-sets.
-
 ---
 
 ## 5. Environment and bank parity (details: `docs/context/environment.md`)
@@ -293,19 +285,13 @@ sets.
 - **Code flows one way:** zip → copied into an internal repo. **Real data never exists outside the
   bank**: develop and test only on synthetic data with local Spark.
 - `requirements.txt` holds the bank-parity pins (Python 3.11, PySpark 3.5.8, Java 11). Don't upgrade
-  or add packages without asking.
-- Also in the devcontainer, and usable (pin on first use): scipy, statsmodels, seaborn, plotly,
-  jinja2. Optuna is installed on top, like FLAML. Versions are in `docs/context/environment.md`.
-- **Known traps** (full list: `docs/context/lessons.md`):
+  or add packages without asking. Versions, what is verified and what is not:
+  `docs/context/environment.md`.
+- **Traps** are in `docs/context/lessons.md` (T-nn): read the rows of the topic before related
+  code. The four that cost most:
   - PySpark 3.5 + numpy 2 needs the `np.NaN` compat shim *before* importing pyspark/flaml.
   - Never pass `hdfs://` URIs through `pathlib`. `pathlib` and `pickle` cannot read HDFS.
   - Prune columns and rows (and sample) in Spark before `toPandas()`.
-  - No cwd-relative paths — roots come from config.
-  - FLAML metric names are its own (`ap`, not `average_precision`).
-  - FLAML 2.7's `estimator_list` + `custom_hp`, its transformer behaviour, its group split,
-    xgboost 3.2 under it and the non-pickle round trips are verified (D-020, D-094, D-051;
-    `docs/context/environment.md`); the Optuna 5.0 API is **unverified**. Never switch Arrow off
-    in `toPandas()`: timestamps fail without it.
   - Assume no internet inside the bank: reports embed plotly.js, never load it from a CDN.
 - Use the **bank-parity-check** skill when adding imports/dependencies or touching IO.
 
@@ -321,16 +307,18 @@ to, but not exactly, the internal state. Crunch names differ: Data Creation → 
 
 ---
 
-## 7. Testing (Phase 2 build-out)
+## 7. Testing
 
-- **Now:** light tests. Write them for the correctness invariants (§4), the config/schema migration
-  paths (§2), plus one end-to-end test on synthetic data with real local Spark.
+- **A normal suite, no longer a light one** (D-014): every component has tests of its behaviour.
+  First come the correctness invariants (§4), the pinned hashes and stored formats (§2) and the
+  end-to-end runs on synthetic data with real local Spark. Policy and the slow tests' moment:
+  `tests/README.md`.
 - **Synthetic data** (`synthetic/`, dev-only) is the shared dataset for tests, notebooks and demos.
   It is generated once into `data/01_raw/` and read through `conf/local/` exactly like real data
   (`docs/components/test_harness.md`).
-- **By release 1.0:** every function tested, internal CI/CD and Sonar checks passing; the December
-  pre-release moves into the bank with the light suite (D-014). Don't build that yet — just don't
-  write code that makes it hard.
+- **By release 1.0:** every function tested, internal CI/CD and Sonar checks passing; the
+  pre-release (0.x) moves into the bank with today's suite. Don't build that yet — just don't write
+  code that makes it hard.
 - Tests follow the same code-light rules. No mocks where real local Spark or real small data works.
 
 ---
@@ -339,49 +327,20 @@ to, but not exactly, the internal state. Crunch names differ: Data Creation → 
 
 Docs describe the **current state**. History goes to the `docs/UPDATES.md` log and to
 `docs/decisions.md`. Update docs **in the same change** as the code or decision that triggers them.
-Each fact has **one owner doc**; every other doc links to it instead of repeating it.
+Each fact has **one owner doc**; every other doc links to it instead of repeating it. Inside a
+major step, Levels 2 and 3 of a component doc are written once, at its end, from the code.
+`.claude/scripts/check_docs.py` passes before a task that touched a doc is done.
 
-**Doc map**
-
-| Doc | Owns | Git | Read |
-|---|---|---|---|
-| `CLAUDE.md` | Working rules for this repo | committed | Always (auto-loaded) |
-| `docs/README.md` | Reading order + stage → component map | committed | Finding your way; after adding/renaming docs |
-| `docs/UPDATES.md` | Status table + log of major changes | committed | Every session start |
-| `docs/roadmap.md` | Phases, milestones, depth levels, backlog, Phase 3 wishlist, **open decisions (OD-nn)**, Chief DS topics | committed | Planning, "what next", sync prep |
-| `docs/context/project.md` | Why, where we start → where we want to reach, goals, scope, roles | committed | New to the repo; scope questions |
-| `docs/glossary.md` | Vocabulary | committed | Naming anything; unfamiliar term |
-| `docs/architecture.md` | Target design, stage map, package layout, Public API | committed | Structural work |
-| `docs/decisions.md` | Decision log (D-nnn) | committed | Before designing |
-| `docs/components/<c>.md` | One component or versioned artifact, in three levels: summary (≈ 4%), how it fits together (with the summary ≈ 20%), details; template in `docs/components/README.md` | committed | Working on it |
-| `docs/context/lessons.md` | Traps (T-nn) and lessons | committed | Before related code |
-| `docs/context/environment.md` | Versions and bank behaviour | committed | IO / dependencies |
-| `docs/guides/*.md` | How-tos: setup, a new user's first use case (`getting_started.md`), the move of a zip into the bank (`bank_move.md`), the hashes and what a change reruns (`identities.md`, the one doc with diagrams), Claude Code workflow, skills & agents; a stage's questions and answers (`eda_fc_faq.md`, `modelling_faq.md`, `bank_build_faq.md`) | committed | As needed |
-| `worknotes/sync.md` | Sync page for the EDS and the Lead DS: what to review, open questions for both, recent developments | committed | Before each sync; `/brief` |
-| `worknotes/log.md` | Verbose trail behind the sync page | committed | When detail is needed |
-| `worknotes/handovers/<topic>.md` | One chat handover per topic (several in parallel) | committed | Only via `/resume <topic>` |
-
-**Update triggers**
-
-| Trigger | Update |
-|---|---|
-| A turn that settled something or produced a finding | Append to `worknotes/log.md`, clear and short. The log keeps the last 7 working days; `/brief` deletes older entries (git keeps them) |
-| `/brief`, or the EDS asks | Refresh `worknotes/sync.md` (rules: `worknotes/README.md` → "Writing `sync.md` for the LDS"); never otherwise (D-072 (h)) |
-| A component's behaviour, interface or design changes | `docs/components/<component>.md` (Status, requirements, Interface, Open questions) |
-| A config field is added, changed or removed | `docs/components/config.md` + both templates in `conf/base/` (the short one and the reference, in the same change, D-043 (e)) + the examples there; §2 procedure if breaking |
-| An artifact format changes (card, manifest, scores, ledger, registry, monitoring tables) | The owning component doc + the §2 procedure; run compat-guardian |
-| A public function is added or changed | `docs/architecture.md` → Public API |
-| A decision is made (pattern, dependency, lifecycle, naming) | `docs/decisions.md`: extend the set row it is heavily adjacent to, else a new row in the high-impact or the low-impact table; a superseding decision replaces the original row in place (same ID; no superseded rows are kept); the log holds every active decision in as few rows as reasonable. `docs/architecture.md` if structure changes |
-| A question is opened, answered or parked | `docs/roadmap.md` → Open decisions (add, update or delete the OD row, in the short-term or medium-term table); component-only questions go in that doc's Open questions |
-| Work item started / finished / blocked | `docs/UPDATES.md` status table (and the week's entry in its log if major); milestone/backlog in `docs/roadmap.md` |
-| A new term, or a term changes meaning | `docs/glossary.md` first, then use it consistently |
-| A new bug class, trap or chart-design lesson | `docs/context/lessons.md` (next T-number); chart rules in `docs/components/reporting.md` |
-| An environment fact changes (versions, bank behaviour) | `docs/context/environment.md` + `requirements.txt` |
-| A doc is added, renamed or deleted | `docs/README.md` (reading order and/or stage → component map) + `docs/components/README.md` index |
-| A new component | New doc from the template via **new-component** + components index + stage map in `docs/README.md` + UPDATES row + roadmap backlog |
-| A new skill, agent, command or hook | `docs/guides/skills_and_agents.md`; §10 when this file refers to it |
-| A rule in this file changes | The agents and skills that cite its section. They point to the section by number and restate nothing, so only the detail they add needs checking |
-| Scope, goals, priorities or roles change | `docs/context/project.md` (+ `docs/roadmap.md` if phasing changes) |
+**Which doc owns what:** the table in `docs/README.md` §1. A component doc has three levels with
+size caps (template: `docs/components/README.md`). **Which doc a change touches** (a config field,
+an artifact format, a public function, a decision, a question, a term, a trap, a new skill or
+rule) and how a doc is created, renamed or deleted: the trigger table of the `doc-sync` skill,
+which runs at the end of every task and scales with its size (§1 → Task sizes). The two that
+are needed mid-task:
+- a turn that settled something or produced a finding appends to `worknotes/log.md`, clear and
+  short; `worknotes/sync.md` changes only via `/brief` or when the EDS asks (D-072 (h));
+- a config field changes in `docs/components/config.md` and both templates in `conf/base/` in
+  the same change (D-043 (e)), by the §2 procedure if breaking.
 
 **Small prompt, small diff.** A remark round, a question round or a rename changes the code and
 the owner doc of each fact, little else; answers go in chat first and the edits follow the EDS's
@@ -389,21 +348,11 @@ go in one batch. Above about eight files for a small prompt, stop and say which 
 secondary docs (UPDATES status, architecture inventory, README map, glossary wording) are synced
 once at a major step's end. Large builds are exempt.
 
-**When to create a new doc.** Only when the content has a reader and a lifecycle no existing doc owns:
-- a new component or versioned artifact → `docs/components/<name>.md` from the template;
-- a how-to people will follow, or a closed stage's questions and answers → `docs/guides/<name>.md`;
-- a cross-cutting design topic that three or more components depend on → a component-style doc,
-  linked from `docs/architecture.md`.
-
-Otherwise extend the owning doc. **Never** create per-task summaries, research notes, meeting notes or
+**When to create a new doc.** Only when the content has a reader and a lifecycle no existing doc
+owns: a new component or versioned artifact, a how-to people will follow, a closed stage's
+questions and answers, or a design topic that three or more components depend on. Otherwise
+extend the owning doc. **Never** create per-task summaries, research notes, meeting notes or
 copies of a decision: those go to `worknotes/log.md`, `docs/decisions.md` or the owning doc.
-
-**How to create, rename or delete one.**
-- Start with a verdict or status line and a **Related** line.
-- Link both ways: the new doc links what it depends on, and the docs that rely on it link back.
-- Register it: `docs/README.md` (reading order or stage map), `docs/components/README.md` for
-  component docs, the doc map above if it's a new kind of doc.
-- When renaming or deleting, grep for every reference and fix them in the same change.
 
 **References.** Relative paths; D-nnn (decisions), OD-nn (open decisions), T-nn (traps), §n (this
 file). Q-, R-, A- and V-numbers cite a stage's question, remark and plan-default rounds. Those
@@ -417,9 +366,9 @@ highest D-number in both tables of `docs/decisions.md` and the highest Q-number 
 and who reviewed what go to one place, the weekly log of `docs/UPDATES.md`; git keeps the rest.
 - A status (an `UPDATES.md` row, a roadmap cell, a decision's Status) is the state and a date,
   never the story of its builds and reviews.
-- A decision row is the rule, one sentence of why and a pointer to the owner doc; a glossary
-  entry is a concise definition and a pointer. Mechanics, constants and measurements live in the
-  component doc only, and neither cites a Q-, R-, V- or A-number.
+- A decision row records a choice between options: the rule, one sentence of why and a pointer
+  to the owner doc; a glossary entry is a concise definition and a pointer. Mechanics, constants
+  and measurements live in the component doc only, and neither cites a Q-, R-, V- or A-number.
 - When something is built or a date passes, its backlog bullet, risk row or "by <date>" is
   deleted, not annotated.
 - A fact is cut only after a check that its owner doc states it.
@@ -427,10 +376,9 @@ and who reviewed what go to one place, the weekly log of `docs/UPDATES.md`; git 
 
 **Style.** Verdict first, concise, integrated: edit text in place, don't append "update" sections.
 Flag anything unverified. No flowcharts or ASCII diagrams: they don't wrap on small screens (the
-one exception is the guide to the hashes, D-072 (aa)). Use a
-numbered list for a flow, nested bullets for a tree and a narrow table for a mapping (D-072). No people's names (roles only) and no bank identifiers, including in
-`worknotes/`. Run the **doc-sync** skill at the end of every task; it scales with the task's size
-(§1 → Task sizes).
+one exception is the guide to the hashes, D-072 (aa)). Use a numbered list for a flow, nested
+bullets for a tree and a narrow table for a mapping (D-072). No people's names (roles only) and
+no bank identifiers, including in `worknotes/`. `CLAUDE.md` has at most 480 lines: one in, one out.
 
 ---
 
@@ -464,6 +412,8 @@ numbered list for a flow, nested bullets for a tree and a narrow table for a map
     (shared tables only grow within a major version)", so nobody has to switch files (D-072).
   - An unanswered question is never deleted. A skipped one takes its default, unless the whole
     round went unanswered.
+  - A question that adds a mechanism names its price (lines, fields, stored files, what a user
+    learns) and offers "not now". The price informs; it rarely decides against a good change.
   - For genuine choices, lay out the options with when-to-use guidance and a recommendation.
   - Match the altitude to the phase: directions first, details when that component is designed.
 - **Verify, don't assume.** Check library behaviour against the pinned version. Say when something is
@@ -487,10 +437,7 @@ Every skill, subagent and command is listed with its description at the start of
 the inventory, with what each is for, is `docs/guides/skills_and_agents.md`. What this file
 refers to:
 
-- **Reviews of every minor step:** the `code-reviewer` subagent and the `simplicity-review` skill.
-- **Specialised subagents** (when: §1 workflow step 3): `ml-correctness-auditor` (§4),
-  `compat-guardian` (§2) and `silent-failure-hunter` (error handling, fallbacks, coercion, IO,
-  validation).
+- **Review subagents and skills:** which, on what and when is §1 step 3.
 - **Worker subagents** for delegated pieces, routed by the `delegation` skill: `builder`,
   `researcher`, `doc-writer`.
 - **Hooks**, automatic:
@@ -514,21 +461,20 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt          # bank-parity deps + editable package + dev tools
 pytest                                       # tests (tests/ only; legacy is excluded)
 ruff check . && ruff format <changed files>  # lint; format only files you touched
+python tests/clean_folder_run.py             # a new use case from a clean folder, then its rerun
+python .claude/scripts/check_docs.py         # the docs: links, cited names, size caps
 ```
 
 ## 12. Repo map
 
-The docs are mapped in §8. The rest:
+The docs are mapped in `docs/README.md`. What a listing does not say:
 
 ```
-src/core_modelling/        the package
-synthetic/src/synthetic/   dev-only synthetic data package: spec/, mechanisms/, truth/, checks/ (not core_modelling)
-conf/base/                 committed configs and examples
+src/core_modelling/        the package: the only place logic lives
+synthetic/src/synthetic/   dev-only synthetic data package (not core_modelling)
+conf/base/                 committed configs, templates and examples
 conf/local/                gitignored: environment-specific paths/tables/theme (bank side)
 data/                      gitignored: Kedro-style layered data folders (see data/README.md)
 notebooks/                 guided interface notebooks (rules: notebooks/README.md)
-tests/                     light tests (policy: tests/README.md)
-worknotes/                 sync page + log for the EDS and the Lead DS, chat handovers
 legacy/propensity_crunch/  crunch implementation — reference only
-.claude/                   project skills, subagents, commands, hooks and scripts
 ```

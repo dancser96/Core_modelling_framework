@@ -46,7 +46,6 @@ the bank comes before the rest of the build. The dates are yardsticks, not commi
 
 1. **Stage 1, the bank build** (M2.4, 12-14 – 12-23): what 0.x still lacks to do the crunch's
    work inside the bank, then a run-through and the move.
-   [Exact scope](#m24-the-bank-build-exact-scope) below.
 2. **Stage 2, two tracks side by side** (from the move, through January into February):
    - **inside the bank** (M2.5): the EDS redoes the crunch's ten use cases on 0.x and refreshes
      their scores; a few data scientists try it; feedback comes back in words;
@@ -83,104 +82,31 @@ Why this shape:
 | M2.1 Foundation | 10-26 – 11-02 | One config gives the train, test and validation frames, with eligibility and split logs | Closed by the EDS (0.2.0) |
 | M2.2 Understanding | 11-03 – 11-13 | The traps are flagged, the EDA + Feature Checks report opens offline and reads well, the ledger shows each feature's trail | Closed by the EDS 2026-11-11 (0.3.0) |
 | M2.3 Modelling | 11-16 – 12-10 | A calibrated model beats the baselines and never the oracle; the four families round-trip without pickle; no CV fold mixes a client's rows (D-106) | Closed by the EDS 2026-12-10 (0.6.0) |
-| M2.4 The bank build | 12-14 – 12-23 | Register to HDFS and score from registered versions, on a cluster as on a laptop; packed and ready to move | Built (2026-12-17, version 0.7.0), the run-through on canonical done; steps 3 and 4 in the EDS's review, the zip on the EDS's word |
+| M2.4 The bank build | 12-14 – 12-23 | Register to HDFS and score from registered versions, on a cluster as on a laptop; packed and ready to move | Closed (2026-12-23, version 0.8.0); the zip on the EDS's word |
 | M2.5 In the bank | From the move to about the end of January | 0.x runs inside the bank; the crunch's ten use cases are redone and their scores refreshed; a few data scientists have tried it | — |
 
-### M2.4: the bank build (exact scope)
-**Goal.** 0.x does inside the bank what the crunch did end to end (D-037), for the same ten use
-cases, and is fit for a few data scientists to try: the stages from Target Factory to Evaluation
-as built, then `register` to HDFS and scoring from registered versions. Nothing of the production
-tier. It closes at version 0.7.0.
-
-**In scope**
-
-| # | Piece | What is built | Why now |
-|---|---|---|---|
-| 1 | Transport | Python reads, writes, lists, copies and renames files through the Hadoop file library the Spark session holds, in one place in the environment adapter, for the workspace's disk and an `hdfs://` path alike (T2–T4, D-144); the environment file gains one shared root, `roots.shared` | Inside the bank, registered versions and scores live on HDFS |
-| 2 | Paths Spark touches | A path without a scheme means the workspace's disk and reaches Spark with `file://` in front; the model input's place may be an `hdfs://` path, its sidecar written through the transport; Evaluation's scores table stays in the run folder | Inside the bank a path without a scheme resolves on HDFS, and Spark runs on the workspace machine (seen there on 2026-12-14) |
-| 3 | Driver mode | The scoring and the encoding shares run on the driver in chunks or on Spark's workers, chosen in the environment file (`spark.python_on`, default `driver`); the baseline position needs no Python on the workers in either mode | Spark's workers inside the bank have the model libraries (seen on 2026-12-14) but not yet the framework; the crunch scored on the driver |
-| 4 | Register | `register`: its gate (a named run, evaluated and signed off, registered as it was trained); a version `v001`… per use case under the shared root, published whole by one rename and hash-verified at every open, holding the bundle, the resolved config, the audit-log entries in force for its run as one file, the model card, the drift reference and the three reports; `registration.json` as its record; a listing and a local fetch of versions (D-142) | The crunch's promoted store, as an explicit, gated step (D-033) |
-| 5 | Inference | Scoring for one or many use cases: each one's latest or named registered version, on one named period; eligibility and features from the version's resolved config (`CLAUDE.md` §4.9); the checks before a score is written; one batch folder per use case and call, kept beside the earlier ones, with its record; reinference from a stored batch; registered versions only (D-143) | The crunch's scoring, manifest and reinfer (T6, T7) |
-| 6 | The one-page model card | A printable one-page form of the model card, simple in this version; no overview across use cases is built | A model is easier to discuss with others from one page |
-| 7 | For users | Guided notebooks 06 (register), 07 (inference) and `00_environment_check`, thin; `init <folder> --config <name> [--entity <name>]`, which copies the notebooks and the config template out of the clone; two guides, a new user's first use case and the move of a zip into the bank with the list of what to test inside; the bank's session settings in the example environment file | A few data scientists start without the EDS beside them |
-| 8 | Before the move | The test hardening decided under OD-29 (the seeded draws pinned by tests; the level-factor bootstrap on a hash the framework owns); `definition.json` beside each audit-log folder; a review of every JSON file the framework writes, each duplicate removed; the pins moved to the versions the workspace has; the review agents and a fresh-context holistic review on the whole stage; the full suite once; the run-through; `/bank-zip` | From the move on, configs, decisions and runs are kept inside the bank |
-| 9 | A target rule | `flag_goes_down`, the mirror of `flag_goes_up` | Churn; the ten use cases are all `flag_goes_up` |
-
-Both tasks: nothing in register or inference is task-specific (the column is `score`), so a
-regression run registers and scores as a binary one does.
-
-**Left out, and where it goes**
-
-| Left out of M2.4 | Goes to |
-|---|---|
-| `promote`, `deploy`, the production tier, `production.json`, the production retrain check | M3 |
-| The registry tables (M3) and the model inventory (OD-14) | M3, M4 |
-| Monitoring beyond the drift reference Evaluation already writes | M3 |
-| The scores table's and the manifest's shapes close to final (0.x's are thin and promise nothing) | M3 |
-| Labels for scored periods | M4 |
-| MLflow, the feature store, the data observability step | M4 |
-| HDFS for the local tier (the audit log, EDA, Feature Checks, the runs) | Not planned: it stays in the workspace, as the crunch's runs did |
-| Migrations, hash stability across releases, typed parquet schemas, the frozen run folder, scoring a version an earlier framework version registered | M5, the 1.0 hardening |
-| Tests for every function; CI / Sonar | M5 |
-| Notebook guidance beyond thin; the corporate theme | M3; M4 |
-| Feature rollups: the crunch's Data Creation also built backward-window feature columns, the framework builds targets only | Not planned: the ten use cases read the crunch's enriched panel or the mart as sources (OD-19) |
-
-**Where 0.x keeps things inside the bank** (D-136). The local tier (the audit log, EDA, Feature
-Checks, the runs with Evaluation's scores table) stays on the workspace's local disk, where its
-reports open and where Spark itself runs. HDFS takes the model input, at the place its source
-entry names, and what leaves the workspace: registered versions, with their reports, and scores,
-both under `roots.shared` (D-144). The workspace's disk outlives a session (the EDS's confirmation: the crunch kept
-its runs there).
-
-**Upgrades inside the bank** (D-007 (c)). The ten use cases stay on 0.7.x, which takes only fixes
-that move no hash and no stored format; anything else lands in a later version they need not
-adopt before release 1.0. So nothing migrates and no run folder is frozen before 1.0; a
-registered version is scored with the version that registered it (D-047), and `definition.json`
-(piece 8) lets a later version re-key an audit log kept inside.
-
-**Done when**
-1. On synthetic data, two use cases that share one model input go from their configs to one
-   scoring batch through the guided notebooks and the CLI, and a regression use case registers
-   and scores too.
-2. `register` refuses a run that is not evaluated or not signed off, or whose final features
-   were excluded or flagged after the sign-off, and names every such decision made between
-   training and the sign-off; a registered version read back from the shared root verifies its
-   hashes; a scoring call publishes one batch per scored use case; reinference from a stored
-   batch gives the same scores.
-3. The same runs give the same scores with `python_on` set to `driver` and to `executors`. The
-   transport is tested on local folders through the same Hadoop library that reaches HDFS; its
-   two exclusive operations were also run on HDFS inside the bank on 2026-12-14.
-4. The run-through on canonical is done and its fix list closed, the full suite passes, and the
-   zip passes the names scan and the bank-parity check.
-
-**How it is built.** The stage opens with its design round (research, a holistic review, the
-two-tier plan, `CLAUDE.md` §1) and has four major steps, each ending in the EDS's review:
-(1) the spec, the transport, the paths and the driver mode; (2) the last changes to what the
-built stages write, then register; (3) inference; (4) for users and the move.
-
 ### Stage 2: in the bank (M2.5) beside the 1.0 build-out (M3, M4)
+**Where 0.x keeps things inside the bank.** The local tier (the audit log, EDA, Feature
+Checks, the runs) stays on the workspace's disk; the model input, registered versions and scores
+are on HDFS under `roots.shared` (D-136, D-144). Feature rollups are not planned: the framework
+builds targets only, and the use cases read the crunch's enriched panel or the mart as sources
+(OD-19).
+
+**Upgrades inside the bank** (D-007 (c)). The use cases stay on the version moved in, which
+takes only fixes that move no hash and no stored format; anything else lands in a later version
+they need not adopt before release 1.0. Nothing migrates and no run folder is frozen before 1.0,
+and a registered version is scored with the version that registered it (D-047).
+
 **M2.5, in the bank.** The EDS's own work inside. Code flows one way, so every finding and every
 change made inside comes back in words and is re-applied here before the next zip.
 1. **The move:** the zip into the internal repo, the package installed in the devcontainer, the
    environment file filled (the session's settings, the sources as tables, the roots).
-2. **First-day checks,** before any use case; the results go to `docs/context/environment.md`:
-   - the environment check (`00_environment_check`): a write and an exclusive rename on each
-     root, and `get_spark_session` against the workspace's own settings (it fails loud on any
-     difference). Both exclusive operations were seen to refuse on HDFS on 2026-12-14;
-   - Spark's Python workers: the model libraries import there (seen on 2026-12-14, on the
-     workspace machine itself); the framework must import there too before `python_on` moves
-     to `executors` (beside T40);
-   - plotly in the bank's JupyterLab, opening time included, with a beeswarm hover on a large
-     and a tiny value (250,000 and 1.234e-05);
-   - the first import writes matplotlib's font cache into `$HOME`, on the driver and on each
-     worker, which a read-only home would refuse;
-   - one model from one config at two thread counts (`threads` in the environment file) with
-     categorical features: the saved models were byte-identical at 1 to 8 threads for every
-     family on the development machine only.
+2. **First-day checks,** before any use case: the list is `guides/bank_move.md`'s; the results
+   go to `docs/context/environment.md`.
 3. **The use cases:** one end to end first, from its config to a registered version and scores;
    then the other nine; then one scoring call for all ten, the refreshed insights.
-4. **A few data scientists** try it on a use case of their own, from the setup guide.
-5. **Feedback** is sorted as it arrives: a fix for 0.7.x (carried in as a new zip), an item for
+4. **A few data scientists** try it on a use case of their own, from `guides/getting_started.md`.
+5. **Feedback** is sorted as it arrives: a fix for the version moved in (carried in as a new zip), an item for
    the build-out (M3 or M4), or the backlog (M5). The bank-size timings of Training and
    Evaluation are measured here.
 
@@ -198,7 +124,7 @@ integrations, regression end to end; the levels are in [Depth per component](#de
 
 ### Stage 3: the sweep and release 1.0 (M5)
 - The [backlog](#backlog) swept: each item built, moved to Phase 3 or dropped.
-- The 1.0 hardening: the hashes and their versions (OD-29), typed parquet schemas, the frozen
+- The 1.0 hardening: the hashes and their versions (D-088), typed parquet schemas, the frozen
   run folder, migrations from the first released config, and a registered version read and
   scored by every later framework version (its record, bundle and resolved config; a frozen
   version scored by the test suite, D-047). Two candidates from M2.4's audits: an older version
@@ -272,7 +198,7 @@ room; the first cut. Stage 5 (integrations and release) runs in M4 and M5.
 | 0.x fails on the cluster in a way synthetic data cannot show (HDFS, executors, Spark settings) | A first-day check fails | The driver mode and the crunch's storage layout are the fallbacks already built; a fix zip follows within days; the ten use cases wait for it |
 | The bank track eats the build-out | Two weeks without a closed build-out step | The insights first, then M3 before M4; release 1.0 moves, and what is cut is decided at M5's sweep |
 | A change made inside the bank drifts from the repo | A fix exists inside only | Reported in words the same day and re-applied here before the next zip (`docs/context/environment.md`) |
-| An upgrade of 0.x orphans decisions or runs kept inside the bank | A needed fix moves a hash or a stored format | 0.7.x takes only fixes that move neither; else the use case reruns from EDA, its audit log re-keyed through `definition.json` |
+| An upgrade of 0.x orphans decisions or runs kept inside the bank | A needed fix moves a hash or a stored format | The version moved in takes only fixes that move neither; else the use case reruns from EDA, its audit log re-keyed through `definition.json` |
 | Review backlog grows | More than five items on the sync page's review list for a week | The LDS reviews designs and ML-critical code only; the EDS reviews with review guides |
 | An exit point's shape changes after M3 | A downstream team needs a different shape | Cheap until release 1.0's first shared row (D-007); collect the changes before M5 |
 | The build-out is too full | M4 behind plan in its third week | Cut the nice to haves, then depth in EDA and Evaluation. The integrations, regression and tests stay (D-021, D-022) unless the CDS agrees otherwise |
@@ -321,28 +247,61 @@ room; the first cut. Stage 5 (integrations and release) runs in M4 and M5.
 - EDA or Feature Checks suggests search bounds, and an objective for regression, from the data
   (M3/M4) — `training.md`
 - Evaluation: the comparison report over many runs and sweeps (M4) — `evaluation.md`
-- MLflow for the registry and experiment tracking, the Phase 2 goal: the own records (register's
-  in M2.4, the rest in M3) map
-  one-to-one onto MLflow; MLflow goes in with the other integrations (M4) once the platform / MLOps
-  team confirms it is available, with `production.json` kept as the pointer through major version 1
-  (D-111, OD-08) — `lifecycle.md`
 - Guided notebooks and release examples (M2 thin, M3 guidance with the LDS as proxy user, M4 deep)
   — `run_modes.md`
-- Feature store work stream: learn how it works inside the bank (M2.5), then design and
-  integrate it (M4): limited to M2.1 Foundation, where a use case's data comes in,
-  shown by one use case config in three source settings (the feature store, other sources, both), two of them commented out until inside
-  the bank (D-021) — OD-26, `environment.md`
-- Data observability (D-021): nothing to build; the deploy change request points a production
-  model's source tables at that framework (written into the deploy docs with M3; done inside
-  the bank at a model's first deploy) — `lifecycle.md`
-- What shapes the build (D-021): the feature store doesn't (it is limited to the model input,
-  M2.1 Foundation; feedback mechanisms are Phase 3); nor does the data observability framework, which
-  watches source tables; MLflow shapes the registry build if it is integrated in Phase 2
-- Config spine (M4): the replay flags the person entries that cite a superseded rule or stage
-  entry; `show_decisions`' default view hides run outputs and resolved flags and filters by
-  stage and by who decided — `config.md`
 - Retraining in production: research (M4) — OD-27, `lifecycle.md`
-- The first change request: [Work streams](#work-streams-beside-the-critical-path)
+
+**Kept against the audit of 2026-12-22**, each raised there as a cut or a gap and left on
+purpose: to decide with the first use cases' data, before the 1.0 freeze. The figures are from
+one synthetic run of `cc_acquisition`.
+- A `threshold` decision is judged on log loss but gets no calibration by default (only
+  `probability` gets Platt). Kept, since a new default moves the resolved-input hash of such
+  configs — `training.md`
+- Checks on the package's own callers: the audit cut eleven named cases of 209 check functions
+  (3,313 lines) and 788 `raise` statements. A full sweep was put at 800 to 1,200 package lines
+  and 1,500 to 2,500 test lines; it moves nothing stored, so it can ship as a 0.x fix
+- An audit-log `set` entry whose path leaves `LOGGABLE_SETTINGS` in an upgrade locks the log
+  with no remedy: for the 1.0 hardening — `audit_log.md`
+- `spark.python_on: executors` (about 120 lines): its one benefit is that the driver need not
+  hold every row's scores. Decide after one bank-size Evaluation — `environment.md`
+- Small limits: a `run.json` moved by hand between run folders goes unnoticed, and `set
+  automation_level` asks for a rerun from EDA although a level fills nothing (D-132)
+- Cuts declined with their reason: the findings' standard errors (D-134's evidence rule needs
+  them), the null sets, finishing the other configs when one fails in `run`
+- CatBoost in the default family list: 43% of the search time for 5 of 50 trials, and the
+  weakest best loss of the four families — `training.md`
+- Selection's four rules took 124 features to 34 (cluster 52, prune 18, floor 17, `unused` 3).
+  `unused` and the null-pattern exceptions are the candidates to cut; first count how often the
+  exceptions fire — `training.md`
+- The Tweedie and Poisson objectives (112 lines in 23 files), while the first use cases are all
+  flags — `training.md`
+- The level factor's own bootstrap generator (about 40 lines, `statistics/calibration.py`):
+  numpy's frozen `RandomState` gave the same coverage in a simulation of 300 runs
+- `recipe_hash`, which nothing compares: it stays so that the stored formats do not move twice
+  before 1.0 — `guides/identities.md`
+- Feature Checks' 21 thresholds, none of them set by any config or stored run. The four worth
+  keeping as fields: `concordance_max`, `null_concordance_max`, `psi_max`, `correlation_max` —
+  `feature_checks.md`. They stay fields: a threshold nobody can move is an imposed rule
+- `compare_runs` (485 lines, one caller: notebook 05): its verdict, budget and feature-change
+  parts can go when M4 builds the comparison report — `evaluation.md`
+- The synthetic package's parts that no framework test reads: the regression oracle (about half
+  of a `unit` generation), the 946 of 1,374 check rows that judge realism only, the dirty-data
+  switches and the loan traps. They stay on the EDS's rule: only what influences nothing
+  downstream goes — `test_harness.md`
+- The synthetic mart has no pinned value, so a change without a version bump goes unnoticed,
+  and a second machine was never tried: pin a few rounded column sums of `unit` —
+  `test_harness.md`
+- Tests: about 700 duplicated lines that could be tables (`test_audit_log.py`,
+  `test_config_schema.py`, `test_dataset.py`, `test_register.py`, `test_run_contract.py`,
+  `test_target_factory.py`, `test_selection.py`), merged when a file is opened anyway. Where the
+  half hour goes: the set-ups of `test_modelling_acceptance.py` (328 s and 88 s) and
+  `test_card.py` (139 s), and the `unit` dataset generated eight times
+- Test gaps: the call sites of the warnings `feature_checks_steps_off` and
+  `upstream_labels_unchecked` (their builders are tested), and the full key list of
+  `_model_input.json`, which needs a Spark fixture to pin
+- Not looked at by that audit: a rendered regression, `top_n` or `threshold` report, any chart
+  in a browser, and 13 test files beyond a search (among them `test_evaluation.py`,
+  `test_ledger.py`, `test_feature_checks.py`, `test_permutation.py`, `test_transport.py`)
 
 ## Phase 3 wishlist
 Long-term targets, not planned into Phase 2 (D-072). Each item names where it came from.
@@ -356,8 +315,8 @@ Long-term targets, not planned into Phase 2 (D-072). Each item names where it ca
   inside training).
 - Pruning's constants as config fields: the noise columns per draw, the draws and the hits a
   feature needs (5, 10 and 7 in code today), with when-to-use guidance from the measured
-  trade-off between kept noise and kept weak real features (`training.md` → Selection, "The
-  constants are a trade-off"; D-140 (e); the EDS, 2026-12-09, M2.3 review).
+  trade-off between kept noise and kept weak real features (`guides/modelling_faq.md` → Folds,
+  the search and selection, "The bar is a trade-off"; D-140 (e)).
 - Advanced sampling (D-117): outcome-stratified client sampling with weights and the
   weight-aware statistics it needs; downsampling low-value rows with weights that calibrate back
   (the EDS rates it highest; closest known method: local case-control sampling, Fithian and
@@ -389,7 +348,7 @@ Long-term targets, not planned into Phase 2 (D-072). Each item names where it ca
 - A rank score beside the calibrated probability, for comparing scores across products (OD-28).
 - Model documentation generated from the model card in the internal documentation standard (only
   after a model is trained and saved; checks that the necessary inputs exist).
-- A question: which source of people logs (who signs off, who approves a model) should the
+- A question: which source of people logs (who approves a promotion or a deploy) should the
   framework build in? Phase 2 builds none; approvals stay in the PR and the change request (D-033).
 - A question, asked once: should a metric gate come back (a minimum that the decision's metric
   must reach before `promote`)? No gate is built and the config has no gate fields. A model that misses a threshold is used
@@ -424,8 +383,7 @@ Long-term targets, not planned into Phase 2 (D-072). Each item names where it ca
 ## Open decisions
 
 Each row records who or what decides it. When one is settled, add a D-entry to `docs/decisions.md`
-and delete the row here. **Short-term** rows must be settled to build M2.4 or to work inside the
-bank (M2.5); **medium-term** rows are needed only from M3 on, or are parked. Each question starts
+and delete the row here. **Short-term** rows must be settled to work inside the bank (M2.5); **medium-term** rows are needed only from M3 on, or are parked. Each question starts
 with its area.
 The CDS leaves the design to the EDS and LDS (D-073), so a row is promoted to short-term when its
 milestone comes up, and added to [Chief DS topics](#chief-ds-topics) when it changes scope or
@@ -451,11 +409,10 @@ direction or needs people outside the team.
 | OD-19 | **Features:** whether the Phase 3 LLM loop needs a feature-aggregation spec | Phase 2: features come from upstream, including the feature store (OD-26); only the spec's shape is kept in mind. If the feature store holds feature definitions, the loop may write those instead of a framework spec. The aggregation list agreed as a starting point for such a spec: sum / mean / max / min / std over windows, count of non-zero months, months since last non-zero, ratios between windows, and trend | EDS | Phase 3; no owner doc until then |
 | OD-20 | **Docs:** documentation approach for users (generated docs, pages, wiki…), and the glossary's reach | Parked: too early. The framework's own docs are written with Claude in our current documentation structure (D-021) | EDS + LDS | — |
 | OD-23 | **Lifecycle:** who builds the registry and deployment, and at what point they join the project | The CDS routes downstream questions to the platform / MLOps team (D-079); to agree with that team whether they build these or advise. Until then the steps are thin but real (D-033): `register` in M2.4, `promote` and `deploy` in M3. The original plan had a part-time ML engineering lane for registration, the deployment path and drift alerting | EDS + LDS, with the platform / MLOps team | `components/lifecycle.md` |
-| OD-26 | **Upstream:** feature store integration (D-021): how a use case reads from the feature store, alone or with other sources (point-in-time reads; how its entities and features map onto the data definition and its hash); how the work splits with the feature store team | Leaning (the EDS, 2026-10-30, confirmed 2026-12-15): little build outside the bank. The feature store is read through a client of its own Python package, and its extraction is preprocessed for now: inside the bank an example notebook (it exists there) loads features from the feature store, applies the format fixes and saves them as a dataset, which the environment file maps like any other source (a path or a table) and Target Factory joins to the others; the adapter then needs no `feature_store` format (refused at load today), and the outside-bank example's merge runs on a synthetic stand-in ([merges and mistake tests](components/test_harness.md#merges-and-mistake-tests)). Still to settle: (i) point in time: one row per unit per period holding the values as of that period, never today's values stamped on history (`CLAUDE.md` §4.1); (ii) production, not known yet (the EDS, 2026-12-15): inference reads the sources for every scored period, so the extract is refreshed by a job, not a notebook (`CLAUDE.md` §3), with the same fixes as for training (§4.9); leaning: the feature store team or an upstream job writes it as a table, read like any other, else a small framework function does the read and the fixes for both the notebook and inference; the notebook's instructions require one row per unit per period, as of that period; (iii) a saved period never changes afterwards, since the hashes see logical names, not contents (§4.10, D-079); (iv) which fixes the framework makes: the id cast, period tags and per-source key names (D-129, 2026-10-30); clashing columns are renamed in the extract. Limited to M2.1 in Phase 2; feedback into the feature store stays on the Phase 3 wishlist (D-021) | EDS after the work stream, with the feature store team | `components/environment.md` |
+| OD-26 | **Upstream:** feature store integration (D-021): how a use case reads from the feature store, alone or with other sources (point-in-time reads; how its entities and features map onto the data definition and its hash); how the work splits with the feature store team | Leaning (the EDS, 2026-10-30, confirmed 2026-12-15): little build outside the bank. The feature store is read through a client of its own Python package, and its extraction is preprocessed for now: inside the bank an example notebook (it exists there) loads features from the feature store, applies the format fixes and saves them as a dataset, which the environment file maps like any other source (a path or a table) and Target Factory joins to the others; the adapter then needs no `feature_store` format (refused at load today), and the outside-bank example's merge runs on a synthetic stand-in ([merges and mistake tests](components/test_harness.md#merges-and-mistake-tests)). Still to settle: (i) point in time: one row per unit per period holding the values as of that period, never today's values stamped on history (`CLAUDE.md` §4.1); (ii) production, not known yet (the EDS, 2026-12-15): inference reads the sources for every scored period, so the extract is refreshed by a job, not a notebook (`CLAUDE.md` §3), with the same fixes as for training (§4.9); leaning: the feature store team or an upstream job writes it as a table, read like any other, else a small framework function does the read and the fixes for both the notebook and inference; the notebook's instructions require one row per unit per period, as of that period; (iii) a saved period never changes afterwards, since the hashes see logical names, not contents (§4.10, D-079); (iv) which fixes the framework makes: the id cast, period tags and per-source key names (D-129, 2026-10-30); clashing columns are renamed in the extract. Feedback into the feature store stays on the Phase 3 wishlist (D-021) | EDS after the work stream, with the feature store team | `components/environment.md` |
 | OD-27 | **Lifecycle:** retraining in production. The CDS prefers models retrained in production rather than moved there | Shape settled (D-052): the bundle carries the recipe (`recipe_hash`); production refits it on the same window and clients, only the inference month moving, and passes a check against its evaluated parent (label-free agreement on the inference month, its own test-split AUC and calibration per window month, rows and positive events per month against the parent's EDA artifact, tolerances declared beforehand, never the validation month) before it scores. Retraining is the Phase 2 default, and deploying the fitted model without a retrain is also allowed (D-033). Still open, with the platform / MLOps team in M4: whether production has the data and compute to train; determinism; what "deployed" then records | EDS + LDS, with the platform / MLOps team (M4) | `components/lifecycle.md` |
 | OD-28 | **Inference:** a rank score beside the calibrated probability? Scores are compared across products downstream (D-049); in the long run a rank or normalised score may serve that comparison better than probabilities alone | Not before release 1.0; probabilities with correct calibration until then | EDS + LDS | `components/inference.md` |
-| OD-29 | **Identities:** how the hashes stay put across releases within a major. Today every hash covers fields left at their default, so one added field moves the data-definition hash and orphans a use case's EDA and Feature Checks folder, audit log and runs when its pin is raised (D-047); one global `HASH_VERSION` also guards the bundle and the sign-off, so bumping it for that refuses every stored bundle; and the "schema change, not a data change" message of D-088 is not built | Before 1.0's first row in the bank: hash only the fields that are set, with defaults and level fills frozen within a major; a version per hash family in place of the global one, read before a hash is compared, so a reader can say "the recipe changed, not your data" and checks an audit-log entry under the version that wrote it; `schema_version` out of the hashed dump; the seeded draws pinned by tests, and the level-factor bootstrap on a hash the framework owns in place of pandas'. Decided by the EDS on 2026-11-24, all as proposed: the hashes and their versions in the 1.0 hardening, the pinned draws and the level-factor hash with the test hardening before the pre-release moves (M2.4). The pinned draws, the level-factor hash and a `definition.json` beside each audit-log folder (what a recipe change needs to re-key it) are built (M2.4) | EDS | `components/config.md` → Identities, "Across releases" |
-| OD-31 | **Identities:** should a stored resolved config be read as stored? Today every read of one (a run's, a registered version's) runs the load-time validators, and two of them depend on what is installed or built: `training.search_space` names against the model libraries' parameters, and `evaluation.skip_views` against the report's views. A later library pin or a renamed view could make a registered version unreadable at scoring | To settle with OD-29 before release 1.0 freezes the formats: validate on entry only, and read a stored config without the checks that depend on the installed libraries | EDS + LDS | `components/config.md`, `components/lifecycle.md` |
+| OD-31 | **Identities:** should a stored resolved config be read as stored? Today every read of one (a run's, a registered version's) runs the load-time validators, and two of them depend on what is installed or built: `training.search_space` names against the model libraries' parameters, and `evaluation.skip_views` against the report's views. A later library pin or a renamed view could make a registered version unreadable at scoring | To settle with the hashes' 1.0 hardening (D-088) before release 1.0 freezes the formats: validate on entry only, and read a stored config without the checks that depend on the installed libraries | EDS + LDS | `components/config.md`, `components/lifecycle.md` |
 
 ## Chief DS topics
 

@@ -12,11 +12,10 @@ period, so leaving a period out leaves the client in. Each pass is one
 `explode(array(struct(...)))` and one `groupBy`, whose partial aggregation collapses the exploded
 rows inside each partition, so the shuffle carries cells, not rows (the plan's spike: 15–18 s
 and a 3 MB shuffle over the six-month canonical window; a per-feature loop was 4.5× slower, so
-there is no fallback). `client_constant_shares`, `population_counts` and `window_clients` are
-the other tables, `compared_periods` picks the periods and `estimate_cells` guards `eda.bins:
-null`; `cap_levels` is the pandas side of the same level names, for a collected column. Spark
-SQL and JVM transformers only, no pandas UDF: nothing Python-side runs on the bank's executors.
-What the statistics read from the cells is `docs/components/eda.md`'s.
+there is no fallback). `client_constant_shares` and `window_clients` are the other tables. The
+level labels both sides share are `statistics/levels.py`'s. Spark SQL and JVM transformers only,
+no pandas UDF: nothing Python-side runs on the bank's executors. What the statistics read from
+the cells is `docs/components/eda.md`'s.
 """
 
 from datetime import date
@@ -26,54 +25,33 @@ import pandas as pd
 from pyspark.ml.feature import Bucketizer
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import DoubleType, FloatType
+from pyspark.sql.types import DecimalType, DoubleType, FloatType
 
-from core_modelling.config import UseCaseConfig
-from core_modelling.periods import Period, period_spec
-from core_modelling.statistics.distributions import bin_labels, level_text, quantile_edges
+from core_modelling.periods import Period
+from core_modelling.statistics.cells import CELL_COLUMNS
+from core_modelling.statistics.distributions import bin_labels, quantile_edges
+from core_modelling.statistics.levels import (
+    BLANK_LEVEL,
+    LEVEL_CAP,
+    NEW,
+    NULL_BIN,
+    OTHER,
+    POOLED_LEVEL_CAP,
+    RESERVED_BINS,
+)
 
-LEVEL_CAP = 50  # categorical levels kept per feature, by window frequency; the rest pooled
-POOLED_LEVEL_CAP = 10_000  # window levels listed per feature; past it, every level not kept pools
-MAX_CELLS = 50_000_000  # `eda.bins: null` is refused above this estimate (V3)
-OTHER = "__other__"  # a window level beyond the cap
-NEW = "__new__"  # a level unseen in the window
-NULL_BIN = "null"  # a Spark null or a NaN (N2)
-RESERVED_BINS = (NULL_BIN, OTHER, NEW)  # a real level of these names is quoted: `'null'`
-# … and so is a blank one, `''` or `' '` (N3: never trimmed); Java's `\s`, ASCII only
-BLANK_LEVEL = r"^[ \t\n\x0B\f\r]*$"
 CONSTANT_CHUNK = 50  # columns per client-constant job: one job over 139 filled the 2 GB heap
 ENCODING_FOLDS = 5  # client folds on a categorical's cells, for the cross-fitted encoding
-CELL_COLUMNS = ["feature", "period", "lagged", "fold", "bin", "bin_order", "is_null",
-                "target_bin", "n", "sum_y", "sum_y2"]  # fmt: skip
-
-
-def compared_periods(cfg: UseCaseConfig, available: list[date]) -> dict[str, list[date]]:
-    """The periods EDA compares, by group, from the periods the panel holds: `window` (inside
-    the observation window), `gap` (after it and before the validation period; none without
-    one) and `latest` (the latest period after the validation period, or after the window when
-    there is none; at most one); the validation period itself never appears. A window period
-    the panel lacks is simply absent (T19: the caller notes it)."""
-    spec, window = period_spec(cfg), cfg.time.observation_window
-    index = {period: spec.index(period) for period in sorted(available)}
-    first, last = spec.index(window.first), spec.index(window.last)
-    v = cfg.time.validation_period
-    bound = last if v is None else spec.index(v)
-    after = [period for period, i in index.items() if i > bound]
-    return {
-        "window": [period for period, i in index.items() if first <= i <= last],
-        "gap": [period for period, i in index.items() if last < i < bound],
-        "latest": after[-1:],
-    }
 
 
 def bin_edges(
-    snapshot: pd.DataFrame, kinds: dict[str, str], bins: int | None
+    snapshot: pd.DataFrame, kinds: dict[str, str], bins: int
 ) -> dict[str, np.ndarray | None]:
     """Per numeric candidate, the interior edges the `Bucketizer` splits on: `quantile_edges` of
-    the non-null values on the snapshot's eligible rows, the rows the cells count (`bins` None:
-    every distinct value its own bin), plus 0 as its own bin whenever it occurs, since the zero
-    share is read from the `= 0` cell and `quantile_edges` isolates 0 only above `1 / bins`. None
-    for a column without a non-null eligible value (every row in the null bin)."""
+    the non-null values on the snapshot's eligible rows, the rows the cells count, plus 0 as
+    its own bin whenever it occurs, since the zero share is read from the `= 0` cell and
+    `quantile_edges` isolates 0 only above `1 / bins`. None for a column without a non-null
+    eligible value (every row in the null bin)."""
     eligible = snapshot[snapshot["eligible"] == 1]
     zero = np.array([0.0, np.nextafter(0.0, np.inf)])
     edges = {}
@@ -84,7 +62,7 @@ def bin_edges(
         if values.size == 0:
             edges[name] = None
             continue
-        cut = quantile_edges(values, np.unique(values).size if bins is None else bins)
+        cut = quantile_edges(values, bins)
         edges[name] = np.unique(np.concatenate([cut, zero])) if (values == 0).any() else cut
     return edges
 
@@ -130,23 +108,6 @@ def window_levels(
     return levels, [name for name in categoricals if name in over]
 
 
-def cap_levels(values: pd.Series, max_levels: int) -> pd.Series:
-    """Each value as a level label, an ordered categorical on the same index: the `max_levels`
-    levels with the most rows (ties by label) as their text (`level_text`, so a snapshot table
-    names a level as the counts table's cells do), a real level named
-    like a reserved bin or blank quoted (`'null'`, `''`, `' '`), the rest `__other__`, null (a
-    NaN too) its own level `null` (N16); ordered by rows, then `__other__`, then `null`."""
-    text = values.dropna().map(level_text).astype(str)  # str: an empty map keeps a float dtype
-    quoted = text.isin(RESERVED_BINS) | text.str.match(BLANK_LEVEL)
-    text = text.where(~quoted, "'" + text + "'")
-    counts = text.value_counts().sort_index().sort_values(ascending=False, kind="stable")
-    kept = list(counts.index[:max_levels])
-    order = kept + ([OTHER] if len(counts) > max_levels else [])
-    order += [NULL_BIN] if values.isna().any() else []
-    labels = text.where(text.isin(kept), OTHER).reindex(values.index).fillna(NULL_BIN)
-    return pd.Series(pd.Categorical(labels, categories=order, ordered=True), index=values.index)
-
-
 def count_cells(
     rows: DataFrame,
     edges: dict[str, np.ndarray | None],
@@ -155,79 +116,22 @@ def count_cells(
     target_edges: np.ndarray | None,
     window_periods: list[date],
     spec: Period,
+    lagged: bool = False,
 ) -> pd.DataFrame:
-    """Pass 1, collected: the counts table of `rows`, one row per feature, period, fold, bin and
-    target bin (`CELL_COLUMNS`; `period` as its label, `lagged` false, `fold` null for a numeric
-    and outside the window). Every numeric of `edges` is bucketed, every categorical of `levels`
-    mapped to its level (`over_ceiling`: `window_levels`' second list), the target to its value
-    (`target_edges` None: binary) or its bucket's label, and labelled in the window periods only
-    (`target_bin` null elsewhere)."""
+    """The counts passes' one aggregation, collected with `toPandas` (cells, not rows): the counts
+    table of `rows`, one row per feature, period, fold, bin and target bin (`CELL_COLUMNS`;
+    `period` as its label, `fold` null for a numeric and outside the window). Every numeric of
+    `edges` is bucketed, every categorical of `levels` mapped to its level (`over_ceiling`:
+    `window_levels`' second list), the target to its value (`target_edges` None: binary, its bins
+    checked) or its bucket's label, and labelled in the window periods only (§4.4; `target_bin`
+    null elsewhere). One `groupBy` right after the explode, so the partial aggregation collapses
+    the rows; the labels join in pandas (`_label_cells`). Pass 1 as called; `lagged` marks
+    pass 2's cells (`count_lagged_cells`)."""
     _require_window(window_periods)
-    return _aggregate_cells(
-        rows, edges, levels, over_ceiling, target_edges, window_periods, spec, lagged=False
-    )
-
-
-def count_lagged_cells(
-    rows: DataFrame,
-    edges: dict[str, np.ndarray | None],
-    levels: dict[str, list[str]],
-    over_ceiling: list[str],
-    target_edges: np.ndarray | None,
-    window_periods: list[date],
-    spec: Period,
-) -> pd.DataFrame:
-    """Pass 2: each feature's value one period back by period index (the client's previous row
-    in `rows`, the eligible rows, counts only when its index is the current one minus one, else
-    the value is null, N11), binned on the same edges and levels and counted against the current
-    period's target as `lagged` cells of the window periods after the first: the first has no
-    previous row in `rows`, so its lagged values would all be null. A one-period window has no
-    lagged cells and is refused."""
-    _require_window(window_periods)
-    if len(window_periods) < 2:
-        raise ValueError("count_lagged_cells: a one-period window has no lagged value")
-    index = spec.spark_index(F.col("period"))
-    by_client = Window.partitionBy("unit_id").orderBy(index)
-    adjacent = F.lag(index).over(by_client) == index - 1
-    previous = [
-        F.when(adjacent, F.lag(F.col(name)).over(by_client)).alias(name)
-        for name in (*edges, *levels)
-    ]
-    window = rows.where(F.col("period").isin(window_periods))
-    after_first = F.col("period") != F.lit(min(window_periods))  # the lag is taken first
-    lagged = window.select("unit_id", "period", "target", *previous).where(after_first)
-    return _aggregate_cells(
-        lagged, edges, levels, over_ceiling, target_edges, window_periods, spec, lagged=True
-    )
-
-
-def _require_window(window_periods: list[date]) -> None:
-    """Fail loud on an empty `window_periods`: the levels and the labels come from the window."""
-    if not window_periods:
-        raise ValueError(
-            "window_periods is empty: the counts passes read the levels and the labels from the "
-            "observation window's periods (compared_periods(...)['window'])"
-        )
-
-
-def _aggregate_cells(
-    frame: DataFrame,
-    edges: dict[str, np.ndarray | None],
-    levels: dict[str, list[str]],
-    over_ceiling: list[str],
-    target_edges: np.ndarray | None,
-    window_periods: list[date],
-    spec: Period,
-    lagged: bool,
-) -> pd.DataFrame:
-    """One pass, collected with `toPandas` (cells, not rows): the label kept for the window
-    periods only (§4.4), the numerics and a binned target bucketed together, every feature's
-    cell exploded, one `groupBy` right after it (so the partial aggregation collapses the rows),
-    then the labels joined in pandas (`_label_cells`); a binary target's bins checked."""
     if not edges and not levels:
         raise ValueError("nothing to count: `edges` and `levels` name no feature")
     label = F.when(F.col("period").isin(window_periods), F.col("target"))
-    frame = frame.withColumn("target", label)
+    frame = rows.withColumn("target", label)
     splits = {name: e for name, e in edges.items() if e is not None and e.size}
     if target_edges is not None:
         splits["target"] = target_edges
@@ -266,6 +170,48 @@ def _aggregate_cells(
     if target_edges is None:
         _check_binary_bins(aggregated)
     return _label_cells(aggregated, edges, spec, lagged)
+
+
+def count_lagged_cells(
+    rows: DataFrame,
+    edges: dict[str, np.ndarray | None],
+    levels: dict[str, list[str]],
+    over_ceiling: list[str],
+    target_edges: np.ndarray | None,
+    window_periods: list[date],
+    spec: Period,
+) -> pd.DataFrame:
+    """Pass 2: each feature's value one period back by period index (the client's previous row
+    in `rows`, the eligible rows, counts only when its index is the current one minus one, else
+    the value is null, N11), binned on the same edges and levels and counted against the current
+    period's target as `lagged` cells of the window periods after the first: the first has no
+    previous row in `rows`, so its lagged values would all be null. A one-period window has no
+    lagged cells and is refused."""
+    _require_window(window_periods)
+    if len(window_periods) < 2:
+        raise ValueError("count_lagged_cells: a one-period window has no lagged value")
+    index = spec.spark_index(F.col("period"))
+    by_client = Window.partitionBy("unit_id").orderBy(index)
+    adjacent = F.lag(index).over(by_client) == index - 1
+    previous = [
+        F.when(adjacent, F.lag(F.col(name)).over(by_client)).alias(name)
+        for name in (*edges, *levels)
+    ]
+    window = rows.where(F.col("period").isin(window_periods))
+    after_first = F.col("period") != F.lit(min(window_periods))  # the lag is taken first
+    lagged = window.select("unit_id", "period", "target", *previous).where(after_first)
+    return count_cells(
+        lagged, edges, levels, over_ceiling, target_edges, window_periods, spec, lagged=True
+    )
+
+
+def _require_window(window_periods: list[date]) -> None:
+    """Fail loud on an empty `window_periods`: the levels and the labels come from the window."""
+    if not window_periods:
+        raise ValueError(
+            "window_periods is empty: the counts passes read the levels and the labels from the "
+            "observation window's periods (compared_periods(...)['window'])"
+        )
 
 
 def _bucketize(frame: DataFrame, splits: dict[str, np.ndarray]) -> DataFrame:
@@ -333,10 +279,15 @@ def _categorical_cell(
 
 
 def _level(frame: DataFrame, name: str) -> Column:
-    """A categorical's value as its bin label: a string, a float NaN null (N2), and a real level
-    named like a reserved bin (`RESERVED_BINS`) or blank (`BLANK_LEVEL`) quoted (`'null'`, `''`),
-    so every label is distinct and visible."""
-    value = _nan_as_null(frame, name).cast("string")
+    """A categorical's value as its bin label, the text `level_text` gives it in pandas: a string,
+    an integral float or decimal without its decimals (`1.0`, `3.00`: `1`, `3`), a float NaN null
+    (N2), and a real level named like a reserved bin (`RESERVED_BINS`) or blank (`BLANK_LEVEL`)
+    quoted (`'null'`, `''`), so every label is distinct and visible."""
+    column = _nan_as_null(frame, name)
+    value = column.cast("string")
+    if isinstance(frame.schema[name].dataType, FloatType | DoubleType | DecimalType):
+        whole = column.cast("bigint")
+        value = F.when(column == whole, whole.cast("string")).otherwise(value)
     quoted = F.concat(F.lit("'"), value, F.lit("'"))
     return F.when(value.isin(*RESERVED_BINS) | value.rlike(BLANK_LEVEL), quoted).otherwise(value)
 
@@ -446,43 +397,6 @@ def _constant_aggregates(name: str) -> list[Column]:
     ]
 
 
-def population_counts(
-    panel: DataFrame, cfg: UseCaseConfig, periods: dict[str, list[date]]
-) -> pd.DataFrame:
-    """The D-088 counts on the panel after the analysis filters, before any sample, collected:
-    one row per compared period, `period` (its label), `rows`, `eligible_rows`, `known_target`,
-    `positive_rows`, `positive_events` (units), `non_event_units`. The labelled counts cover the
-    eligible rows of the window periods only, null elsewhere (N10: a row with a null target is in
-    `eligible_rows` and out of `known_target`). Positive is a non-zero label, for a flag and an
-    amount alike."""
-    compared = [period for group in periods.values() for period in group]
-    eligible = F.col("eligible") == 1
-    label = F.when(eligible & F.col("period").isin(periods["window"]), F.col("target"))
-    positive = label != 0
-    unit = F.col("unit_id")
-    # One row per unit and period (read_keyed_source refuses a repeated key; the unique_keys
-    # contract), so within a period a count of rows is a count of distinct units.
-    table = (
-        panel.where(F.col("period").isin(compared))
-        .groupBy("period")
-        .agg(
-            F.count(F.lit(1)).alias("rows"),
-            F.count(F.when(eligible, True)).alias("eligible_rows"),
-            F.count(label).alias("known_target"),
-            F.count(F.when(positive, True)).alias("positive_rows"),
-            F.count(F.when(positive, unit)).alias("positive_events"),
-            F.count(F.when(label.isNotNull() & ~positive, unit)).alias("non_event_units"),
-        )
-        .orderBy("period")
-        .toPandas()
-    )
-    labelled = ["known_target", "positive_rows", "positive_events", "non_event_units"]
-    in_window = table["period"].isin(periods["window"])
-    table[labelled] = table[labelled].where(in_window).astype("Int64")  # 3042, never 3042.0
-    table["period"] = table["period"].map(period_spec(cfg).label)
-    return table
-
-
 def window_clients(rows: DataFrame, window_periods: list[date]) -> dict[str, float]:
     """The window's labelled rows and Kish's effective number of clients, `(Σ m)² / Σ m²` over
     the clients' row counts `m`, per class and in all: `event_rows`, `event_effective` (a
@@ -514,29 +428,3 @@ def window_clients(rows: DataFrame, window_periods: list[date]) -> dict[str, flo
         sizes[f"{prefix}effective"] = total**2 / squares if squares else 0.0
     sizes["event_clients"] = float(sums["event_clients"])
     return sizes
-
-
-def estimate_cells(rows: DataFrame, kinds: dict[str, str], window_periods: list[date]) -> int:
-    """The counts table's cells over both passes with `eda.bins: null`, from
-    `approx_count_distinct` over `rows`: per feature its bins (a numeric's distinct values, a
-    categorical's capped at `LEVEL_CAP` plus `OTHER` and `NEW`, each plus null) × the periods of
-    both passes (a categorical's window periods `ENCODING_FOLDS` times) × the target's distinct
-    values plus null. Above `MAX_CELLS` it fails loud naming `eda.bins` (V3); EDA calls it only
-    with `eda.bins: null`."""
-    distinct = rows.agg(
-        F.countDistinct("period").alias("__periods"),
-        *[F.approx_count_distinct(name).alias(name) for name in (*kinds, "target")],
-    ).collect()[0]
-    numeric = sum(distinct[n] + 1 for n, kind in kinds.items() if kind == "numeric")
-    categorical = sum(
-        min(distinct[n], LEVEL_CAP) + 3 for n, kind in kinds.items() if kind != "numeric"
-    )
-    periods = distinct["__periods"] + len(window_periods)
-    folded = periods + 2 * len(window_periods) * (ENCODING_FOLDS - 1)  # both passes' window
-    estimate = int((numeric * periods + categorical * folded) * (distinct["target"] + 1))
-    if estimate > MAX_CELLS:
-        raise ValueError(
-            f"eda.bins: null would give about {estimate:,} cells over both passes, above "
-            f"{MAX_CELLS:,}; set eda.bins (100 by default) or run EDA on a smaller population"
-        )
-    return estimate

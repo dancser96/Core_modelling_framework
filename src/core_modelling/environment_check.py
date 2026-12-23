@@ -1,11 +1,11 @@
 """The environment check: the first thing a data scientist runs in a new workspace (D-144).
 
 `check_environment` looks at the running session, the package, the default file system, each
-storage root, Spark's Python workers and the libraries' versions, and returns one row per check
-with what was found and what the result decides. A check that fails is a failed row carrying the
-error's message, never an exception: reporting is this module's job, so a refused write is a
-finding, not a crash. With `install` on and a library off its pin, one `pip install` of every
-pin, which inside the bank finds the provisioned libraries, not the internet. The CLI is
+storage root, each source's schema, Spark's Python workers and the libraries' versions, and
+returns one row per check with what was found and what the result decides. A check that fails is
+a failed row carrying the error's message, never an exception: reporting is this module's job, so
+a refused write is a finding, not a crash. With `install` on, one `pip install` of the libraries
+off their pin, which inside the bank finds the provisioned libraries, not the internet. The CLI is
 `python -m core_modelling check` (docs/components/environment.md → The environment check).
 """
 
@@ -22,21 +22,26 @@ from pathlib import Path
 
 import pandas as pd
 from py4j.protocol import Py4JError, Py4JJavaError
-from pyspark.errors import IllegalArgumentException, PythonException, SparkRuntimeException
+from pyspark.errors import (
+    AnalysisException,
+    IllegalArgumentException,
+    PythonException,
+    SparkRuntimeException,
+)
 from pyspark.sql import SparkSession
 
 import core_modelling
 from core_modelling import transport
 from core_modelling.environment import (
     EnvironmentConfig,
-    _setting_differences,
-    _spark_settings,
+    _running_value,
+    read_source,
     spark_path,
 )
 from core_modelling.libraries import library_version
 
 COLUMNS = ["check", "passed", "found", "decides"]
-SESSION, DEFAULT_FS, WORKERS = "session against the file", "default file system", "python workers"
+SESSION, DEFAULT_FS, WORKERS = "session", "default file system", "python workers"
 # The versions the framework was checked on: requirements.txt's pins, which an installed package
 # cannot read (tests/test_environment_check.py holds the two equal).
 CHECKED_VERSIONS = {
@@ -74,10 +79,10 @@ RESTART = (
 )
 # What the workspace refuses becomes a failed row: OSError from the transport, ImportError from a
 # library that does not import, Py4JError from the JVM, PythonException from a Python worker, and
-# the Java exceptions PySpark raises as its own classes on a Spark write (IllegalArgumentException
-# for a name service the session does not know, SparkRuntimeException). Anything else (a
-# TypeError, a wrong schema, an AnalysisException) is a bug here and is raised.
-CAPTURED_ERRORS = (IllegalArgumentException, SparkRuntimeException)
+# the Java exceptions PySpark raises as its own classes (AnalysisException for a source's path or
+# table that is not there, IllegalArgumentException for a name service the session does not know,
+# SparkRuntimeException). Anything else (a TypeError, say) is a bug here and is raised.
+CAPTURED_ERRORS = (AnalysisException, IllegalArgumentException, SparkRuntimeException)
 REPORTED_ERRORS = (OSError, ImportError, Py4JError, PythonException, *CAPTURED_ERRORS)
 
 
@@ -85,7 +90,7 @@ def check_environment(
     env: EnvironmentConfig, spark: SparkSession, install: bool = False
 ) -> pd.DataFrame:
     """One row per check (`check`, `passed`, `found`, `decides`), in the order of `CHECKS`, then
-    one per library version; with `install`, every pin is installed when one differs."""
+    one per library version; with `install`, the libraries off their pin are installed at it."""
     rows = [row for check in CHECKS for row in check(env, spark)]
     rows += _check_versions(install)
     return pd.DataFrame(rows, columns=COLUMNS)
@@ -125,19 +130,18 @@ def _message(error: Exception) -> str:
 
 
 def _check_session(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
-    """The running session's settings against the file's."""
-    failed = "the session could not be compared with the file"
-    return [_reported(SESSION, failed, _session_row, env, spark)]
+    """What the running session is; `get_spark_session` has compared it with the file."""
+    return [_reported(SESSION, "the session's settings could not be read", _session_row, spark)]
 
 
-def _session_row(env: EnvironmentConfig, spark: SparkSession) -> dict:
-    """Every setting the session runs other than the file asks, compared as `get_spark_session`
-    compares them."""
-    differences = _setting_differences(spark, _spark_settings(env.spark))
-    if differences:
-        decides = "the session is not the one the file asks for: restart it from the file"
-        return _row(SESSION, False, "; ".join(differences), decides)
-    return _row(SESSION, True, "every setting matches", "the session is the one the file asks for")
+def _session_row(spark: SparkSession) -> dict:
+    """The master, driver memory, time zone and catalog the session runs with."""
+    memory = _running_value(spark, "spark.driver.memory")
+    time_zone = spark.conf.get("spark.sql.session.timeZone")
+    catalog = spark.conf.get("spark.sql.catalogImplementation")
+    found = (f"master {spark.sparkContext.master}, driver memory {memory}, "
+             f"time zone {time_zone}, catalog {catalog}")  # fmt: skip
+    return _row(SESSION, True, found, "a source of format table is found only in a hive catalog")
 
 
 def _check_package(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
@@ -263,6 +267,22 @@ def _removal(spark: SparkSession, folder: str) -> str:
     return f"{folder} is still there after its removal" if transport.exists(spark, folder) else ""
 
 
+def _check_sources(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
+    """One row per source of the file, from its schema alone: no data row is read."""
+    failed = ("a stage that reads this source cannot run until this does; a model input is "
+              "there only once save_model_input has written it")  # fmt: skip
+    return [
+        _reported(f"source {name}", failed, _source_row, env, spark, name) for name in env.sources
+    ]
+
+
+def _source_row(env: EnvironmentConfig, spark: SparkSession, name: str) -> dict:
+    """The number of columns in the schema of the source `name`."""
+    columns = len(read_source(spark, env, name).schema)
+    decides = "the source is there; its rows are first read by the stage that uses it"
+    return _row(f"source {name}", True, f"{columns} columns", decides)
+
+
 def _check_workers(env: EnvironmentConfig, spark: SparkSession) -> list[dict]:
     """A probe on Spark's Python workers: whether `spark.python_on: executors` can score there."""
     keep_driver = "spark.python_on: executors is not usable here; keep driver"
@@ -302,13 +322,17 @@ def _describe_python() -> dict[str, str]:
 
 def _check_versions(install: bool) -> list[dict]:
     """Each library's installed version beside the version the framework was checked on; with
-    `install`, when any library is off its pin, one pip install of every pin, since installing
-    one alone may move another, and the rows from the versions read after it."""
+    `install`, one pip install of the libraries off their pin and their rows from the versions
+    read after it. `--no-deps`, so that pip leaves the others alone: inside the bank it cannot
+    see the provisioned xgboost and would install another over it."""
     rows = [_version_check(library, pin) for library, pin in CHECKED_VERSIONS.items()]
-    if not install or all(row["passed"] for row in rows):
+    off_pin = [
+        library for library, row in zip(CHECKED_VERSIONS, rows, strict=True) if not row["passed"]
+    ]
+    if not install or not off_pin:
         return rows
-    pins = [f"{library}=={pin}" for library, pin in CHECKED_VERSIONS.items()]
-    pip = _run_python("-m", "pip", "install", "--no-input", *pins)
+    pins = [f"{library}=={CHECKED_VERSIONS[library]}" for library in off_pin]
+    pip = _run_python("-m", "pip", "install", "--no-input", "--no-deps", *pins)
     if pip.returncode != 0:
         found = f"pip install failed: {_last_line(pip)}"
         failed = "ask the platform team for the pins"
@@ -318,7 +342,7 @@ def _check_versions(install: bool) -> list[dict]:
             else _row(row["check"], False, f"was {row['found']}; {found}", failed)
             for row in rows
         ]
-    return _rows_after_install(rows, _run_python("-c", READ_VERSIONS, *CHECKED_VERSIONS))
+    return _rows_after_install(rows, _run_python("-c", READ_VERSIONS, *off_pin))
 
 
 def _version_check(library: str, pin: str) -> dict:
@@ -337,21 +361,21 @@ def _version_row(library: str, pin: str, other: str) -> dict:
 
 
 def _rows_after_install(rows: list[dict], read: subprocess.CompletedProcess) -> list[dict]:
-    """The version rows after a good pip install, from `read`, a fresh interpreter's versions (this
-    one keeps the modules it imported): a library off its pin, still or moved by the install, is a
-    failed row; one now at its pin stays failed until the kernel restarts; the rest stay."""
+    """The version rows after a good pip install, from `read`, a fresh interpreter's versions of
+    the installed libraries (this one keeps the modules it imported): a library still off its pin
+    is a failed row; one now at its pin stays failed until the kernel restarts; the rest stay."""
     if read.returncode == 0:
         versions = json.loads(read.stdout.strip().splitlines()[-1])
     else:
         versions = dict.fromkeys(CHECKED_VERSIONS, f"unreadable ({_last_line(read)})")
     after = []
     for row, (library, pin) in zip(rows, CHECKED_VERSIONS.items(), strict=True):
-        now = versions[library]
-        if now != pin:
-            failed = f"{library} is not at {pin} after pip install: ask the platform team for it"
-            after.append(_row(row["check"], False, f"was {row['found']}; now {now}", failed))
-        elif row["passed"]:
+        if row["passed"]:
             after.append(row)
+        elif versions[library] != pin:
+            found = f"was {row['found']}; now {versions[library]}"
+            failed = f"{library} is not at {pin} after pip install: ask the platform team for it"
+            after.append(_row(row["check"], False, found, failed))
         else:
             found = f"{pin} after pip install; was {row['found']}"
             after.append(_row(row["check"], False, found, RESTART))
@@ -391,5 +415,6 @@ CHECKS: list[Callable[[EnvironmentConfig, SparkSession], list[dict]]] = [
     _check_package,
     _check_default_file_system,
     _check_roots,
+    _check_sources,
     _check_workers,
 ]

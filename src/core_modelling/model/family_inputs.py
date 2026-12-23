@@ -12,8 +12,8 @@ import pandas as pd
 
 DIRECTIONS = {"increasing": 1, "decreasing": -1}
 # A class weight makes a model believe positives are more common than they are, and the
-# calibration undoes only the declared sampling: the config refuses these names, and no
-# family takes one either, whatever its estimator lists. Compared as given: the libraries are
+# calibration undoes only the declared sampling: no family takes one, whatever its
+# estimator lists, and the config refuses what no family takes. Compared as given: the libraries are
 # case-sensitive, so a mixed-case name is outside every allowed set anyway.
 REWEIGHTING_PARAMS = (
     "scale_pos_weight",  # LightGBM, XGBoost, CatBoost
@@ -24,8 +24,16 @@ REWEIGHTING_PARAMS = (
     "class_weights",  # CatBoost
     "auto_class_weights",  # CatBoost
 )
-# Parameters that hold one entry per feature, in the encoder's order
-POSITIONAL_PARAMS = ("monotone_constraints", "feature_types")
+# Names that address columns by position. The selection rules and drop and refit fit frames of
+# fewer columns, where a position would name another column without a word.
+COLUMN_POSITION_PARAMS = (
+    "interaction_constraints",  # XGBoost
+    "feature_weights",  # XGBoost, CatBoost
+    "ignored_features",  # CatBoost, and the three below
+    "first_feature_use_penalties",
+    "per_object_feature_penalties",
+    "per_float_feature_quantization",
+)
 
 
 def objective_params(family: str, task: str, objective: str, objectives: dict) -> dict:
@@ -82,8 +90,9 @@ def monotone_directions(family: str, encoder: dict, monotone: dict[str, str]) ->
 
 def allowed_params(estimator_params: set[str], extras: tuple[str, ...]) -> frozenset[str]:
     """The parameter names a family takes: its estimator's own and the named extras, never a
-    class weight."""
-    return frozenset((estimator_params | set(extras)) - set(REWEIGHTING_PARAMS))
+    class weight or a column position."""
+    refused = {*REWEIGHTING_PARAMS, *COLUMN_POSITION_PARAMS}
+    return frozenset((estimator_params | set(extras)) - refused)
 
 
 def check_known_params(family: str, params: dict, allowed: frozenset[str]) -> None:
@@ -105,22 +114,6 @@ def check_known_params(family: str, params: dict, allowed: frozenset[str]) -> No
         "really wanted goes into `EXTRA_PARAMS` of its family module (`lgbm_family.py`, "
         "`xgb_family.py` or `catboost_family.py`)"
     )
-
-
-def check_vector_lengths(family: str, params: dict, X: pd.DataFrame) -> None:
-    """Fail unless every positional vector in `params` (a monotone constraint string,
-    XGBoost's feature types) holds one entry per column of `X`: XGBoost and CatBoost take a
-    short vector without a word. The backstop inside `fit` when `check_order` was not run."""
-    for name in POSITIONAL_PARAMS:
-        if name not in params:
-            continue
-        value = params[name]
-        length = len(value.strip("()").split(",")) if isinstance(value, str) else len(value)
-        if length != X.shape[1]:
-            raise ValueError(
-                f"{family}: `{name}` holds {length} entries for a frame of {X.shape[1]} "
-                "columns; it is built in the encoder's order for the encoded frame"
-            )
 
 
 def check_order(X: pd.DataFrame, encoder: dict) -> None:

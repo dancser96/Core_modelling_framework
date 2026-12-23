@@ -1,14 +1,12 @@
 """The model results report's own core and extended views: the metrics, the curves and the
-calibration, the strata, Training's sign-off and search, the thresholds and validation on test
-clients only (docs/components/reporting.md "The model results report"); the summary is
-`views/summary.py`'s.
+calibration, the strata, Training's sign-off and search, and the thresholds
+(docs/components/reporting.md "The model results report"); the summary is `views/summary.py`'s.
 
 Each view is `(tables, meta, resolved) -> list` of blocks, read from Evaluation's stored tables,
 its meta (`evaluation.json`) and the resolved config only; views 12 and 13 read Training's
-`signoff` and `trials`, which `run_evaluation` stores among Evaluation's tables as
-`run_artifacts.TRAINING_SIGNOFF` and `TRAINING_TRIALS`. A value prints with its
-client-bootstrap interval in one cell (`interval_text`), a reason where a cell is not available,
-and a row below `strata.min_events` greyed, never hidden. The explanation views are
+`signoff` and `trials`, which come beside them (`run_artifacts.REPORT_TABLES`). A value prints
+with its client-bootstrap interval in one cell (`interval_text`), a reason where a cell is not
+available, and a row below `strata.min_events` greyed, never hidden. The explanation views are
 `views/importance.py`'s and `views/explain.py`'s; the compatibility table and the page are
 `report.py`'s.
 """
@@ -25,6 +23,7 @@ from core_modelling.evaluation.metrics.tables import (
     metric_key,
     pooled_metrics,
 )
+from core_modelling.reporting.card import NOT_AVAILABLE
 from core_modelling.reporting.formats import COUNT, SHARE, plain_number
 from core_modelling.reporting.html import paragraph, style_table
 from core_modelling.reporting.model_charts import (
@@ -41,7 +40,7 @@ from core_modelling.reporting.training_views import (
     search_table,
     signoff_view,
 )
-from core_modelling.run_artifacts import SECTIONS, TRAINING_SIGNOFF, TRAINING_TRIALS
+from core_modelling.run_artifacts import SECTIONS
 from core_modelling.statistics.metrics import curve_at_depths
 from core_modelling.statistics.score_cells import MEAN, PARTS, POOLED
 from core_modelling.tasks import TASK_SPECS
@@ -52,7 +51,7 @@ HIDDEN_METRICS = ("mean_score", "mean_target")  # the baselines' inputs, not met
 # The abbreviations a displayed header spells out; the stored tables keep the keys
 METRIC_NAMES = {"ap": "average precision", "roc_auc": "area under the ROC curve",
                 "rmse": "root mean squared error", "mae": "mean absolute error",
-                "r2": "R squared"}  # fmt: skip
+                "r2": "R squared", "mean_prediction": "mean prediction"}  # fmt: skip
 REFERENCES = {"roc_auc": 0.5, "concordance": 0.5}  # read around chance: the data's span
 SUPPORT_FORMATS = {"rows": COUNT, "events": COUNT}
 # The calibration chart per task: a function of `reporting/`, so it stays out of
@@ -126,20 +125,22 @@ def wide_metrics(rows: pd.DataFrame, index: list[str]) -> tuple[pd.DataFrame, pd
 
 
 def _shown_parts(table: pd.DataFrame) -> pd.DataFrame:
-    """The rows of `PARTS` (test and validation); validation on test clients only has its own
-    view."""
+    """The rows of `PARTS` (test and validation); validation on test clients only is shown in
+    the metrics view's table alone."""
     return table.loc[table["part"].isin(PARTS)].reset_index(drop=True)
 
 
 def _period_rows(plain: pd.DataFrame) -> pd.DataFrame:
-    """The plain metric rows of `PARTS` in the metrics view's order: each part's periods in time
-    order (validation's one period after test's), then test pooled, then the periods' mean last.
-    Validation's pooled row repeats its one period and is left out."""
-    rows = _shown_parts(plain)
+    """The plain metric rows in the metrics view's order: each part's periods in time order
+    (validation's one period after test's, then the same period on its test-split clients only),
+    then test pooled, then the periods' mean last. Validation's pooled rows repeat its one
+    period and are left out."""
+    parts = (*PARTS, VALIDATION_TEST_CLIENTS)
+    rows = plain.loc[plain["part"].isin(parts)].reset_index(drop=True)
     rows = rows.loc[~((rows["part"] != PARTS[0]) & (rows["period"] == POOLED))]
     keys = pd.DataFrame({
         "scope": rows["period"].map({POOLED: 1, MEAN: 2}).fillna(0),
-        "part": rows["part"].map({part: i for i, part in enumerate(PARTS)}),
+        "part": rows["part"].map({part: i for i, part in enumerate(parts)}),
         "period": rows["period"],
     })  # fmt: skip
     order = keys.sort_values(["scope", "part", "period"], kind="stable").index
@@ -148,16 +149,27 @@ def _period_rows(plain: pd.DataFrame) -> pd.DataFrame:
 
 def metrics_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 2: the headline metric by period, then every metric per part and period with its
-    interval, the validation period beside the window's, test pooled, the periods' mean last. A
-    period below `strata.min_events` is greyed."""
+    interval: the window's periods, the validation period on all of its clients and on its
+    test-split clients only, test pooled, the periods' mean last. A period below
+    `strata.min_events` is greyed. A headline metric the run cannot give (`meta["unavailable"]`)
+    shows its reason in the chart's place."""
     plain = tables["metrics"].loc[tables["metrics"]["stratum"].isna()]  # rows without a stratum
     rows = labelled_metrics(_period_rows(plain), meta["row_loss"])
     table, short_rows = wide_metrics(rows, ["part", "period"])
-    caption = f"Every metric per period, value (interval); greyed: {few_events(resolved)}"
+    caption = (
+        f"Every metric per period, value (interval); greyed: {few_events(resolved)}. "
+        f"{VALIDATION_TEST_CLIENTS}: the validation period on its test-split clients only, since "
+        "a train client's earlier periods were fitted on"
+    )
+    shown = style_table(table, SUPPORT_FORMATS, greyed=short_rows, caption=caption)
+    reason = meta["unavailable"].get(resolved.decision.metric)
+    if reason is not None:
+        return [paragraph(f"{NOT_AVAILABLE.capitalize()}: {reason}."), shown]
     key = metric_key(resolved, resolved.decision.metric)
     timed = _shown_parts(plain).loc[lambda df: (df["metric"] == key) & (df["period"] != MEAN)]
+    timed = labelled_metrics(timed, meta["row_loss"])
     lines = metric_lines(timed, from_zero=key not in REFERENCES, reference=REFERENCES.get(key))
-    return [lines, style_table(table, SUPPORT_FORMATS, greyed=short_rows, caption=caption)]
+    return [lines, shown]
 
 
 def curves_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
@@ -290,7 +302,7 @@ def strata_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseCo
 def sign_off_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 12: Training's sign-off view, train-only: the final list by out-of-fold contribution,
     the held and the excluded features with their reasons, the wrong-sign warnings."""
-    view = signoff_view(tables[TRAINING_SIGNOFF], None)
+    view = signoff_view(tables["signoff"], None)
     note = paragraph("Train-only evidence: the contributions are out of fold on train clients. "
                      "A person signs off this list before the model is registered.")  # fmt: skip
     sections = [view["sections"][section] for section in SECTIONS]
@@ -300,7 +312,7 @@ def sign_off_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCase
 def search_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
     """View 13: the best fold metric so far against cumulative seconds per family, the search
     per family, and Training's seconds per step."""
-    metric, trials = resolved.decision.metric, tables[TRAINING_TRIALS]
+    metric, trials = resolved.decision.metric, tables["trials"]
     seconds = meta["training_seconds"]
     steps = pd.DataFrame({"step": list(seconds), "seconds": list(seconds.values())})
     return [
@@ -331,21 +343,8 @@ def thresholds_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCa
     depths = ", ".join(f"{depth:.0%}" for depth in CAPTURE_DEPTHS)
     caption = (
         f"The rows at or above each score threshold, taken where the list first reaches {depths} "
-        f"of the part; target: the {spec['capture_noun']} captured"
+        f"of the part; target: the {spec['capture_noun']} captured. The numbers differ from the "
+        "capture view's at the same depth: this list takes everyone above one score threshold "
+        "over the whole part, the capture view the top share inside each period"
     )
     return [style_table(rows[columns], formats, caption=caption)]
-
-
-def validation_clients_view(
-    tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig
-) -> list:
-    """View 17: the validation period's metrics on its test-split clients only, beside all of
-    its clients: unseen clients and an unseen period."""
-    pooled = pooled_metrics(tables["metrics"])
-    rows = pooled.loc[pooled["part"].isin(["validation", VALIDATION_TEST_CLIENTS])]
-    table, short_rows = wide_metrics(labelled_metrics(rows, meta["row_loss"]), ["part"])
-    caption = (
-        "The validation period, all of its clients and its test-split clients only, value "
-        "(interval); a train client's earlier periods were fitted on"
-    )
-    return [style_table(table, SUPPORT_FORMATS, greyed=short_rows, caption=caption)]

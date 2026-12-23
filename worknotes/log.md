@@ -2,6 +2,154 @@
 Verbose trail behind `worknotes/sync.md`, newest first. Updates on the same topic from the same or
 neighbouring days share one entry, each keeping its date. Template and rules: `worknotes/README.md`.
 
+### 2026-12-22 — The full audit before the move: the plan is written, nothing is changed
+- **What was asked.** A full independent audit (bugs and workflows, over-engineering, the
+  design, the docs), with a plan of majors and minors before any change, so that the EDS only
+  says which items are a go.
+- **What ran.** 26 read-only agents (22 on Opus, 3 on Sonnet, the ML-correctness audit on
+  Fable), 383 numbered findings and two scripted lists. The main thread verified the S1 claims
+  and ran the whole flow in a clean sandbox: nine notebooks, the CLI's decisions and sign-off,
+  register and scoring, all passing.
+- **Verdict.** No wrong statistic, no §4 invariant broken on the default path, the four
+  families score identically after a save and load, the code matches the bank's pins. Three S1:
+  the first stage's save of the model input stops `run` when use cases share a saved table
+  (M-1); EDA stops on a regression target whose mean is not positive (EDA-01); the Spark session
+  never asks for the Hive catalog (M-3 a, which only the bank can settle).
+- **The plan** (a working file, deleted at the audit's close on 2026-12-23): twenty majors (M-1 to M-20) with score, default,
+  routing and tokens; about 75 code minors and the doc corrections, by area; what is not
+  proposed; questions Q942 to Q960 with defaults; the execution order. Three sets: A, what has
+  to be in the version moved in (about 7.5M tokens); B, design cuts that are cheapest before
+  the move (1.8M); C, what can follow (about 10M, 6M of it the docs' bulk). The evidence per
+  id was in the findings files, deleted with the plan.
+- **The EDS's first answers (2026-12-22),** word for word with their outcomes in
+  `worknotes/audit/answers.md`; the plan carries them.
+  - Decided: M-11 a to d go; the time budget goes (M-10 g); drop and refit stays as the cluster
+    level behind one setting, ten refits at most (M-13); the short template is not cut (M-6 c);
+    in the synthetic package only `REVIEW.md` goes (M-19 b to e not taken); the tests are
+    called normal, no longer light (D-014 follows with the execution); `worknotes/` stays out
+    of the zip and what Claude-aided development needs travels.
+  - Defaults taken: Q942 to Q945, Q948, Q953, Q954, Q957 to Q960.
+  - Open: Q947 and Q951 (explained and asked again) and Q961 to Q965; M-10 a, M-10 b and M-14
+    wait for the EDS's word after the explanations of what each loses.
+  - Found while answering: the `thresholds` view is the list under one fixed score threshold,
+    not a second method for the capture view's numbers, so the plan now keeps it (Q964). On
+    run r008 only the four largest clusters show a measurable loss rise in drop and refit, and
+    the rule in use missed the largest of them.
+- **The EDS's second answers and the go (2026-12-22),** word for word in `answers.md`, round 2.
+  - Sets A, B and C and every minor are a go, to be executed lean (targeted tests, one full
+    suite at the close).
+  - Differing from the defaults: M-12 option A is built now, with the tidy; M-10 a is not taken
+    (the warnings of reinference stay, so reinference stays); a cluster is significant from a
+    1% share; no names list for the zip for now.
+  - Defaults: drop and refit on at 10 clusters, `0` or `null` off; the left-out fields join the
+    short template; the `thresholds` view stays. The Claude inside the bank offers Opus and
+    Sonnet.
+- **Execution, wave 0 (2026-12-22).** The reviewers run no test that starts Spark, the
+  `compat-guardian` names a hash or format change once a zip has moved in, the agents' no-op
+  `autoCompactWindow` line is gone (M-20 a to c). `00_synthetic_data.ipynb` is back in
+  `notebooks/review/` (the two copies were identical). Both synthetic datasets are regenerated
+  (M-19 a). The design of M-12 A (now in `docs/components/audit_log.md`): the held set is Feature
+  Checks' stored findings less the keeps, the compared periods live in one small file per data
+  definition, and old logs are not read.
+- **Execution, waves 1 to 4: the code (2026-12-22).** One workflow per wave, builders on Opus
+  with one `code-reviewer` per chain and a fixer for its must and should findings; about 9.5M
+  subagent tokens.
+  - Wave 1: M-12 A with its tests and notebooks, M-1, M-5, M-3 (a to d, g to i), M-14 part 1
+    (fifteen views), the environment and flow fixes, the EDA and view minors.
+  - Wave 2: M-7 (`copy_decisions`), M-6, M-8 (a, c, e to g, j to l), M-10 (b to e, g: the level
+    fills nothing and `config/levels.py` is gone), M-13 (`training.drop_refit_clusters`, a 1%
+    share), M-15, the Feature Checks and training minors. The data-definition hash and every
+    model hash moved.
+  - Wave 3: M-4 (baseline columns leave the feature set, same-rows comparison), M-14 part 2
+    (no full html card), M-11 a to d (the module moves), M-8 d, h, i, M-20 d to g, the pins
+    (`EXAMPLE_PINS`, `STORED_FORMATS`). One real bug found by a failing test and fixed:
+    `_apply_set` crashed on an empty `housekeeping`.
+  - Wave 4: M-9's five rows, the dead-code sweep, M-18 a to c; the `silent-failure-hunter`
+    on the whole diff: approve, no must, no should.
+  - Not taken: M-8 b (`lineage` stays in the target-spec hash, sorted), M-18 e. Parallel
+    chains with strict file ownership left the tree broken across their borders twice; from
+    wave 3 a chain owns a topic and an integration builder closes the borders.
+- **Checks on the finished code (2026-12-22/23).** The full suite: 1,683 passed in 25:47; the
+  15 slow tests: passed in 16:45; `ruff check src tests`: clean; the run from a clean folder (a use case made by `init`, the
+  example config, its own data root): the environment check and the notebooks 01 to 07 ran
+  through, with a sign-off and `register` between them, in about five minutes. The slowest
+  fixtures (M-18 d):
+  `test_modelling_acceptance`'s set-ups at 328 s and 88 s, `test_card` at 139 s.
+- **Execution, wave 5: the docs (2026-12-22/23).** On the main thread: the component-doc
+  template with absolute caps (40 / 120 / about 600 lines); `CLAUDE.md` without its repeats
+  (534 → 468 lines; the update triggers and the doc-creation rules now live in the `doc-sync`
+  skill, the doc map is `docs/README.md` §1, the review agents are named once in §1 step 3);
+  the decision rows (D-014, D-088, D-125, D-134 rewritten; twelve more edited); `UPDATES.md`
+  (223 → 113 lines); the roadmap (476 → 382; OD-29 folded into D-088). Eleven `doc-writer`s
+  and a notebook-text builder took the component docs, the guides and the READMEs: the wrong
+  facts, the code changes sorted by doc (the builders' notes, deleted at the close) and the cut
+  to the caps in one pass each; `config.md` split off `components/audit_log.md`.
+- **Kept against a finding.** The three "information item" rows of the roadmap's Chief DS
+  topics (DOCST-17 asked to delete them): they are still to be raised.
+- **The close (2026-12-23).**
+  - The two final audits on the finished code: ML correctness "safe", no blocking issue, three
+    invariants weakened; compatibility "no must". Built from them: `copy_decisions` refuses
+    when this config's validation period was compared under the source definition and
+    otherwise carries the source's compared periods over; a `compared_periods.json` or a
+    Feature Checks result of another format number is refused or read as holding nothing; an
+    audit-log entry without its format number is refused; Training warns about Feature Checks
+    steps that were off (`feature_checks_steps_off`); the upstream-label note reaches
+    Evaluation's warnings and the card (`upstream_labels_unchecked`); a registered record
+    names its findings' format number (`findings_schema_version`). Declined, with reasons:
+    `worknotes/audit/review_guide.md` → section 3.
+  - The docs after the wave: the decision log trimmed (19 rows; D-009 merged into D-141 (e)),
+    `training.md` cut to 661 lines, and a fact check of the rewritten component docs and bank
+    guides against the code: 57 wrong or misleading statements, each verified and corrected.
+    Two of them were texts users see: the contract's null callout counted "the target
+    source's rows" where the code counts the spine's, and `eda.bins` still offered `null`.
+  - Checks after the last code edit: the full suite, 1,689 passed in 25:29; `ruff check src
+    tests synthetic` clean; 869 links and 297 anchors resolve. The slow tests (15 passed) ran
+    before the close fixes, which touch none of their paths.
+  - Tokens, 2026-12-22 and 23, at list prices as a common unit: $331; Fable 28% (the main
+    thread and two ML audits), Opus 69%, Sonnet 3%.
+- **State.** Built, reviewed and checked; nothing is committed. The EDS's review starts from
+  `worknotes/audit/review_guide.md`; the open questions are Q966 to Q970 in the report.
+- **The analysis of causes (2026-12-23, the EDS asked).** Section 6 of the review guide: why
+  the audit found what it found (a property held where a test or a script checked it, and
+  drifted where only a rule asked for it), where the main thread and the EDS each were wrong,
+  and eight proposals for the workflow.
+- **Round 3 (2026-12-23): the EDS's answers to Q966 to Q971** (word for word in
+  `worknotes/audit/answers.md`). M2.4 is closed; no zip of 0.8.0 was used, so the version
+  stands; the EDS commits; the vendored `claude-md-improver` skill is deleted.
+  - **All eight workflow proposals are adopted and built** (on point 3: the price informs, it
+    rarely decides against a good change). `CLAUDE.md` (480 lines, now its cap): a major step
+    ends in a clean-folder run and a whole-component read per touched component; a plan
+    carries a budget; a reviewer marks each finding likely or unlikely and names what can go;
+    a new stored key gets its pin in the same step; Levels 2 and 3 of a component doc are
+    written at a major step's end from the code. New: `tests/clean_folder_run.py` and
+    `.claude/scripts/check_docs.py` with `check_docs_known.txt` (117 accepted hits; it found
+    one wrong config path in `modelling_faq.md`, corrected). Changed: the agents
+    `code-reviewer`, `silent-failure-hunter`, `compat-guardian`; the skills `holistic-review`,
+    `simplicity-review`, `doc-sync`, `delegation` (the "25–30%" figure restored);
+    `/revise-claude-md`.
+  - **The takeaway scan before the audit files go** (two agents): about 40 items no tracked
+    doc held. They are now in `docs/roadmap.md` → Backlog ("Kept against the audit of
+    2026-12-22"), `docs/context/lessons.md` → Build-process lessons (the causes and the two
+    audits compared), `audit_log.md`, `training.md`, `dataset.md`, `feature_checks.md`,
+    `eda.md`, `monitoring.md`, D-136 and the `delegation` skill. The audit files stay until
+    the EDS's word. The findings files hold 374 numbered findings, not the plan's 383.
+  - **Open:** Q972 (pointers to the reviewing agent back in §2 and §4?), Q973 (delete the
+    audit files now?), Q974 (two sentences on the bank's process that travel in the zip).
+- **The clean-folder run, in its final form, passes** (2026-12-23): 478 s end to end, exit 0, on
+  the `dev` dataset. Its first version failed at its last step, by the script's own fault: it
+  saved the second use case alone onto the model input both examples share, which Target
+  Factory refuses with a message that names the way out (`run a.yml b.yml`). The second pass
+  is now one `run` with both configs: the first one's second run, the new one's first.
+- **The audit is closed (2026-12-23, the EDS's word).** Round 4, word for word in
+  `worknotes/audit/answers.md`: no pointer back in §2 and §4 of `CLAUDE.md` (Q972); the
+  audit's working files are deleted (Q973: the plan, the findings, the builders' notes and the
+  design note of the audit log; they were never committed); the two sentences on the bank's
+  process stay in the zip (Q974). The review guide and the answers stay until the EDS says
+  otherwise. Nothing is committed: the EDS commits.
+- **Seen on the way.** The working tree holds an uncommitted move of `00_synthetic_data.ipynb`
+  to `notebooks/`, where `init` copies it into every use case (Q942). `/bank-zip`'s names list
+  `conf/local/names_scan.txt` does not exist, so no zip has been scanned for a name (Q947).
+
 ### 2026-12-22 — The pre-move round closed: the answers, the review notebooks moved, worknotes cleared
 - **The EDS's answers (Q936 to Q941), verbatim**, each after its question and default.
   - Q936 (a run trained by another major or minor number of the framework is passed over by
@@ -63,7 +211,7 @@ neighbouring days share one entry, each keeping its date. Template and rules: `w
   the unchanged config and names `baselines` when they are edited. The `ml-correctness-auditor`
   was not run on it: nothing is fitted, selected or read from data.
 - Still open: the sign-off and `register` of `r008` (the EDS's); the sync page
-  is still the one of 2026-11-20 (`/brief` refreshes it); nothing of 0.8.0 is committed.
+  is still the one of 2026-11-20 (`/brief` refreshes it); 0.8.0 was committed afterwards (`b8d470d`).
 
 ### 2026-12-21 — The LDS's review notes (up to Evaluation, before M2.4), checked against 0.7.0
 - **Scope.** The LDS ran the notebooks up to Evaluation on the version before M2.4, so the sync

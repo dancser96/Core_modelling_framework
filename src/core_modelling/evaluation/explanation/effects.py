@@ -1,6 +1,6 @@
 """The effect features and the effects table: the model's mean contribution per EDA group beside
 EDA's lift by the same groups (docs/components/evaluation.md "The explanation tables"; drawn by
-the model results report's view 10 and the effect features' partial dependence by view 16,
+the model results report's view 10 and the effect features' partial dependence by view 15,
 both in `views/explain.py`).
 
 `effect_features` names the features the effect views draw, from the per-run ledger and EDA's
@@ -31,12 +31,13 @@ left for the review.
 import numpy as np
 import pandas as pd
 
-from core_modelling.dataset.counts import OTHER, cap_levels
 from core_modelling.reporting.charts import NULL_LABEL
-from core_modelling.reporting.explain_charts import MEAN_COLUMNS, MIN_GROUP_ROWS, group_means
+from core_modelling.reporting.explain_charts import MEAN_COLUMNS
 from core_modelling.run_artifacts import sample_contributions
 from core_modelling.statistics.cells import group_of_bins
 from core_modelling.statistics.distributions import bin_labels, bin_orders
+from core_modelling.statistics.intervals import t_interval
+from core_modelling.statistics.levels import OTHER, cap_levels
 
 EFFECTS = "effects"  # the table's name among Evaluation's tables
 TOP_EFFECTS, MAX_EFFECTS = 10, 20  # the effect features (`effect_features`)
@@ -44,6 +45,7 @@ EFFECT_COLUMNS = ["feature", "kind", "group", "group_order", *MEAN_COLUMNS, "eda
                   "lift", "lift_low", "lift_high", "support", "insufficient", "left_out_null",
                   "left_out_level", "unavailable", "agreeing_share", "opposing_share",
                   "against_eda"]  # fmt: skip
+MIN_GROUP_ROWS = 20  # sample rows below which a group's mean contribution is greyed
 NOT_KEY = "not one of EDA's key features"
 NO_BASE = "EDA's base is not positive, so no lift exists"
 
@@ -149,6 +151,25 @@ def _eda_groups(name: str, bins: pd.DataFrame, levels: pd.DataFrame) -> pd.DataF
     if all(len(table) for table in found):
         raise ValueError(f"{name} has rows in both EDA's bins and levels")
     return pd.concat(found, ignore_index=True)
+
+
+def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -> pd.DataFrame:
+    """The mean contribution per group with its 95% t interval, one row per group of `order`
+    (a group without a sampled row keeps its row, empty): `group, estimate, low, high, support`
+    (the sampled rows) and `insufficient` below `MIN_GROUP_ROWS`. Receives one row per sampled
+    row, `groups` holding each row's group label."""
+    by = contributions.groupby(groups.to_numpy())
+    table = pd.DataFrame({"estimate": by.mean(), "sd": by.std(), "support": by.size()})
+    table = table.reindex(order).rename_axis("group").reset_index()
+    table["support"] = table["support"].fillna(0)
+    table[["low", "high"]] = np.nan
+    known = table["support"] >= 2
+    if known.any():
+        low, high = t_interval(table.loc[known, "estimate"], table.loc[known, "sd"],
+                               table.loc[known, "support"])  # fmt: skip
+        table.loc[known, "low"], table.loc[known, "high"] = low, high
+    table["insufficient"] = table["support"] < MIN_GROUP_ROWS
+    return table
 
 
 def eda_opposition(rows: pd.DataFrame) -> tuple[float, float]:

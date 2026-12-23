@@ -205,7 +205,8 @@ def compare_with_training(batch: dict, record: dict) -> list[dict]:
     feature's `null_share` and `unseen_share` (one null on both sides, a numeric's unseen share,
     is left out), each source's one-period `matched_share` and the `eligible_rows` against the
     window's per-period `[min, max]` (the reference holds both as `{period label: value}`, a
-    source's shares under its name), and the `mean_score` against `target_mean`. The move is
+    source's shares under its name; its periods without a match are left out), and the
+    `mean_score` against `target_mean`. The move is
     non-negative and reads as a share of the scale: a share's absolute difference; a matched
     share's absolute distance outside its range (0 inside); the rows' distance outside the
     range relative to its nearer end (0 inside); the mean's absolute difference relative to the
@@ -254,10 +255,13 @@ def _share_row(measure: str, name: str, value: float | None, trained: float | No
 def _matched_row(source: str, share: float, trained: dict[str, float]) -> dict:
     """A source's matched share of the batch's one period against the window's shares per
     period as `[min, max]`; the move the absolute distance outside that range, 0 inside it.
-    Fail loud on a source with no period in the reference."""
+    A period in which the source matched nothing (it may lack one) is left out of the range,
+    which is `[0, 0]` when there is no other. Fail loud on a source with no period in the
+    reference."""
     if not trained:
         raise ValueError(f"the reference holds no period's matched_share of {source}")
-    low, high = min(trained.values()), max(trained.values())
+    matched = [value for value in trained.values() if value > 0] or [0.0]
+    low, high = min(matched), max(matched)
     return {"measure": "matched_share", "name": source, "batch": share, "training": [low, high],
             "move": max(low - share, share - high, 0.0)}  # fmt: skip
 

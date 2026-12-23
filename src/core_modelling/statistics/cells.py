@@ -29,6 +29,10 @@ ZERO_LABELS = (
 )
 BIN_KEYS = ["bin", "bin_order", "is_null", "target_bin"]
 
+# the counts table's columns, one row per cell (`eda/counts.py`; Training builds the same)
+CELL_COLUMNS = ["feature", "period", "lagged", "fold", "bin", "bin_order", "is_null",
+                "target_bin", "n", "sum_y", "sum_y2"]  # fmt: skip
+
 
 def pool_periods(cells: pd.DataFrame, periods: list[str], lagged: bool = False) -> pd.DataFrame:
     """One feature's current (or `lagged`) cells over `periods`, summed over the periods and
@@ -65,7 +69,7 @@ def two_way_table(cells: pd.DataFrame) -> np.ndarray:
 
 def target_shares(cells: pd.DataFrame) -> np.ndarray:
     """The labelled non-null rows' share in each target bin: `two_way_table`'s column sums over
-    their total, without the dense table (`eda.bins: null` can mean many bins on both sides)."""
+    their total, without the dense table."""
     labelled = _labelled(cells, "target_shares")
     counts = labelled.loc[~labelled["is_null"]].groupby("target_bin")["n"].sum()
     return (counts / counts.sum()).to_numpy(dtype=float)

@@ -14,10 +14,11 @@ Z_95 = float(stats.norm.ppf(0.975))  # 1.95996…, the quantile scipy's interval
 
 
 def wilson_interval(
-    k: float | np.ndarray, n: float | np.ndarray, z: float = Z_95
+    k: float | np.ndarray, n: float | np.ndarray
 ) -> tuple[float | np.ndarray, float | np.ndarray]:
-    """The Wilson score interval of the share `k / n`,
-    `(k + z²/2 ± z·√(k(n − k)/n + z²/4)) / (n + z²)`, clipped to [0, 1]."""
+    """The 95% Wilson score interval of the share `k / n`,
+    `(k + z²/2 ± z·√(k(n − k)/n + z²/4)) / (n + z²)` with `z = Z_95`, clipped to [0, 1]."""
+    z = Z_95
     k, n = np.asarray(k, dtype=float), np.asarray(n, dtype=float)
     if (n <= 0).any() or (k < 0).any() or (k > n).any():
         raise ValueError("wilson_interval: needs 0 <= k <= n and n > 0 for every share")

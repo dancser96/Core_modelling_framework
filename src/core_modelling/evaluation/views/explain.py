@@ -1,11 +1,11 @@
 """The model results report's explanation views beside importance: beeswarm, effects against
-EDA, waterfalls, every effect feature and partial dependence (docs/components/reporting.md "The
-model results report", views 9 to 11, 15 and 16); importance, view 8, is `views/importance.py`'s.
+EDA, waterfalls and partial dependence (docs/components/reporting.md "The model results
+report", views 9 to 11 and 15); importance, view 8, is `views/importance.py`'s.
 
 Each view is a `View` of `evaluation/views/report.py`: it reads only Evaluation's stored tables, its
 meta and the resolved config, and draws `reporting/explain_charts.py`'s charts, so the page
 renders again from `evaluation/` without Spark. Beside Evaluation's own explanation tables
-(`evaluation/explanation/explain.py`), the effects views read the effects table
+(`evaluation/explanation/explain.py`), the effects view reads the effects table
 (`evaluation/explanation/effects.py`: the mean contribution per EDA group beside EDA's lift,
 and the shares of rows agreeing and opposing). A view states this run's numbers; the
 definitions (the contributions' scale, partial dependence, the agreement with EDA) are
@@ -39,6 +39,8 @@ from core_modelling.run_artifacts import BASE_COLUMN, sample_contributions
 from core_modelling.tasks import TASK_SPECS
 
 BEESWARM_TOP = 15
+OTHERS_HEADING = "The other effect features"
+OTHERS_LINE = "The features below do not run against EDA's lift, or could not be compared."
 WATERFALL_TITLES = {
     "highest": "The highest score of test",
     "cut": "A row at the cut",
@@ -138,13 +140,14 @@ def _feature_rows(effects: pd.DataFrame, names: list[str]) -> dict[str, pd.DataF
 
 
 def _agreement_heading(rows: pd.DataFrame) -> str:
-    """An effect feature's heading: `income: agrees with EDA on 80% of the sample's rows,
-    opposes on 5%` (`effects.eda_opposition`), or `not compared` without the shares."""
+    """An effect feature's heading: `income: agrees with EDA on 80% of the rows in the
+    groups compared, opposes on 5%` (`effects.eda_opposition`), or `not compared` without the
+    shares."""
     first = rows.iloc[0]
     if pd.isna(first["agreeing_share"]):
         return f"{first['feature']}: not compared"
     return (f"{first['feature']}: agrees with EDA on {first['agreeing_share']:.0%} of the "
-            f"sample's rows, opposes on {first['opposing_share']:.0%}")  # fmt: skip
+            f"rows in the groups compared, opposes on {first['opposing_share']:.0%}")  # fmt: skip
 
 
 def _effect_sections(
@@ -156,39 +159,32 @@ def _effect_sections(
 
 
 def effects_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 10, the effects against EDA: the effect features with more of the sample's rows in
-    groups opposing EDA's lift than agreeing (`against_eda`), or one line counting the features
-    compared when none is; every effect feature is view 15's."""
+    """View 10, every effect feature against EDA: the model's mean contribution per EDA group
+    beside EDA's lift, or the contribution against the value where EDA has no groups, each headed
+    by its agreement with EDA. The features with more rows in groups opposing EDA's lift than
+    agreeing (`against_eda`) come first, the others under a heading of their own."""
     names = meta["choices"]["effect_features"]
     if not names:
         return [paragraph("No effect feature: the model uses none.")]
     rows = _feature_rows(tables[EFFECTS], names)
     against = {name: found for name, found in rows.items() if bool(found["against_eda"].iloc[0])}
+    others = {name: found for name, found in rows.items() if name not in against}
     compared = sum(pd.notna(found["opposing_share"].iloc[0]) for found in rows.values())
-    if not against:
-        uncompared = len(names) - compared
-        rest = f"; {uncompared} could not be compared" if uncompared else ""
-        return [paragraph(f"None of the {compared} effect features compared runs against EDA's "
-                          f"lift{rest}.")]  # fmt: skip
-    text = f"{len(against)} of the {compared} effect features compared run against EDA's lift."
-    return [paragraph(text), paragraph(_bar_numbers_line(resolved.task)),
-            *_effect_sections(tables, against, resolved.task)]  # fmt: skip
-
-
-def effects_all_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 15: per effect feature, the model's mean contribution per EDA group beside EDA's
-    lift, or the contribution against the value where EDA has no groups, each headed by its
-    agreement with EDA."""
-    names = meta["choices"]["effect_features"]
-    if not names:
-        return [paragraph("No effect feature: the model uses none.")]
-    text = (
+    uncompared = len(names) - compared
+    rest = f"; {uncompared} could not be compared" if uncompared else ""
+    chosen = (
         f"{len(names)} effect features: the model's {TOP_EFFECTS} largest by Training's "
         f"out-of-fold contribution share and EDA's key features it uses, {MAX_EFFECTS} at most."
     )
-    rows = _feature_rows(tables[EFFECTS], names)
-    return [paragraph(text), paragraph(_bar_numbers_line(resolved.task)),
-            *_effect_sections(tables, rows, resolved.task)]  # fmt: skip
+    count = (
+        f"{len(against) or 'None'} of the {compared} effect features compared run against EDA's "
+        f"lift{rest}."
+    )
+    blocks = [paragraph(chosen), paragraph(count), paragraph(_bar_numbers_line(resolved.task)),
+              *_effect_sections(tables, against, resolved.task)]  # fmt: skip
+    if against and others:
+        blocks.append((OTHERS_HEADING, [paragraph(OTHERS_LINE)]))
+    return blocks + _effect_sections(tables, others, resolved.task)
 
 
 def _cut_text(cut: dict, resolved: UseCaseConfig) -> str:
@@ -244,7 +240,7 @@ def waterfalls_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCa
 
 
 def pdp_ice_view(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> list:
-    """View 16: partial dependence over the ICE lines for the effect features, each one its table
+    """View 15: partial dependence over the ICE lines for the effect features, each one its table
     holds; the reason for the ones it leaves out when `meta["unavailable"]` names the table."""
     names, table = meta["choices"]["effect_features"], tables["partial_dependence"]
     if not names:

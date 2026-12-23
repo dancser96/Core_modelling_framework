@@ -1,17 +1,17 @@
 """The model card's facts (reporting.md "The model card"): one versioned dict per evaluated run.
 
-`build_card` reads the run folder (`run.json`, the bundle, `training/`, the per-run ledger, the
-`analysis/` copy, through `run_artifacts.open_run_folder`) and Evaluation's tables and meta as
-`read_stage` returns them, so Evaluation writes the card with its own folder and a written run
-folder can rebuild it under the config it was evaluated with; `check_card_inputs` refuses a run
-folder it cannot be built from before Evaluation scores anything. Every value is read from
+`build_card` takes the run folder as `run_artifacts.open_run_folder` read it (`run.json`, the
+bundle, `training/`, the per-run ledger, the `analysis/` copy) and Evaluation's tables and meta
+as `read_stage` returns them, so Evaluation writes the card with its own folder and a written
+run folder can rebuild it under the config it was evaluated with. Every value is read from
 those or from the resolved config, and the card parses no sentence. A consideration is a
 stage, a code, its first sentence (`text`, what was found) and its values: Evaluation's and
 Training's warning records without their why and what-to-do, and the moved validation period,
-which only the audit log records and whose sentence the card writes. Sign-off and lifecycle
-stay empty until `decide` and `register` fill them (M2.4); the registered model key is None
-until then. The card names no run: it is copied into a registered version, and run numbers are
-counted per workspace, so the model is named by its hashes and the day it was trained.
+which only the run folders record (`meta["earlier_validations"]`) and whose sentence the card
+writes. Sign-off and lifecycle stay empty until `decide` and `register` fill them; the registered
+model key is None until then. The card names no run: it is copied into a registered version, and
+run numbers are counted per workspace, so the model is named by its hashes and the day it was
+trained.
 `reporting/card.py` renders the dict.
 """
 
@@ -22,7 +22,6 @@ import pandas as pd
 
 from core_modelling import __version__
 from core_modelling.artifacts import utc_now
-from core_modelling.config.replay import check_resolved
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.evaluation.metrics.tables import VALIDATION_TEST_CLIENTS
 from core_modelling.model.bundle import Bundle
@@ -31,7 +30,6 @@ from core_modelling.reporting.card import CARD_SCHEMA_VERSION, CARD_SECTIONS
 from core_modelling.run_artifacts import (
     TRAIN_METRIC_KEYS,
     RunFolder,
-    open_run_folder,
     read_training_tables,
 )
 from core_modelling.sources import feature_source_names, source_name
@@ -69,26 +67,20 @@ CARD_TRAINING_TABLES = ("signoff", "calibration")  # Training's tables the card 
 
 
 def build_card(
-    run_folder: str,
-    tables: dict[str, pd.DataFrame],
-    meta: dict,
-    resolved: UseCaseConfig,
-    read: RunFolder | None = None,
+    read: RunFolder, tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig
 ) -> dict:
     """The model card of an evaluated run: `schema_version`, then the sections, both as
-    `reporting/card.py` defines them, as plain JSON-ready data. `tables` and `meta`
-    are Evaluation's and `resolved` the config it ran with; a missing file, key or table fails
-    naming it, and pieces of different runs, models or configs are refused: the run folder's
-    as `check_card_inputs` refuses them, Evaluation's own after it. `read` is the run folder
-    `check_card_inputs` already read (Evaluation's); without it the folder is read here."""
-    read = read or check_card_inputs(run_folder, resolved)
+    `reporting/card.py` defines them, as plain JSON-ready data. `read` is the run folder as
+    `open_run_folder` read and checked it, `tables` and `meta` are Evaluation's and `resolved`
+    the config it ran with; a missing key or table fails naming it, and an Evaluation of another
+    run, model or config is refused (`_check_evaluation`)."""
     run, bundle, manifest, training = read.run, read.bundle, read.manifest, read.training
     trained = read_training_tables(read, CARD_TRAINING_TABLES)
     _require(meta, EVALUATION_KEYS, "Evaluation's meta")
     _require(tables, EVALUATION_TABLES, "Evaluation's tables")
     _check_evaluation(run, meta, bundle, resolved.housekeeping["config_hash"])
     analysis = read.analysis["ledger"]
-    kept = list(resolved.features.kept)
+    kept = run["training_settings"]["features.kept"]  # the run's, as held and excluded are
     sections = {
         "details": _details(run, bundle, manifest, meta, resolved),
         "intended_use": _intended_use(resolved),
@@ -110,15 +102,6 @@ def build_card(
         raise ValueError(f"the card's sections {sorted(sections)} are not CARD_SECTIONS")
     ordered = {name: sections[name] for name in CARD_SECTIONS}
     return _plain({"schema_version": CARD_SCHEMA_VERSION, **ordered})
-
-
-def check_card_inputs(run_folder: str, resolved: UseCaseConfig) -> RunFolder:
-    """Refuse a run folder the card cannot be built from, before Evaluation scores anything:
-    Evaluation's side, a config not resolved, then the run folder's contract
-    (`open_run_folder`). Returns what it read, so neither Evaluation nor `build_card` reads a
-    piece twice."""
-    check_resolved(resolved, "the model card")
-    return open_run_folder(run_folder)
 
 
 def _require(mapping: dict, keys: tuple[str, ...], where: str) -> None:
@@ -272,17 +255,16 @@ def _features(
 
 def _training(training: dict, calibration: pd.DataFrame, content: dict) -> dict:
     """How the model was fitted: the path, each family's search (trials, seconds, best fold
-    metric), the train-side metrics, the recipe (the family and the best configuration among it)
-    without the encoder and the features, which the recipe hash covers, the calibration fitted
-    and each method compared, and what the run reproduces to."""
-    recipe = {k: v for k, v in content["recipe"].items() if k not in ("encoder", "features")}
+    metric), the train-side metrics, the bundle's recipe (the best configuration among it; the
+    task and family are in the details), the calibration fitted and each method compared, and
+    what the run reproduces to."""
     return {
         "path": training["settings"]["training"]["path"],
         "families_searched": _records(
             training["search"], CARD_SEARCH_KEYS, "training.json's search"
         ),
         "train_metrics": {key: training["metrics"][key] for key in TRAIN_METRIC_KEYS},
-        "recipe": recipe,
+        "recipe": content["recipe"],
         "calibration": content["calibration"],
         "calibration_methods": calibration[list(CARD_CALIBRATION_COLUMNS)].to_dict("records"),
         "reproducible_to": training["reproducible_to"],
@@ -291,13 +273,14 @@ def _training(training: dict, calibration: pd.DataFrame, content: dict) -> dict:
 
 def _performance(tables: dict[str, pd.DataFrame], meta: dict, resolved: UseCaseConfig) -> dict:
     """The headline metrics' names, the intervals' level and replicates, the long metric rows,
-    the baselines comparison (`available` where the comparison names no reason) and `slices`:
-    the configured slices' rows of the slices table pooled per part of `PARTS`
-    (`CARD_SLICE_COLUMNS`, `unavailable` the reason of a slice not available, else ''); no
-    gate."""
+    the baselines comparison (`available` where the comparison names no reason, `unavailable`, and
+    the `share_left_out` of a row judged only where a column baseline is known) and `slices`: the
+    configured slices' rows of the slices table pooled per part of `PARTS` (`CARD_SLICE_COLUMNS`,
+    `unavailable` the reason of a slice not available, else ''); no gate."""
     baselines = tables["baselines"]
     baselines = baselines.assign(available=baselines["unavailable"].eq(""))
-    columns = ["scorer", "part", "metric", "value", "low", "high", "available"]
+    columns = ["scorer", "part", "metric", "value", "low", "high", "available", "unavailable",
+               "share_left_out"]  # fmt: skip
     slices = tables["slices"]
     configured = slices.loc[slices["configured"] & slices["part"].isin(PARTS)
                             & (slices["period"] == POOLED)]  # fmt: skip
@@ -329,9 +312,9 @@ def _warning_considerations(warnings: list, stage: str) -> list[dict]:
 
 
 def _moved_validation(meta: dict) -> list[dict]:
-    """The consideration no warning states, from the audit log: validation periods earlier
-    Evaluation runs scored other than this one's (`meta["earlier_validations"]`), with a sentence
-    worded as a warning's `text` (no closing full stop)."""
+    """The consideration no warning states: the validation periods earlier Evaluations scored
+    other than this one's (`meta["earlier_validations"]`), with a sentence worded as a warning's
+    `text` (no closing full stop)."""
     earlier = {entry["validation_period"] for entry in meta["earlier_validations"]}
     moved = sorted(earlier - {meta["validation_period"]})
     if not moved:

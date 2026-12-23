@@ -1,5 +1,6 @@
-"""The modelling chain's acceptance tests on the `dev` preset (evaluation.md "How it is checked",
-D-100 (e); marker `acceptance`).
+"""The modelling chain's acceptance tests (evaluation.md "How it is checked", D-100 (e); marker
+`acceptance`): the card config on the `dev` preset, and last the regression variant's level and
+baseline on the session's `evaluated_regression` (the unit preset, no training of its own).
 
 The card config runs through Training and Evaluation three times, each on its own copy of the
 data-definition folder `dev_analysis` left (EDA, Feature Checks, the ledger and the audit log), so
@@ -16,7 +17,7 @@ The standard error is read from the client-bootstrap interval at `REPLICATES` re
 there). The oracle's AUC is the truth's window probability of the card target against the
 scores table's own target, on the scores' validation rows.
 
-Measured on the 8 GB laptop: 6 min 45 s with `test_traps.py`, which shares `dev_analysis`.
+`test_traps.py` shares `dev_analysis`, so running the two together builds it once.
 """
 
 import shutil
@@ -53,6 +54,9 @@ REPLICATES = 100
 DOWNSAMPLING = {"method": "negative_downsampling", "keep_fraction": 0.25}
 STANDARD_ERRORS = 2
 OBSERVED_TO_EXPECTED_TOLERANCE = 0.10
+# On the unit preset's 3,001 test rows the ratio was 1.063 with a standard error of about 0.02, so
+# this is four errors above it; a level lost on the way (a factor not applied) moves it further.
+PREDICTED_TO_OBSERVED_TOLERANCE = 0.15
 
 
 @dataclass(frozen=True)
@@ -264,3 +268,22 @@ def test_observed_to_expected_is_within_ten_percent(
     assert run.training.meta["sampling"]["method"] == method, run.training.meta["sampling"]
     ratio = float(_pooled(run.evaluation, "observed_to_expected", "test")["value"])
     assert abs(ratio - 1) <= OBSERVED_TO_EXPECTED_TOLERANCE, f"observed to expected {ratio:.3f}"
+
+
+def test_the_regression_level_is_near_the_observed_one(evaluated_regression: StageResult) -> None:
+    """A regression model's level holds: on the test part, pooled, the mean score over the mean
+    target is near 1. Test shares the training window, as in the test above. A failure means the
+    scores are biased as a whole, which no ranking metric shows."""
+    ratio = float(_pooled(evaluated_regression, "predicted_to_observed", "test")["value"])
+    assert abs(ratio - 1) <= PREDICTED_TO_OBSERVED_TOLERANCE, f"predicted to observed {ratio:.3f}"
+
+
+@pytest.mark.parametrize("part", ["test", "validation"])
+def test_the_regression_model_beats_the_constant_baseline(
+    evaluated_regression: StageResult, part: str
+) -> None:
+    """A regression model adds something: its r2 is above 0, so its squared error is below that of
+    the part's own mean, the best constant there is, and so below the train mean's too (the
+    constant baseline). A failure means the search or the encoding loses the signal."""
+    r2 = float(_pooled(evaluated_regression, "r2", part)["value"])
+    assert r2 > 0, f"{part} r2 {r2:.3f}: no better than one amount for every row"

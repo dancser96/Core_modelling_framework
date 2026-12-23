@@ -109,17 +109,6 @@ class Roots(BaseModel):
     shared: AbsolutePath | None = None
     production: AbsolutePath | None = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_registered(cls, data: object) -> object:
-        """Refuse the removed `registered` key by name, also with a null value."""
-        if isinstance(data, dict) and "registered" in data:
-            raise ValueError(
-                "roots.registered is gone: registered versions live under roots.shared "
-                "(<shared>/<use_case>/06_models); delete the key and use roots.shared"
-            )
-        return data
-
     @field_validator("data")
     @classmethod
     def _check_data_on_disk(cls, value: str) -> str:
@@ -180,30 +169,13 @@ class EnvironmentConfig(BaseModel):
     roots: Roots
     sources: dict[str, Source] = {}  # logical name → physical source
     collect_budget_gb: Annotated[float, Field(gt=0)] = 1.5
-    # The model libraries' threads in Training's search, fits and predicts; None: the machine's
-    # cores, which on a shared node or in a container may be more than the run is given. Strict:
-    # `true` or "4" would otherwise be taken as a count
+    # The model libraries' threads in Training's search, fits and predicts and in Evaluation's
+    # scoring and explanations; None: the machine's cores, which on a shared node or in a
+    # container may be more than the run is given. Strict: `true` or "4" would otherwise be taken
+    # as a count
     threads: Annotated[int, Field(strict=True, gt=0)] | None = None
     scores: ScoreSettings = ScoreSettings()
     theme: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_sources_by_entity(cls, data: object) -> object:
-        """Refuse `sources` keyed by entity (an entry whose values are all mappings) by name: the
-        file now names one `entity` and lists its sources flat."""
-        sources = data.get("sources") if isinstance(data, dict) else None
-        nested = isinstance(sources, dict) and any(
-            isinstance(entry, dict) and entry and all(isinstance(v, dict) for v in entry.values())
-            for entry in sources.values()
-        )
-        if nested:
-            raise ValueError(
-                "sources are no longer keyed by entity (0.8.0): the file names one entity, as "
-                "`entity: <name>` at its top, and lists its sources flat, `sources.<logical "
-                "name>: {format, path | table}`; another entity is another environment file"
-            )
-        return data
 
     @field_validator("entity")
     @classmethod
@@ -265,13 +237,12 @@ def _spark_settings(spark: SparkSettings) -> dict[str, str]:
 
 def _running_value(session: SparkSession, key: str) -> str | None:
     """The running session's value of `key`. A setting fixed when the driver's JVM launched is
-    read from the JVM's system properties: the session's conf repeats what the builder asked,
-    also where `PYSPARK_SUBMIT_ARGS` or an earlier session of the process decided another value
-    (T60). A `spark.sql.*` key comes from the runtime conf, any other from the SparkConf."""
+    read from the JVM's system properties, None when it launched without one: the session's conf
+    repeats what the builder asked, also where `PYSPARK_SUBMIT_ARGS` or an earlier session of the
+    process decided another value (T60). A `spark.sql.*` key comes from the runtime conf, any
+    other from the SparkConf."""
     if key.startswith(LAUNCH_KEYS):
-        launched = session._jvm.java.lang.System.getProperty(key)
-        if launched is not None:
-            return launched
+        return session._jvm.java.lang.System.getProperty(key)
     if key.startswith("spark.sql."):
         return session.conf.get(key, None)
     return session.sparkContext.getConf().get(key)
@@ -315,8 +286,8 @@ def get_spark_session(env: EnvironmentConfig) -> SparkSession:
         )
     if differences:
         raise RuntimeError(
-            "a Spark session is already running with other settings; stop it (spark.stop()) "
-            "or restart the kernel before changing them:\n  " + "\n  ".join(differences)
+            "a Spark session is already running with other settings than the environment file "
+            "asks; restart the kernel:\n  " + "\n  ".join(differences)
         )
     _check_shared_file_system(session, env.roots.shared)
     return session

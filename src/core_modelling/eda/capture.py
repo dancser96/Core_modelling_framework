@@ -4,7 +4,7 @@ An ordered list is one frame of bins in list order with `fold` and `SUMMED`; eac
 its own, since each fold's list has its own order (a categorical ordered per client fold,
 D-135), linearly inside the boundary bin, and the cuts are summed over the folds. The
 capture is the share of `sum_y` (the positives, or the amount). EDA's decision view cuts one
-feature's list (`eda/slices.py`); Evaluation cuts a model's at the same `evaluation.slices`.
+feature's list (`slices.py`).
 Whether a capture can exist is the caller's to decide up front and hand in as a reason (D-035).
 Pure pandas and numpy.
 """
@@ -12,7 +12,7 @@ Pure pandas and numpy.
 import numpy as np
 import pandas as pd
 
-from core_modelling.tasks import TASK_SPECS
+from core_modelling.tasks import TASK_SPECS, lift_available
 
 SUMMED = ["n", "sum_y", "sum_y2", "support"]
 
@@ -50,7 +50,7 @@ def capture_table(
     in each fold's list order, with `fold` and `SUMMED`) by `_counts_at`.
 
     Columns: `slice`, `share`, `rows` (the share of all rows), `support`, the task's `estimate`,
-    `low` and `high` (`period_estimate`), `lift` over `base` (NaN unless the task's
+    `low` and `high` (`period_estimate`), `lift` over `base` (NaN unless
     `lift_available(base)`), `capture` (NaN when the caller gives a `reason`) and `unavailable`
     (`reason`, '' when the capture exists).
     """
@@ -63,7 +63,7 @@ def capture_table(
     return pd.DataFrame({
         "slice": list(shares), "share": share, "rows": rows, "support": support,
         **{name: estimate[name] for name in ("estimate", "low", "high")},
-        "lift": estimate["estimate"] / base if spec["lift_available"](base) else nan,
+        "lift": estimate["estimate"] / base if lift_available(base) else nan,
         "capture": nan if reason else _captured(at["sum_y"], ordered), "unavailable": reason,
     })  # fmt: skip
 

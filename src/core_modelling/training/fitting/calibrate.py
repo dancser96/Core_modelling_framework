@@ -5,9 +5,9 @@ validation rows (`CLAUDE.md` §4.7). The method is the config's (`training.calib
 filled at load from the decision or the objective, D-049), never chosen from the evidence;
 every method the task allows is fitted anyway (`TASK_SPECS[task]["calibration_fits"]`) and
 written to Training's `calibration` table with its evidence, so the cost of the choice is
-visible. The offset follows the method of sampling. The task's calibration warnings come as
-codes with their facts (`tasks.py`), each made a warning record here (`LEVEL_WARNINGS`). The
-bundle takes the calibration as `{link, method, parameters, offset}`
+visible. Any sampling of a binary target gives an offset (`_offset`). The task's calibration
+warnings come as codes with their facts (`tasks.py`), each made a warning record here
+(`LEVEL_WARNINGS`). The bundle takes the calibration as `{link, method, parameters, offset}`
 (`docs/components/model_bundle.md` → "The calibration and the output columns");
 `apply_calibration` is the one code that applies it.
 """
@@ -58,7 +58,7 @@ def calibrate(
     score_raw, _ = apply_calibration(margins, uncalibrated(objective), task)
     fits, evidence, warnings = spec["calibration_fits"](margins, score_raw, y, clients)
     _check_order(fits, chosen)
-    offset = _offset(sampling)
+    offset = _offset(sampling, LINK_BY_OBJECTIVE[objective])
     calibrations = {
         method: {"link": LINK_BY_OBJECTIVE[objective], "method": method,
                  "parameters": parameters, "offset": offset}
@@ -130,16 +130,18 @@ def _check_order(fits: dict[str, dict], chosen: str) -> None:
         )
 
 
-def _offset(sampling: dict) -> float:
-    """The prior-shift offset of the sampling record: `logit(true) − logit(sampled)` under
-    `negative_downsampling`; 0.0 without sampling and under `client_sample` by rule, never from
-    the record's two rates, which differ there by sampling noise only."""
+def _offset(sampling: dict, link: str) -> float:
+    """The prior-shift offset of the sampling record: `logit(true) − logit(sampled)` under any
+    method on the `logit` link; 0.0 without sampling and on another link, which has no rate.
+
+    `CLAUDE.md` §4.7 applies it whenever sampling happened: a client sample's rate is off by
+    chance, the model learns that rate, and the unsampled train rate is the less noisy one."""
     method = sampling["method"]
     if method not in SAMPLING_METHODS:
         raise ValueError(f"the sampling record's method is {method!r}; known: {SAMPLING_METHODS}")
-    if method == "negative_downsampling":
-        return prior_shift_offset(sampling["true_rate"], sampling["sampled_rate"])
-    return 0.0
+    if method is None or link != "logit":
+        return 0.0
+    return prior_shift_offset(sampling["true_rate"], sampling["sampled_rate"])
 
 
 def _oof_loss(

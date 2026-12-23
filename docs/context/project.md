@@ -87,7 +87,7 @@ standard where it can.
 | Modelling paths | AutoML (FLAML) only (D-020) | Predefined model + Optuna (Phase 3); Spark-native engines, only if ever needed |
 | Training data | Multi-period observation windows | — |
 | Automation | Two automation levels, `autonomous` and `assisted`, with the same checks at both (D-023; D-132) | `manual` |
-| Upstream | Feature store integration, limited to M2.1 Foundation, where a use case's data comes in (no later stage knows about it): one use case config in three source settings (the feature store, other sources, both); outside the bank only the other-sources setting runs, on synthetic data, and the two feature-store settings ship commented out (D-021, OD-26) | Feedback mechanisms into the feature store (Phase 3 wishlist) |
+| Upstream | Feature store integration, only where a use case's data comes in (no later stage knows about it): one use case config in three source settings (the feature store, other sources, both); outside the bank only the other-sources setting runs, on synthetic data, and the two feature-store settings ship commented out (D-021, OD-26) | Feedback mechanisms into the feature store (Phase 3 wishlist) |
 | Lifecycle | local → registered → production; register / promote / deploy; one production version per model key; own records (append-only registry events, `production.json`) that map one-to-one onto MLflow concepts, with MLflow added beside them in M4 once confirmed available (D-111, OD-08); retraining in production on the same data definition as the default deploy path (only the inference period moves; a check against the evaluated parent before it scores), deploying the fitted model also allowed (D-033, D-052; operations researched with the platform team in M4, OD-27); no log of who signs off or approves a model (approvals stay in the PR and the change request, D-033) | Which source of people logs to build in; shadow challengers; retraining on moved or extended data (later periods, all clients, a longer window) (Phase 3 wishlist in `docs/roadmap.md`) |
 | Monitoring | The frame built properly: all four layers present (health, drift, realised performance, impact), with versioned tables and flags; the data observability framework watches a production model's source tables, pointed to it at deploy, and shapes nothing (D-021). The content light: a few health and drift measures, realised performance thin, impact a stub (D-040) | Richer content; alerting outputs (acting on them: the platform / MLOps team, D-079); retrain automation |
 | Run modes | Library + CLI + Python API + guided notebooks | No service layer planned |
@@ -100,19 +100,15 @@ and the data observability step at deploy; LLM-assisted modelling comes in Phase
 The production step is met outside the bank when `deploy` runs against a production-tier path on
 synthetic data (D-021). Inside the bank, a long change freeze around the year end makes the first
 change request release 1.0, which carries only the framework, no model; a model's first deploy is
-a later, quicker change request (D-021). This definition of done is met at **release 1.0**.
-Before it, 0.x moves into the bank's internal repo as a pre-release: a trial, not an official
-release and not production. It does what the crunch did (`register` to HDFS, inference from
-registered versions), so the crunch's ten use cases are redone on it and a few data scientists
-try it while the rest of release 1.0 is built (D-022). In early
-October 2026 the target was put as "within 1–2 months"; there is no hard deadline. Build order and
-milestones: `docs/roadmap.md`.
+a later, quicker change request (D-021). This definition of done is met at **release 1.0**; the
+pre-release that moves into the bank before it is D-022's. Build order and milestones:
+`docs/roadmap.md`.
 
 ## Entities, domains and sources
 
 - **Two entities (subsidiaries).** Most use cases exist in both, with separate models: data can't be
   merged, and the populations and product catalogues differ (one entity runs a different banking
-  model). Some use cases apply to one entity only, so instances are never created automatically, and
+  model). Some use cases apply to one entity only, so a config for the other is never created automatically, and
   cross-entity comparison is not a default (D-034).
 - **Domains** (retail, SME, corporate) come with different schemas, use cases, requirements and data
   timing, and they won't all be touched at the same time.
@@ -142,34 +138,20 @@ Chief DS).
 
 ## Distribution
 
-The framework is a versioned Python library with a config-driven CLI and Python API; there is no
-service (D-024). A service would mean running a platform, and users learn more when they can see
-under the hood. The package ships in the base image through Nexus; images are supported for a year,
-so the image a use case starts on sets its default framework version, which the use case pins and
-may raise within the image's year (D-024). Each use case upgrades at its own pace and scores its
-models with its pinned version. Use cases are not folders in one shared repo (D-047). Still open:
-where use cases live (OD-02; leaning one repo per entity × domain, with use cases branching off as
-they grow) and the release mechanics (OD-04). A repo may hold several similar use cases, each with
-its own config and audit log; extension code lives in the repo that holds the use case, never in the
-framework (D-006). Forward compatibility stays a first-class constraint either way, because many
-versions write to the same shared tables (`CLAUDE.md` §2).
+A versioned Python library with a CLI and a Python API, shipped in the base image; no service
+(D-024). Each use case pins its version and upgrades at its own pace (D-047), and extension code
+lives with the use case, never in the framework (D-006). Open: where use cases live (OD-02) and the
+release mechanics (OD-04).
 
 ## History
 
-1. **Original plan**: a phased roadmap built on a spine (feature/target contract
-   → population/eligibility → feature checks → model production → OOT evaluation → model card →
-   batch scoring), with three shared agreements (config shape, component interface, card shape)
-   checked automatically. It was reviewed with the Chief DS around August 2026. It had two sponsors: retail model delivery, and an LLM-assisted modelling
-   loop growing as a branch off the stable backbone.
-2. **The crunch** (2–3 weeks, politically urgent): basic activation-propensity scores for ~10 retail
-   products on a single training month, built in notebooks + YAML configs with FLAML. It worked:
-   models were built, promoted and scored end to end. Code: `legacy/propensity_crunch/`. Lessons:
-   `docs/context/lessons.md`.
-3. **Phase 2 (now):** back to the drawing board with the crunch takeaways. In October 2026, three
-   review rounds with the EDS and notes from the Lead DS reshaped the scope: domain- and
-   entity-agnostic, observation windows, two modelling paths, a full lifecycle, guided usage
-   (D-020 to D-043). On 2026-10-15 the Chief DS reviewed the design and left it to the EDS and LDS,
-   adding feature store and data observability integration to the first release (D-021, D-023, D-024, D-031, D-051, D-073, D-079).
+1. **Original plan:** a phased roadmap around a spine from the feature contract to batch scoring,
+   with two sponsors: retail model delivery, and an LLM-assisted modelling loop as a later branch.
+2. **The crunch** (2–3 weeks): activation-propensity scores for ~10 retail products on one training
+   month, in notebooks and YAML configs with FLAML. Models were built, promoted and scored end to
+   end. Code: `legacy/propensity_crunch/`; lessons: [lessons](lessons.md).
+3. **Phase 2 (now):** redesigned on the crunch's lessons: domain- and entity-agnostic, observation
+   windows, a full lifecycle, guided usage. The second modelling path is Phase 3 (D-020, D-100).
 
 **Crunch results — read carefully.** Most models reached 0.85–0.95 OOT AUC. That is very likely
 inflated by pooling a heterogeneous client base: segments with near-zero propensity make ranking easy

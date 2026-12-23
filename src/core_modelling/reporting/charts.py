@@ -131,8 +131,6 @@ def _interval_bars(
     value: str,
     low: str,
     high: str,
-    support: str | None,
-    insufficient: str | None,
     title: str,
     x_title: str,
     y_title: str,
@@ -142,9 +140,11 @@ def _interval_bars(
     text_size: int | None,
 ) -> go.Figure:
     """Bars with interval error bars: the body of `bar_with_intervals` and `lift_chart`.
-    `text_size` fixes the support text's font size (plotly otherwise scales it per bar)."""
+    `value`, `low` and `high` name the columns drawn; the table also holds `support` and
+    `insufficient`. `text_size` fixes the support text's font size (plotly otherwise
+    scales it per bar)."""
     data = _null_last(df, x)
-    flags = _flags(data, insufficient)
+    flags = _flags(data, "insufficient")
     colours = [
         _bar_colour(label, flag, i, by_level)
         for i, (label, flag) in enumerate(zip(data[x], flags, strict=True))
@@ -157,18 +157,17 @@ def _interval_bars(
         customdata=data[[low, high]].to_numpy(dtype=float),
         hovertemplate=f"%{{x}}<br>%{{y:{fmt}}} [%{{customdata[0]:{fmt}}}, "
                       f"%{{customdata[1]:{fmt}}}]<extra></extra>",
+        text=data["support"].map(lambda n: "" if pd.isna(n) else f"{n:,.0f}"),
+        textposition="auto",  # inside the bar when it fits, so a tall bar's text is not cut
+        insidetextanchor="start",  # at the base, clear of the error bar around the top
     )  # fmt: skip
-    if support is not None:
-        bar.text = data[support].map(lambda n: "" if pd.isna(n) else f"{n:,.0f}")
-        bar.textposition = "auto"  # inside the bar when it fits, so a tall bar's text is not cut
-        bar.insidetextanchor = "start"  # at the base, clear of the error bar around the top
-        if text_size is not None:
-            bar.textfont = {"size": text_size}
+    if text_size is not None:
+        bar.textfont = {"size": text_size}
     fig = go.Figure(bar)
     fig.update_xaxes(type="category", categoryorder="array", categoryarray=list(data[x]))
     apply_theme(fig, title, x_title, y_title, 380)
     fig.update_layout(showlegend=False)
-    if support is not None and text_size is not None:
+    if text_size is not None:
         fig.update_layout(uniformtext={"minsize": text_size, "mode": "show"})
     if data[x].str.len().max() > 12:  # long labels tilt
         fig.update_xaxes(tickangle=-30)
@@ -181,11 +180,6 @@ def _interval_bars(
 def bar_with_intervals(
     df: pd.DataFrame,
     x: str,
-    estimate: str = "estimate",
-    low: str = "low",
-    high: str = "high",
-    support: str | None = "support",
-    insufficient: str | None = "insufficient",
     title: str = "",
     x_title: str = "",
     y_title: str = "",
@@ -193,46 +187,38 @@ def bar_with_intervals(
     y_format: str | None = None,
     text_size: int | None = None,
 ) -> go.Figure:
-    """The estimate by category as bars with interval error bars, the support as bar text;
-    `by_level` gives every category its own colour (a stratum's levels); `y_format` (a d3
-    format, the task's `axis_format`) formats the y axis and the hover, None plotly's default;
-    `text_size` fixes the bar text's size, None lets plotly scale it per bar."""
+    """The `estimate` by category as bars with interval error bars (`low`, `high`), the `support`
+    as bar text, an `insufficient` row greyed; `by_level` gives every category its own colour
+    (a stratum's levels); `y_format` (a d3 format, the task's `axis_format`) formats the y axis
+    and the hover, None plotly's default; `text_size` fixes the bar text's size, None lets
+    plotly scale it per bar."""
     return _interval_bars(
-        df, x, value=estimate, low=low, high=high, support=support, insufficient=insufficient,
-        title=title, x_title=x_title, y_title=y_title, by_level=by_level, reference=None,
-        y_format=y_format, text_size=text_size,
+        df, x, value="estimate", low="low", high="high", title=title, x_title=x_title,
+        y_title=y_title, by_level=by_level, reference=None, y_format=y_format,
+        text_size=text_size,
     )  # fmt: skip
 
 
 def lift_chart(
     df: pd.DataFrame,
     x: str,
-    lift: str = "lift",
-    low: str = "lift_low",
-    high: str = "lift_high",
-    support: str | None = "support",
-    insufficient: str | None = "insufficient",
     title: str = "",
     x_title: str = "",
     y_title: str = LIFT_TITLE,
     text_size: int | None = None,
 ) -> go.Figure:
-    """Lift by group as bars with interval error bars and a reference line at 1; `low` and
-    `high` are in lift units (the caller divides the estimate's interval by the base);
-    `text_size` as in `bar_with_intervals`."""
+    """The `lift` by group as bars with interval error bars and a reference line at 1;
+    `lift_low` and `lift_high` are in lift units (the caller divides the estimate's interval by
+    the base); `support`, `insufficient` and `text_size` as in `bar_with_intervals`."""
     return _interval_bars(
-        df, x, value=lift, low=low, high=high, support=support, insufficient=insufficient,
-        title=title, x_title=x_title, y_title=y_title, by_level=False, reference=1.0,
-        y_format=None, text_size=text_size,
+        df, x, value="lift", low="lift_low", high="lift_high", title=title, x_title=x_title,
+        y_title=y_title, by_level=False, reference=1.0, y_format=None, text_size=text_size,
     )  # fmt: skip
 
 
 def box_from_quartiles(
     df: pd.DataFrame,
     group: str,
-    q1: str = "q1",
-    median: str = "median",
-    q3: str = "q3",
     lower: str = "lower",
     upper: str = "upper",
     title: str = "",
@@ -246,7 +232,9 @@ def box_from_quartiles(
     and take their colours (chart rule 6). `log=True` refuses a non-positive value, which plotly
     would clamp silently (T30)."""
     if log:
-        refused = [column for column in (lower, q1, median, q3, upper) if (df[column] <= 0).any()]
+        refused = [
+            column for column in (lower, "q1", "median", "q3", upper) if (df[column] <= 0).any()
+        ]
         if refused:
             raise ValueError(
                 f"log axis needs positive values; column {refused[0]!r} holds a zero or negative "
@@ -262,7 +250,7 @@ def box_from_quartiles(
         elif by_target_class:
             colour = THEME["target_class"].get(label, colour)
         fig.add_trace(go.Box(
-            x=[label], q1=[row[q1]], median=[row[median]], q3=[row[q3]],
+            x=[label], q1=[row["q1"]], median=[row["median"]], q3=[row["q3"]],
             lowerfence=[row[lower]], upperfence=[row[upper]], name=label, marker_color=colour,
             fillcolor=colour, line_color=colour, boxpoints=False,
         ))  # fmt: skip
@@ -417,8 +405,6 @@ def heatmap(
     matrix: pd.DataFrame,
     hover: pd.DataFrame | None = None,
     title: str = "",
-    x_title: str = "",
-    z_title: str = "association",
 ) -> go.Figure:
     """A square association matrix as a heatmap, 0 to 1 (-1 to 1 when a value is negative);
     `hover` adds a text per cell, e.g. the method."""
@@ -434,13 +420,13 @@ def heatmap(
         y=[str(i) for i in matrix.index], zmin=-1.0 if signed else 0.0, zmax=1.0,
         colorscale=THEME["heat_scale_signed" if signed else "heat_scale"],
         text=None if hover is None else hover.to_numpy(),
-        hovertemplate=template + "<extra></extra>", colorbar={"title": {"text": z_title}},
+        hovertemplate=template + "<extra></extra>", colorbar={"title": {"text": "association"}},
     ))  # fmt: skip
     labels = [str(c) for c in matrix.columns]
     label = 7 * max(len(name) for name in labels) + 20
     # The square fits the report's 1,060 px column; the paper stays wide enough for the title.
     side = min(max(280, 32 * len(labels)), 1060 - label - 110)
-    apply_theme(fig, title, x_title, "", side + label + 90)
+    apply_theme(fig, title, "", "", side + label + 90)
     # A paper just wider than the square and its labels keeps the colour bar beside it.
     width = max(560, side + label + 110)
     fig.update_layout(width=width, margin={"l": label, "r": 110, "t": 90, "b": label})
@@ -479,7 +465,7 @@ def _add_panel(fig: go.Figure, source: go.Figure, col: int, secondary: bool, leg
         fig.add_hline(y=reference, line_dash="dash", line_color=THEME["muted"], row=1, col=col)
 
 
-def side_by_side(left: go.Figure, right: go.Figure, height: int = 380) -> go.Figure:
+def side_by_side(left: go.Figure, right: go.Figure) -> go.Figure:
     """Two primitives' single-panel figures as one figure with two panels, each keeping its
     title, axes and reference line, and the right one its legend (a legend on the left is
     refused: it would sit right of the right panel); one insufficient note for both. The
@@ -502,7 +488,7 @@ def side_by_side(left: go.Figure, right: go.Figure, height: int = 380) -> go.Fig
         horizontal_spacing=0.1,
     )  # fmt: skip
     fig.update_annotations(font_size=TITLE_SIZE)  # the panel titles, sized as a figure's title
-    apply_theme(fig, "", "", "", height)  # first: it titles every axis
+    apply_theme(fig, "", "", "", 380)  # first: it titles every axis
     if _shows_legend(left):
         # One figure has one legend, right of the right panel: two would also mix their levels.
         raise ValueError(

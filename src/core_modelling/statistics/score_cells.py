@@ -3,10 +3,10 @@
 A scorer's cells hold one row per part, period, the columns of `by`, score bin and target bin,
 with the sums the metrics need, each row weighted by its client's weight (1 at replicate 0, a
 Poisson draw in a bootstrap replicate). The Spark aggregate (`evaluation/metrics/cells.py`) builds
-them over the scored rows with a known target, with a `replicate` column; `pool_cells` sums a `by`
-column's levels away (the `all` cells from the `split` ones). Score bins are quantile bins of
+them over the scored rows with a known target, with a `replicate` column; `pool_cells` sums the
+`split` cells into the `all` ones. Score bins are quantile bins of
 the scorer's column, cut once per scorer over those rows at `bin_quantiles` (the task's
-`score_grid` in `tasks.TASK_SPECS`, with its `strata_step` and `tail_start`, which the callers
+`score_grid` and `strata_step` in `tasks.TASK_SPECS`, and `tasks.TAIL_START`, which the callers
 pass in: this module imports no task), narrowing towards the top rows, where the average
 precision and the top slices are read; `narrowest_bin` is the finest bin's share, of which a
 slice spans a few at least (`evaluation/metrics/slices.py::MIN_SLICE_BINS`). A regression
@@ -84,19 +84,19 @@ def quantile_passes(
     return cuts[~in_tail], (cuts[in_tail] - tail_start) / (1 - tail_start)
 
 
-def pool_cells(cells: pd.DataFrame, over: str) -> pd.DataFrame:
-    """The cells with the levels of `over` pooled: the `split` cells summed over `split` are the
-    `all` cells, so Spark sums them once per scorer.
+def pool_cells(cells: pd.DataFrame) -> pd.DataFrame:
+    """The `split` cells summed over `split`, which are the `all` cells, so Spark sums them once
+    per scorer.
 
     Receives cells (`CELL_KEYS` with `by`'s columns, `replicate` when there, `CELL_SUMS`,
     `CELL_EXTREMES`); returns one row per remaining key, the columns in the same order without
-    `over`, sorted by the keys: the sums added (a null sum stays null), the extremes their min
-    and max. An `over` that is no `by` column of the cells fails loud.
+    `split`, sorted by the keys: the sums added (a null sum stays null), the extremes their min
+    and max. Cells without a `split` column fail loud.
     """
     measures = [*CELL_SUMS, *CELL_EXTREMES]
-    if over not in cells.columns or over in [*CELL_KEYS, "replicate", *measures]:
-        raise ValueError(f"pool_cells: {over!r} is no `by` column of the cells")
-    keys = [column for column in cells.columns if column not in [*measures, over]]
+    if "split" not in cells.columns:
+        raise ValueError("pool_cells: the cells hold no `split` column to pool")
+    keys = [column for column in cells.columns if column not in [*measures, "split"]]
     grouped = cells.groupby(keys, dropna=False, sort=True)
     sums = grouped[CELL_SUMS].sum(min_count=1)
     extremes = grouped.agg(score_min=("score_min", "min"), score_max=("score_max", "max"))

@@ -392,6 +392,9 @@ def test_choices_block_reads_config_and_caller_values(cc_config: UseCaseConfig) 
         choices_block(cc_config, ["task"], {"bins": 10})
     window = choices_block(cc_config, ["observation_window"], {}).data["Value"][0]
     assert window == "first: 2025-03-31, last: 2025-08-31"
+    decision = cc_config.decision.model_copy(update={"type": "top_n", "n": 5000})
+    listed = choices_block(cc_config.model_copy(update={"decision": decision}), ["decision"], {})
+    assert listed.data["Value"][0] == "top_n, n = 5,000"
 
 
 def test_appendix_and_format_of(cc_config: UseCaseConfig) -> None:
@@ -432,12 +435,12 @@ def test_text_blocks() -> None:
     assert warnings_block(["a & b", "c"]).count("<li>") == 2
     assert not_available("x's view") == "<p>Not available: x&#x27;s view.</p>"
     binned = _how_to_read(100, "rate", "positive events", 20)
-    exact = _how_to_read(None, "mean", "units with a non-zero target", 20)
-    assert len(binned) == len(exact) == 5
-    assert "100 quantile bins" in binned[0] and "quantile" not in exact[0]
-    assert "base rate" in binned[1] and "base mean" in exact[1]
-    assert "min_events units with a non-zero target (20 in" in exact[3]
-    assert exact[4].startswith("<p>null is")
+    amount = _how_to_read(100, "mean", "units with a non-zero target", 20)
+    assert len(binned) == len(amount) == 5
+    assert "100 quantile bins" in binned[0]
+    assert "base rate" in binned[1] and "base mean" in amount[1]
+    assert "min_events units with a non-zero target (20 in" in amount[3]
+    assert amount[4].startswith("<p>null is")
 
 
 def test_style_table_bar_starts_at_bar_min() -> None:

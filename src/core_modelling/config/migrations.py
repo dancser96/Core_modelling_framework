@@ -36,7 +36,7 @@ def migrate(
         warnings.warn(
             f"{what} schema_version {step} is deprecated; migrated to {step + 1} at load. "
             f"Rewrite the file at schema_version {current}",
-            DeprecationWarning,
+            FutureWarning,  # Python hides a DeprecationWarning raised inside a package
             stacklevel=2,
         )
         raw = migrations[step](raw)

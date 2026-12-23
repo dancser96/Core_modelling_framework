@@ -62,9 +62,8 @@ def screen_features(
     `cfg.training.selection` run in that order on what the previous one left, so a cluster is
     represented by a member that passed the floor, and a null pattern the floor acted on keeps a
     member through the cluster rule (`_promised_patterns`); `protected_features` are protected by
-    each. A rule
-    that leaves no feature fails loud, naming itself. The frame's order is checked before the
-    rules and after each one.
+    each. A rule that leaves no feature fails loud, naming itself. The encoded frame's column
+    order is checked here, once: every later list keeps it.
     """
     check_order(X, encoder)
     statistics = train_statistics(train, X, encoder, cfg)
@@ -72,12 +71,12 @@ def screen_features(
     features, tables, patterns = list(X.columns), [], []
     if rules.floor_z is not None:
         tables.append(apply_floor(statistics, features, protected, rules.floor_z))
-        features = _remaining(X, encoder, features, tables[-1])
+        features = _remaining(features, tables[-1])
         nulls = _by_feature(statistics, NULL_COLUMNS, features, "the train statistics")
         patterns = _promised_patterns(tables[-1], _cleared_patterns(nulls, features, rules.floor_z))
     if rules.cluster:
         tables.append(apply_cluster_rule(statistics, analysis, features, protected, patterns))
-        features = _remaining(X, encoder, features, tables[-1])
+        features = _remaining(features, tables[-1])
     return features, stack_rows(tables), statistics
 
 
@@ -108,7 +107,7 @@ def prune_features(
         X[features], y, folds, clients.to_numpy(), select_encoder(encoder, features),
         protected_features(cfg), cfg, threads,
     )  # fmt: skip
-    return _remaining(X, encoder, features, rows), rows, empty_draws
+    return _remaining(features, rows), rows, empty_draws
 
 
 def stack_rows(tables: list[pd.DataFrame]) -> pd.DataFrame:
@@ -416,7 +415,6 @@ def _fold_contributions(
     """The out-of-fold contributions (base value last) of LightGBM's fold models on `X` at
     `configuration` merged over its fixed parameters with `seed`, under the run's constraints
     on the features in the frame."""
-    check_order(X, encoder)
     monotone = {name: d for name, d in cfg.training.monotone.items() if name in X.columns}
     fixed = FAMILIES["lgbm"].fixed_params(
         cfg.task, cfg.training.objective, encoder, monotone, seed, threads,
@@ -438,12 +436,9 @@ def _contribution_shares(contributions: np.ndarray, columns: list[str]) -> pd.Se
     return pd.Series(mean_absolute / total, index=columns)
 
 
-def _remaining(
-    X: pd.DataFrame, encoder: dict, features: list[str], rows: pd.DataFrame
-) -> list[str]:
-    """`features` without the ones `rows` (one rule's) dropped; fails loud when none is left,
-    naming the rule. The frame they leave is checked against the encoder restricted to them
-    (`check_order`): `training.md` requires it after each drop, though it passes by construction."""
+def _remaining(features: list[str], rows: pd.DataFrame) -> list[str]:
+    """`features` without the ones `rows` (one rule's) dropped, in the same order; fails loud when
+    none is left, naming the rule."""
     dropped = set(rows.loc[rows["outcome"] == "dropped", "feature"])
     left = [name for name in features if name not in dropped]
     if not left:
@@ -453,7 +448,6 @@ def _remaining(
             "entry in the audit log, or training.selection.protect) or switch the rule off in "
             "training.selection"
         )
-    check_order(X[left], select_encoder(encoder, left))
     return left
 
 

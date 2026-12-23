@@ -17,14 +17,13 @@ session and shared: `test_eda.py` reads the runs and Feature Checks' tests run o
 data root. The two trained runs (`trained_card`, `trained_regression`) are built once on another
 copy, after Feature Checks there, for Training's and Evaluation's tests, and evaluated once there
 (`evaluated_card`, `evaluated_regression`). Each evaluated run is signed off and registered once
-on a copy of that root's run folders and audit logs with a shared root of its own
+on a copy of that root's run folders and Feature Checks results with a shared root of its own
 (`registered_card`, `registered_regression`), so the trained runs' audit logs see no new entry. A
 shared value is read-only; a test that changes one, or a file under it, works on its own copy.
 """
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -43,9 +42,8 @@ from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig, load_config
-from core_modelling.config.audit_log import DEFINITION, LOG_SCHEMA_VERSION, read_resolved_config
+from core_modelling.config.audit_log import LOG_SCHEMA_VERSION, read_resolved_config
 from core_modelling.config.identities import HASH_VERSION, resolved_input_hash
-from core_modelling.config.levels import LEVEL_DEFAULTS
 from core_modelling.config.replay import Entry, dump_resolved
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.eda import run_eda
@@ -351,15 +349,17 @@ class Registered:
 def copy_workspace(env: EnvironmentConfig, folder: Path) -> EnvironmentConfig:
     """`env` on a copy at `folder/data` of what signing off and registering read from its data
     root: each use case's run folders (`06_models`, without Evaluation's scores) and each data
-    definition's audit log with the `definition.json` beside it; an empty shared root at
-    `folder/shared`, given as a `file://` URI, as the cluster's is an `hdfs://` one."""
+    definition's Feature Checks result, which says what is held (no audit log: a stage writes
+    none); an empty shared root at `folder/shared`, given as a `file://` URI, as the cluster's is
+    an `hdfs://` one."""
     data, copied = Path(env.roots.data), folder / "data"
     for models in data.glob("*/06_models"):
         shutil.copytree(models, copied / models.relative_to(data),
                         ignore=shutil.ignore_patterns(SCORES_FOLDER))  # fmt: skip
-    for log in data.glob("*/04_feature/*/decisions"):
-        shutil.copytree(log, copied / log.relative_to(data))
-        shutil.copyfile(log.parent / DEFINITION, copied / log.relative_to(data).parent / DEFINITION)
+    for result in data.glob("*/04_feature/*/feature_checks/feature_checks.json"):
+        target = copied / result.relative_to(data)
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(result, target)
     update = {"data": str(copied), "shared": f"file://{folder / 'shared'}"}
     return env.model_copy(update={"roots": env.roots.model_copy(update=update)})
 
@@ -580,12 +580,3 @@ def section_model(field: FieldInfo) -> type[BaseModel] | None:
         if isinstance(arg, type) and issubclass(arg, BaseModel):
             return arg
     return None
-
-
-def level_problem(path: str, value: object, text: str) -> str | None:
-    """A config template's level path is null, and its own line names both levels' values."""
-    levels, name = LEVEL_DEFAULTS[path], path.rsplit(".", 1)[-1]
-    named = f"autonomous {levels['autonomous']} · assisted {levels['assisted']}"
-    if value is None and re.search(rf"\b{name}: null\b.*{re.escape(named)}", text):
-        return None
-    return f"{path}: must be null with `{named}` in its line's comment"

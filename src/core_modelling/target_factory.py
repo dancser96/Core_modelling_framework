@@ -3,18 +3,20 @@
 The target source (`data.sources.targets`, else the spine) is read keyed
 (`sources.read_keyed_source`) and checked before any target is built: the target column exists
 and its type and values suit the task (`TASK_SPECS`), and the source has every period from the
-observation window's first to the last labelled period + w (`last_labelled_period`). With
-`data.target.rule` set, the task's rule compares the value at t with the forward window
-t+1 … t+w of the same unit (`build_targets`). A NaN in the target column is no label, like a
-null: it is read as a null once, before the task's column check, so the rule, the checks and
-every later `target is not null` filter hold on both routes, and its count is logged and printed
-with a pointer upstream (`CLAUDE.md` §3: shown, never repaired). Without a rule, the upstream
-`column` is the target, refused when it has values in the source's last w periods, where no
-such target can be known yet. Targets are built over every row of the source, lazily in Spark,
-so every period with a complete window carries its label; the dataset selects the eligible rows
-and joins them (docs/components/target_factory.md). The lineage, the columns the target was
-built from, is excluded from the candidates (T12). `run_target_factory` reads the source once
-and prints and returns a `TargetSummary`.
+observation window's first to the last labelled period (`last_labelled_period`), + w for a
+target built here. With `data.target.rule` set, the task's rule compares the value at t with the
+forward window t+1 … t+w of the same unit (`build_targets`). A NaN in the target column is no
+label, like a null: it is read as a null once, before the task's column check, so the rule, the
+checks and every later `target is not null` filter hold on both routes, and its count is logged
+and printed with a pointer upstream (`CLAUDE.md` §3: shown, never repaired). Without a rule, the
+upstream `column` is the target, refused without a known label in the last labelled period; a
+last known label elsewhere than w periods before the source's end is a warning, and a source too
+short for that check is said to be. The target column is cast once, after its check, to the
+task's `target_type`. Targets are built over every row of the source,
+lazily in Spark, so every period with a complete window carries its label; the dataset selects
+the eligible rows and joins them (docs/components/target_factory.md). The lineage, the columns
+the target was built from, is excluded from the candidates (T12). `run_target_factory` reads the
+source once and prints and returns a `TargetSummary`.
 """
 
 from dataclasses import dataclass
@@ -23,7 +25,7 @@ from datetime import date
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType, DoubleType, FloatType
+from pyspark.sql.types import DoubleType, FloatType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig
@@ -47,10 +49,6 @@ def build_targets(source: DataFrame, cfg: UseCaseConfig) -> DataFrame:
     """
     rule, column = cfg.data.target.rule, cfg.data.target.column
     rules = TASK_SPECS[cfg.task]["target_rules"]
-    if rule not in rules:
-        raise ValueError(
-            f"unknown target rule {rule!r} for task {cfg.task!r}; its rules: {sorted(rules)}"
-        )
     w = cfg.time.target_window
     # Consecutive periods as consecutive integers: a period the unit has no row for is a gap,
     # never skipped.
@@ -68,7 +66,8 @@ def build_targets(source: DataFrame, cfg: UseCaseConfig) -> DataFrame:
 
 def _check_target_column(source: DataFrame, cfg: UseCaseConfig, name: str, log: dict) -> DataFrame:
     """The source with its target column checked: the column is in the source, its NaN are read
-    as nulls (`_read_nan_as_null`), and the task can read what remains (a 0/1 flag, an amount)."""
+    as nulls (`_read_nan_as_null`), the task can read what remains (a 0/1 flag, an amount), and it
+    is cast to the task's type: a decimal would reach the logs and the metrics as `Decimal`s."""
     column = cfg.data.target.column
     if column not in source.columns:
         raise ValueError(
@@ -76,8 +75,9 @@ def _check_target_column(source: DataFrame, cfg: UseCaseConfig, name: str, log: 
             f"{source.columns} (a source column named like a key is read as `source_<name>`)"
         )
     source = _read_nan_as_null(source, cfg, name, log)
-    TASK_SPECS[cfg.task]["check_target_column"](source, column, name)
-    return source
+    spec = TASK_SPECS[cfg.task]
+    spec["check_target_column"](source, column, name)
+    return source.withColumn(column, F.col(column).cast(spec["target_type"]))
 
 
 def _read_nan_as_null(source: DataFrame, cfg: UseCaseConfig, name: str, log: dict) -> DataFrame:
@@ -101,30 +101,55 @@ def _read_nan_as_null(source: DataFrame, cfg: UseCaseConfig, name: str, log: dic
     return source.withColumn(column, F.when(~F.isnan(value), value))
 
 
-def _check_upstream_tail(source: DataFrame, cfg: UseCaseConfig, log: dict) -> None:
-    """An upstream target has no value in the source's last w periods, where a target over
-    t+1 … t+w can't be known yet, and some value in the period before them, where it is (§4.1
-    can't be checked on an upstream target otherwise; a longer upstream window would overlap the
-    validation period's, §4.2)."""
-    spec = period_spec(cfg)
-    column, w = cfg.data.target.column, cfg.time.target_window
-    end = spec.index(log["periods"][-1])
-    tail = [period for period in log["periods"] if spec.index(period) > end - w]
-    known = F.col(column).isNotNull()
-    if source.where(F.col("period").isin(tail) & known).limit(1).count():
+def _check_upstream_labels(source: DataFrame, cfg: UseCaseConfig, log: dict) -> None:
+    """An upstream target has a known label in the last labelled period, else it is refused; the
+    last period with one joins the source's `log` as `last_known`. When the source reaches that
+    period + w, its last w periods are compared with the window (`_note_upstream_tail`); one that
+    ends earlier holds nothing to tell a matured label from one filled too early, a warning
+    printed and kept as `upstream_tail` too."""
+    spec, column = period_spec(cfg), cfg.data.target.column
+    rows = source.where(F.col(column).isNotNull()).select("period").distinct().collect()
+    known = {spec.index(row.period) for row in rows}
+    last, field = last_labelled_period(cfg)
+    if spec.index(last) not in known:
         raise ValueError(
-            f"upstream target {column!r} of {log['source']!r} has values in the source's last "
-            f"{w} periods ({spec.label(tail[0])} … {spec.label(tail[-1])}), where a target over "
-            f"t+1 … t+{w} can't be known yet: upstream either fills immature labels or uses "
-            f"another window than time.target_window ({w})"
+            f"upstream target {column!r} of {log['source']!r} has no known label in "
+            f"{spec.label(last)} ({field}): upstream has not labelled it yet, or its window is "
+            f"longer than time.target_window ({cfg.time.target_window})"
         )
-    before_tail = spec.from_index(end - w)  # by index: a gap after v + w is allowed
-    if not source.where((F.col("period") == before_tail) & known).limit(1).count():
-        raise ValueError(
-            f"upstream target {column!r} of {log['source']!r} has no value in "
-            f"{spec.label(before_tail)}, the last period where a target over t+1 … t+{w} is "
-            f"known: the upstream window seems longer than time.target_window ({w})"
-        )
+    log["last_known"] = spec.from_index(max(known))
+    end = log["periods"][-1]
+    matured = spec.from_index(spec.index(last) + cfg.time.target_window)
+    if spec.index(end) >= spec.index(matured):
+        _note_upstream_tail(cfg, log)
+        return
+    log["upstream_tail"] = (
+        f"upstream target {column!r} of {log['source']!r}: the source ends at {spec.label(end)}, "
+        f"before {spec.label(matured)} ({field} + target_window): whether its labels had matured "
+        "cannot be checked"
+    )
+    print(f"warning: {log['upstream_tail']}")
+
+
+def _note_upstream_tail(cfg: UseCaseConfig, log: dict) -> None:
+    """A warning, printed and kept in the source's `log` as `upstream_tail`, when an upstream
+    target's last known label is not in the period w before the source's end, the last one where
+    a target over t+1 … t+w is known: a later one may be immature (§4.1), an earlier one may mean
+    a longer window, whose training labels would reach into the validation period's (§4.2)."""
+    spec, w = period_spec(cfg), cfg.time.target_window
+    expected = spec.from_index(spec.index(log["periods"][-1]) - w)
+    if log["last_known"] == expected:
+        return
+    if log["last_known"] > expected:
+        cause = "upstream fills immature labels, or uses a shorter window"
+    else:
+        cause = "the labels lag the source, or upstream uses a longer window"
+    log["upstream_tail"] = (
+        f"upstream target {cfg.data.target.column!r} of {log['source']!r} has its last known "
+        f"label in {spec.label(log['last_known'])}; with time.target_window {w} and a source "
+        f"ending at {spec.label(log['periods'][-1])} it should be {spec.label(expected)}: {cause}"
+    )
+    print(f"warning: {log['upstream_tail']}")
 
 
 def last_labelled_period(cfg: UseCaseConfig) -> tuple[date, str]:
@@ -140,22 +165,23 @@ def _read_target_source(
 ) -> tuple[DataFrame, dict]:
     """The target source (the spine when `targets` is omitted), keyed and checked: the
     target column readable by the task, its NaN read as null, every period up to the last
-    labelled period + w, and an upstream target's tail; with the source's log."""
+    labelled period (+ w under a rule), and an upstream target's labels; with the source's log."""
     _check_target_names(cfg)
     sources = cfg.data.sources
     # without a target source, the first feature source (the spine, D-129)
     entry = sources.features[0] if sources.targets is None else sources.targets
     source, log = read_keyed_source(cfg, entry, env, spark)
     source = _check_target_column(source, cfg, source_name(entry), log)
+    spec, first = period_spec(cfg), cfg.time.observation_window.first
+    last, field = last_labelled_period(cfg)
+    if cfg.data.target.rule is None:  # the labels are ready: no later period is read
+        check_periods_covered(log, first, last, "target source", field, spec)
+        _check_upstream_labels(source, cfg, log)
+        return source, log
     # Every period up to the last labelled period + w: a gap nulls the w targets before it, a
     # source ending earlier leaves its labels immature (one unbroken range; real panels have it).
-    spec = period_spec(cfg)
-    last, field = last_labelled_period(cfg)
     matured = spec.from_index(spec.index(last) + cfg.time.target_window)
-    check_periods_covered(log, cfg.time.observation_window.first, matured, "target source",
-                          f"{field} + target_window", spec)  # fmt: skip
-    if cfg.data.target.rule is None:
-        _check_upstream_tail(source, cfg, log)
+    check_periods_covered(log, first, matured, "target source", f"{field} + target_window", spec)
     return source, log
 
 
@@ -164,8 +190,6 @@ def _targets_from(source: DataFrame, cfg: UseCaseConfig) -> DataFrame:
     if cfg.data.target.rule is not None:
         return build_targets(source, cfg)
     column = F.col(cfg.data.target.column)
-    if isinstance(source.schema[cfg.data.target.column].dataType, BooleanType):
-        column = column.cast("int")  # a boolean flag as 0/1, like a built target
     unknown = F.lit(None).cast("boolean").alias("null_in_window")  # upstream built it
     return source.select("unit_id", "period", column.alias("target"), unknown)
 

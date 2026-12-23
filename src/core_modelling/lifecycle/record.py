@@ -14,8 +14,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from core_modelling import __version__
-from core_modelling.artifacts import local_path
-from core_modelling.config.audit_log import find_evaluation_entry
+from core_modelling.artifacts import STAGE_SCHEMA_VERSIONS, local_path
 from core_modelling.config.replay import Entry
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.evaluation.metrics.tables import metric_key
@@ -57,14 +56,15 @@ def build_record(
     key: dict,
     cfg: UseCaseConfig,
     event: dict,
-    entries: list[Entry],
     later: list[dict],
 ) -> dict:
     """`registration.json` but its `files`, in `RECORD_KEYS` order: the model `key`, the labels
     of `cfg` as they stand now, the `event`'s keys, the identities under the names the manifest
-    and `run.json` use, the window and task of Training's resolved config, the run's own
-    entries among `entries` (the audit log), the decisions made after training (`later`), the
-    headline metrics and the scoring reference."""
+    and `run.json` use, the window and task of Training's resolved config, two entry numbers of
+    the audit log, which `decisions.json` holds (`log_entries`: the last entry Training replayed
+    and the sign-off covering the run), the decisions made after training (`later`), the headline
+    metrics, the scoring reference and the format number of the version's `findings.parquet`,
+    Feature Checks' stage version."""
     read, trained = gated.read, gated.trained
     manifest = read.manifest
     return {
@@ -83,31 +83,12 @@ def build_record(
         "observation_window": window_labels(trained),
         "validation_period": gated.evaluation["validation_period"],
         "trained_at": manifest["written_at"],
-        "log_entries": _log_entries(entries, read.run, gated.evaluation, gated.signing),
+        "log_entries": {"replayed_to": read.run["replayed_to"], "sign_off": gated.signing.seq},
         "later_decisions": later,
         "metrics": _headline_rows(gated.card, trained),
         "scoring_reference": _scoring_reference(gated),
+        "findings_schema_version": STAGE_SCHEMA_VERSIONS["feature_checks"],
     }
-
-
-def _log_entries(entries: list[Entry], run: dict, evaluation: dict, signing: Entry) -> dict:
-    """The run's own entries by their number in the working log, which `decisions.json` keeps:
-    the entry Training replayed to (which the version's copy, the entries in force alone, may
-    not hold), its Training and Evaluation `run` entries and the sign-off covering it. A `run`
-    entry the log lacks (its write failed after the stage, `RUN_ENTRY_EFFECT`) is None, and
-    printed."""
-    run_id = run["run_id"]
-    trained = [entry.seq for entry in entries
-               if (entry.stage, entry.op, entry.run_id) == ("training", "run", run_id)]  # fmt: skip
-    scored = find_evaluation_entry(entries, run_id, evaluation["validation_period"],
-                                   evaluation["resolved_input_hash"])  # fmt: skip
-    found = {"replayed_to": run["replayed_to"], "training": trained[-1] if trained else None,
-             "evaluation": scored.seq if scored else None, "sign_off": signing.seq}  # fmt: skip
-    missing = [stage for stage in ("training", "evaluation") if found[stage] is None]
-    if missing:
-        print(f"register: the audit log holds no {' and no '.join(missing)} run entry of run "
-              f"{run_id}, so the record's log_entries name none")  # fmt: skip
-    return found
 
 
 def _headline_rows(card: dict, trained: UseCaseConfig) -> list[dict]:
@@ -144,7 +125,7 @@ def _scoring_reference(gated: Gated) -> dict:
         "sources": read.training["sources"],
         "matched_share": _matched_shares(_training_log(path), joined, labels, path),
         "eligible_rows": {label: rows for label, rows in eligible.items() if label != validation},
-        "target_mean": evaluation["base"],
+        "target_mean": evaluation["train_level"],
         "features": _test_shares(gated.features, read.bundle.features),
     }
 

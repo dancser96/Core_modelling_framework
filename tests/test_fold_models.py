@@ -6,8 +6,8 @@ fold loss averaged, and the final model gives its in-sample margins. Each holds 
 target and for a zero-heavy amount, under regression's default objective and under Tweedie.
 """
 
-import dataclasses
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -94,7 +94,8 @@ def test_no_fold_model_sees_its_fold_and_each_row_gets_one_margin(
         scored.append((X_held.index.to_numpy(), margin.copy()))
         return margin
 
-    replaced = dataclasses.replace(lgbm, fit=recording_fit, predict=recording_predict)
+    recording = {"fit": recording_fit, "predict": recording_predict}
+    replaced = SimpleNamespace(**{**vars(lgbm), **recording})
     monkeypatch.setitem(FAMILIES, "lgbm", replaced)
     margins, _ = fit_fold_models(X, y, folds, "lgbm", _params("lgbm", objective), task)
     assert len(fitted) == len(scored) == FOLDS

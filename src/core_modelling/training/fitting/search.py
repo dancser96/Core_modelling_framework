@@ -40,7 +40,7 @@ from core_modelling.training.fitting.search_space import (
     start_configuration,
 )
 
-# XGBoost's float32 margins move a fold loss by about 1e-10; a trial FLAML cut short by far more
+# XGBoost's float32 margins move a fold loss by about 1e-10
 LOSS_TOLERANCE = 1e-6
 
 
@@ -127,14 +127,13 @@ def raised_trials_warning(cfg: UseCaseConfig) -> list[dict]:
     )]  # fmt: skip
 
 
-def check_search(family: str, trials: pd.DataFrame, starts: dict, budget: int | None) -> list[dict]:
+def check_search(family: str, trials: pd.DataFrame, starts: dict, budget: int) -> list[dict]:
     """Fail loud unless one family's search can be trusted: it logged a trial, every fold loss
-    is finite (FLAML goes on past a NaN or an infinity without a word) and a trial budget ran
-    that many trials (`budget` is None under a time budget). Return the warnings of a search
-    that ran weaker than declared (T39): trial 1 away from the `starts`
-    (`search_not_at_starts`), or, with more than one trial and a ranged parameter, a single
-    configuration tried (`search_tried_one_configuration`). `family_space` gives every ranged
-    parameter a start, so empty `starts` mean every parameter is a constant."""
+    is finite (FLAML goes on past a NaN or an infinity without a word) and it ran `budget`
+    trials. Return the warnings of a search that ran weaker than declared (T39): trial 1 away
+    from the `starts` (`search_not_at_starts`), or, with more than one trial and a ranged
+    parameter, a single configuration tried (`search_tried_one_configuration`). `family_space`
+    gives every ranged parameter a start, so empty `starts` mean every parameter is a constant."""
     if trials.empty:
         raise ValueError(
             f"the search of {family} logged no trial, so there is no configuration to fit; "
@@ -147,7 +146,7 @@ def check_search(family: str, trials: pd.DataFrame, starts: dict, budget: int | 
             "metric is not defined on a validation fold (one without a positive, under roc_auc "
             "or ap); FLAML searches on past it without a word, so the search is not trusted"
         )
-    if budget is not None and len(trials) != budget:
+    if len(trials) != budget:
         raise ValueError(
             f"the search of {family} ran {len(trials)} trials on a budget of {budget}: a trial "
             "budget means that many trials"
@@ -191,7 +190,7 @@ def search_families(
     """Search every listed family on its budget and pick the best.
 
     Receives the encoded train frame of the final features (one row per client and period, the
-    columns in the encoder's order, checked by the caller with `check_order`), its target, its
+    columns in the encoder's order, which no step after the encoding changes), its target, its
     fold columns (one per dealing), the final features' encoder and constraints, the resolved
     config and the thread count. Every parameter name is checked before a family's first trial.
     The best family is the one with the lowest mean fold loss over every family's trials, the
@@ -248,9 +247,7 @@ def _search_one(
         if name not in starts and name not in NOT_CONSTANTS
     }
     trials = read_trials(family, log, list(starts), constants)
-    warnings = check_search(
-        family, trials, starts, budget if training.time_budget_s is None else None
-    )
+    warnings = check_search(family, trials, starts, budget)
     best = trials.loc[trials["fold_loss"].idxmin()]
     print(
         f"search {family}: {len(trials)} trials in {trials['seconds'].sum():.0f} s, best "
@@ -261,43 +258,21 @@ def _search_one(
     return trials, fit_parameters(fixed, space, configuration), space, log, warnings
 
 
-def check_judged_model(
-    search: Search, own_loss: float, timed: bool, dealings: int
-) -> tuple[dict, list[dict]]:
+def check_judged_model(search: Search, own_loss: float, dealings: int) -> dict:
     """Whether the framework's own fold models reproduce the loss FLAML reported for the best
     trial: `own_loss` is their mean fold loss on the uncalibrated score over the same `dealings`
     of folds, as FLAML averages a trial. Returns `training.json`'s `judged_model` record (the
-    dealings, both losses, whether they agree) and the warnings, on the searched list (the
-    `unused` rule may narrow it afterwards). A different loss means the search judged another
-    model than the framework fits at that configuration, which fails loud under a trial
-    budget. Under a time budget (`timed`) FLAML stops adding LightGBM's and XGBoost's trees at
-    its deadline while its log keeps the configured count, so there it is a warning record
-    (`judged_model_differs`) with both numbers."""
+    dealings, both losses, that they agree), on the searched list (the `unused` rule may narrow
+    it afterwards). A different loss means the search judged another model than the framework
+    fits at that configuration, which fails loud."""
     family = search.family
     judged = float(search.trials.loc[search.trials["family"] == family, "fold_loss"].min())
-    agrees = abs(own_loss - judged) <= LOSS_TOLERANCE * max(1.0, abs(judged))
-    record = {"dealings": dealings, "search_loss": judged, "fold_models_loss": own_loss,
-              "agrees": bool(agrees)}  # fmt: skip
-    if agrees:
-        return record, []
-    difference = (
-        f"the search judged the best trial of {family} at a fold loss of {judged:.6f}; the "
-        f"framework's own fold models at that configuration give {own_loss:.6f} over the same "
-        f"{dealings} dealings"
-    )
-    if not timed:
+    if not abs(own_loss - judged) <= LOSS_TOLERANCE * max(1.0, abs(judged)):
         raise ValueError(
-            f"{difference}: the search judged another model than the framework fits at that "
-            "configuration"
+            f"the search judged the best trial of {family} at a fold loss of {judged:.6f}; the "
+            f"framework's own fold models at that configuration give {own_loss:.6f} over the "
+            f"same {dealings} dealings: the search judged another model than the framework fits "
+            "at that configuration"
         )
-    warning = build_warning(
-        "judged_model_differs",
-        difference,
-        "under training.time_budget_s FLAML stops adding trees at its deadline, so this "
-        "configuration may have been chosen on fewer trees than it names; every number of this "
-        "run is the framework's own fit",
-        "leave training.time_budget_s unset; training.max_iter (or training.trials) is then "
-        "the only budget",
-        family=family, search_loss=judged, fold_models_loss=own_loss, dealings=dealings,
-    )  # fmt: skip
-    return record, [warning]
+    return {"dealings": dealings, "search_loss": judged, "fold_models_loss": own_loss,
+            "agrees": True}  # fmt: skip

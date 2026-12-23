@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from pyspark.sql import SparkSession
 
+from synthetic.__main__ import parse_args
 from synthetic.output import HOLDINGS_COLUMNS, load_truth, read_output, write_mart
 
 
@@ -109,6 +110,15 @@ def test_command_line_writes_a_dataset(tmp_path: Path) -> None:
     keys = read_output(out_dir, "mart", ["client_id", "snapshot_month"])
     assert keys["snapshot_month"].nunique() == load_truth(out_dir)["n_months"] == 3
     assert f"{len(keys):,} rows" in run.stdout
+
+
+def test_command_line_refuses_checks_on_dirty_data(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The check families need clean data, so the pair is refused before anything is written."""
+    with pytest.raises(SystemExit):
+        parse_args(["--dirty", "--checks", "--out", str(tmp_path)])
+    assert "--checks needs clean data" in capsys.readouterr().err
 
 
 @pytest.mark.slow

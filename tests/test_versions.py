@@ -1,8 +1,8 @@
 """The version store with the shared root on a second local folder, given as a `file://` URI so
 that no shared path can pass through `pathlib`: a version published whole or not at all, the
 checks every read makes, the version numbers and the listing (lifecycle.md). The versions are
-hand-built (a few files and a record with their hashes, no trained model), but those of a record
-bound to its content at open, which take the registered card (`registered_card`) on a copy;
+hand-built (a few files and a record with their hashes, no trained model), but the one opened
+with an older stored config, which takes the registered card (`registered_card`) on a copy;
 `open_version` on a real version is otherwise `tests/test_register.py`'s."""
 
 import hashlib
@@ -12,10 +12,12 @@ import shutil
 from pathlib import Path
 
 import pytest
-from conftest import Registered, copy_version_as
+import yaml
+from conftest import Registered
 from pyspark.sql import SparkSession
 
 from core_modelling import transport
+from core_modelling.config.identities import resolved_input_hash
 from core_modelling.environment import EnvironmentConfig, Roots, registered_dir
 from core_modelling.lifecycle import fetch_registered, list_registered
 from core_modelling.lifecycle.versions import (
@@ -23,7 +25,9 @@ from core_modelling.lifecycle.versions import (
     RECORD_FILE,
     RECORD_KEYS,
     REGISTERED,
+    RESOLVED_CONFIG_FILE,
     STAGING,
+    file_hashes,
     next_version,
     open_version,
     publish_version,
@@ -304,72 +308,25 @@ def registered_folder(registered: Registered) -> Path:
     return Path(uri.removeprefix("file://"))
 
 
-@pytest.mark.parametrize(
-    ("key", "value", "refused"),
-    [
-        (
-            "entity",
-            "entity_b",
-            "record's entity is 'entity_b', the resolved config's 'entity_a'",
-        ),
-        ("task", "regression", "record's task is 'regression', the bundle's 'binary'"),
-        (
-            "recipe_hash",
-            "0" * 64,
-            "record's recipe_hash is 000000000000, the bundle's [0-9a-f]{12}",
-        ),
-        (
-            "feature_signature",
-            "0" * 64,
-            "record's feature_signature is 000000000000, the bundle's [0-9a-f]{12}",
-        ),
-        (
-            "observation_window",
-            {"first": "2000-01", "last": "2000-12"},
-            r"record's observation_window is 2000-01 to 2000-12, the resolved config's \S+ to \S+",
-        ),
-    ],
-)
-def test_a_record_changed_by_hand_is_refused_at_open(
-    spark: SparkSession,
-    registered_card: Registered,
-    tmp_path: Path,
-    key: str,
-    value: object,
-    refused: str,
+def test_a_version_registered_before_a_field_existed_still_opens(
+    spark: SparkSession, registered_card: Registered, tmp_path: Path
 ) -> None:
-    """A record whose entity, task, recipe hash, feature signature or observation window was
-    rewritten by hand, every file as registered, is refused at open naming both values, on a copy
-    of the shared root."""
+    """A version whose stored config lacks a field the schema now has with a default opens, the
+    default filled: its hash is taken over the file as stored."""
     record = registered_card.record
     folder = tmp_path / "shared" / record["use_case"] / "06_models" / record["model_version"]
     shutil.copytree(registered_folder(registered_card), folder)
-    (folder / RECORD_FILE).write_text(json.dumps({**record, key: value}))
+    stored = yaml.safe_load((folder / RESOLVED_CONFIG_FILE).read_text())
+    level = stored["evaluation"]["intervals"].pop("level")
+    (folder / RESOLVED_CONFIG_FILE).write_text(yaml.safe_dump(stored, sort_keys=False))
+    earlier = {
+        "resolved_input_hash": resolved_input_hash(stored),
+        "files": file_hashes(str(folder)),
+    }
+    (folder / RECORD_FILE).write_text(json.dumps({**record, **earlier}))
     env = with_shared(registered_card, tmp_path / "shared")
-    with pytest.raises(ValueError, match=rf"{refused}, so the record does not describe"):
-        with open_version(env, spark, record["use_case"], record["model_version"]):
-            pass
-
-
-def test_a_version_copied_under_another_use_case_with_its_record_renamed_is_refused(
-    spark: SparkSession, registered_card: Registered, tmp_path: Path
-) -> None:
-    """A version folder copied under another use case's name with only its record renamed is
-    refused at open naming both use cases; the copy registering the same run under that name
-    would give (`copy_version_as`) opens as that use case's."""
-    record, shared = registered_card.record, tmp_path / "shared"
-    use_case, version = record["use_case"], record["model_version"]
-    env = with_shared(registered_card, shared)
-    copy_version_as(registered_card, shared, "cc_twin")
-    with open_version(env, spark, "cc_twin", version) as opened:
-        assert (opened.record["use_case"], opened.resolved.use_case) == ("cc_twin", "cc_twin")
-    folder = shared / "cc_copy" / "06_models" / version
-    shutil.copytree(registered_folder(registered_card), folder)
-    (folder / RECORD_FILE).write_text(json.dumps({**record, "use_case": "cc_copy"}))
-    refused = f"record's use case is 'cc_copy', the resolved config's '{use_case}'"
-    with pytest.raises(ValueError, match=refused):
-        with open_version(env, spark, "cc_copy", version):
-            pass
+    with open_version(env, spark, record["use_case"], record["model_version"]) as opened:
+        assert opened.resolved.evaluation.intervals.level == level
 
 
 def test_a_mistyped_use_case_is_named_in_the_listing_and_the_fetch(
@@ -393,3 +350,25 @@ def test_a_mistyped_use_case_is_named_in_the_listing_and_the_fetch(
     assert capsys.readouterr().out == ""
     with pytest.raises(FileNotFoundError, match=r"no registered version under .*name right\?"):
         fetch_registered(env, spark, "demo_use_cse", "v001", str(tmp_path / "to"))
+
+
+def test_a_use_case_folder_that_cannot_be_listed_is_a_row_saying_so(
+    env: EnvironmentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A colleague's closed folder does not stop the listing of the others. The refusal is
+    raised by hand, as the transport raises Hadoop's: a local folder closed to this user reads
+    as missing."""
+
+    def list_names(spark: SparkSession, folder: str) -> list[str]:
+        """The shared root's two use cases, one with a staging folder, one closed."""
+        if "closed" in folder:
+            raise OSError("AccessControlException: Permission denied")
+        return ["_staging-ab"] if folder.endswith("06_models") else ["closed", USE_CASE]
+
+    monkeypatch.setattr(transport, "list_names", list_names)
+    table = list_registered(env, None)
+    assert list(table["use_case"]) == ["closed", USE_CASE]
+    assert list(table["status"]) == [
+        "not readable: AccessControlException: Permission denied",
+        STAGING,
+    ]

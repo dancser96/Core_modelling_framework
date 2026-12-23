@@ -14,9 +14,9 @@ read as `source_<name>` (`rename_reserved`); one named like a column the dataset
 name here and is handled on the read side (`dataset/panel.py`), so `data.target.column` names
 an upstream column as the source does. The log feeds the join log (docs/components/dataset.md,
 "Sources and joins"), and `check_periods_covered` is the one check that a source has every
-period a caller needs: the spine up to the validation period, the target source up to the
-validation period + w (the window's last period stands in for a null
-`time.validation_period`, an EDA-only config).
+period a caller needs: the spine and the target source up to the validation period, the target
+source w periods further where Target Factory builds the target from a rule (the window's last
+period stands in for a null `time.validation_period`, an EDA-only config).
 """
 
 from datetime import date

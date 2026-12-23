@@ -7,17 +7,20 @@ definition without a Spark job, once something has read them: the saved model in
 else the feature ledger EDA wrote. `check_names` refuses every name-carrying field's unknown names
 in one error, each with the closest known names. The audit log runs it when a `set` on such a
 field is recorded (`audit_log._set_fields`) and its feature entries read `known_columns` too; each
-stage runs it (`check_known_names`) right after resolving the config, before its first Spark job.
+stage from EDA on runs it (`check_known_names`) right after resolving the config, before its first
+Spark job.
 EDA alone skips the ledger: it is the list EDA exists to refresh, so a column the sources gained
 since, or a ledger of an older format, would otherwise stop the run that renews it. The late
-checks in `dataset/frames.py`, `eda/run.py` and Training's gate stay as the last line.
+checks in `dataset/frames.py` and `kinds.py`, `eda/run.py` and Training's gate stay as the last
+line.
 """
 
 import difflib
+from fnmatch import fnmatchcase
 
 from core_modelling.config.identities import data_definition_hash
 from core_modelling.config.replay import NAME_FIX
-from core_modelling.config.schema import HistoricPredictedRate, PreviousModel, UseCaseConfig
+from core_modelling.config.schema import UseCaseConfig, column_baselines
 from core_modelling.dataset.model_input import saved_candidates
 from core_modelling.environment import EnvironmentConfig, feature_dir
 from core_modelling.ledger import missing_analysis, read_ledger
@@ -62,14 +65,7 @@ def named_columns(resolved: UseCaseConfig) -> dict[str, list[str]]:
     """Each field that names columns → the names it holds: the keys of `features.kinds`,
     `features.order` and `training.monotone`, the lists `strata.variables`,
     `eda.key_features.include` and `training.selection.protect`, and the columns of
-    `decision.baselines` (a `previous_model`, a `historic_predicted_rate` given as a column)."""
-    baselines = []
-    for baseline in resolved.decision.baselines:
-        if isinstance(baseline, PreviousModel):
-            baselines.append(baseline.previous_model)
-        elif isinstance(baseline, HistoricPredictedRate):
-            if isinstance(baseline.historic_predicted_rate, str):
-                baselines.append(baseline.historic_predicted_rate)
+    `decision.baselines` (`column_baselines`)."""
     return {
         "features.kinds": list(resolved.features.kinds),
         "features.order": list(resolved.features.order),
@@ -77,7 +73,7 @@ def named_columns(resolved: UseCaseConfig) -> dict[str, list[str]]:
         "eda.key_features.include": list(resolved.eda.key_features.include),
         "training.monotone": list(resolved.training.monotone),
         "training.selection.protect": list(resolved.training.selection.protect),
-        "decision.baselines": baselines,
+        "decision.baselines": list(column_baselines(resolved).values()),
     }
 
 
@@ -92,16 +88,28 @@ def describe_unknown(unknown: list[str], columns: list[str]) -> str:
     return ", ".join(parts)
 
 
+def _left_out_by_patterns(resolved: UseCaseConfig, name: str) -> bool:
+    """Whether `features.candidates` leaves the column `name` out: no include pattern matches it,
+    or an exclude pattern does."""
+    patterns = resolved.features.candidates
+    included = any(fnmatchcase(name, pattern) for pattern in patterns.include)
+    return not included or any(fnmatchcase(name, pattern) for pattern in patterns.exclude)
+
+
 def check_names(resolved: UseCaseConfig, known: dict[str, bool]) -> None:
     """Refuse every name of `named_columns` that is no candidate of `known` (`known_columns`),
     or for `SUPPORTED_ONLY` no supported one, in one error: a line per field with its unknown
-    names and the closest known ones, then how a name is corrected (`NAME_FIX`)."""
+    names and the closest known ones, then how a name is corrected (`NAME_FIX`). A baseline
+    column the candidate patterns leave out passes: it needs to be no candidate, and `known`
+    cannot tell whether the sources have it, which the panel does (`_check_named_features`)."""
     candidates = list(known)
     supported = [name for name, is_supported in known.items() if is_supported]
     lines = []
     for field, names in named_columns(resolved).items():
         columns = supported if field in SUPPORTED_ONLY else candidates
         unknown = [name for name in names if name not in columns]
+        if field == "decision.baselines":
+            unknown = [name for name in unknown if not _left_out_by_patterns(resolved, name)]
         if unknown:
             scope = " (supported candidates only)" if field in SUPPORTED_ONLY else ""
             lines.append(f"  {field}{scope}: {describe_unknown(unknown, columns)}")

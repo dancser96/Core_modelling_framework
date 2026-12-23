@@ -8,8 +8,6 @@ from synthetic.checks.events import values_at
 from synthetic.truth.oracle import BINARY_TARGETS, STANDARD_TARGETS, window_probability
 from synthetic.truth.regression import COLUMNS as REGRESSION_COLUMNS
 
-KEYS = ["client_id", "snapshot_month"]
-
 
 @pytest.mark.parametrize("target", BINARY_TARGETS)
 def test_one_month_window_is_the_generators_chance(

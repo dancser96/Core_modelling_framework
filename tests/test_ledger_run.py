@@ -14,7 +14,7 @@ import pytest
 from conftest import build_entry
 
 from core_modelling.config.identities import feature_signature, resolved_input_hash, short
-from core_modelling.config.replay import Entry, replay, validate_raw
+from core_modelling.config.replay import Entry, open_flags, replay, validate_raw
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.training_views import (
@@ -28,7 +28,7 @@ from core_modelling.reporting.training_views import (
 )
 from core_modelling.run_artifacts import LEDGER_RUN_SCHEMA_VERSION, SIDECAR_FILE, read_run_ledger
 from core_modelling.stage_warnings import WARNING_KEYS
-from core_modelling.training.features.gate import Analysis, feature_set
+from core_modelling.training.features.gate import Analysis, feature_set, skipped_steps_warning
 from core_modelling.training.records.ledger_run import (
     build_run_ledger,
     client_noise_warnings,
@@ -45,11 +45,17 @@ MONOTONE = {"bal": "increasing", "tenure": "increasing", "grade": "decreasing",
             "noise": "decreasing", "held_f": "increasing", "excl_f": "increasing"}  # fmt: skip
 KEPT = ["tenure"]
 META = {"run_id": "r007", "data_definition_hash": "d" * 64}
+RAISED = {
+    "time_alignment.client_constant": {
+        "kind": "flag",
+        "count": 2,
+        "features": ["tenure", "held_f"],
+    }
+}
 ENTRIES = [
-    build_entry(1, "flag", finding="time_alignment.client_constant", features=["tenure", "held_f"]),
-    build_entry(2, "keep", features=["tenure"], findings=["time_alignment.client_constant"],
+    build_entry(1, "keep", features=["tenure"], findings=["time_alignment.client_constant"],
                 reason="static attribute"),
-    build_entry(3, "exclude", features=["excl_f"], reason="set after the offer"),
+    build_entry(2, "exclude", features=["excl_f"], reason="set after the offer"),
 ]  # fmt: skip
 
 
@@ -155,7 +161,7 @@ def _resolved(
     """The config with the constraints (and the `training` and `features` fields given),
     replayed through `ENTRIES` and marked resolved."""
     cfg = variant(training={"monotone": MONOTONE, **training}, features=features or {})
-    resolved = validate_raw(replay(cfg, ENTRIES), "test")
+    resolved = validate_raw(replay(cfg, ENTRIES, RAISED), "test")
     resolved.housekeeping = {**resolved.housekeeping, "replayed_to": len(ENTRIES),
                              "resolved_input_hash": resolved_input_hash(resolved)}  # fmt: skip
     return resolved
@@ -166,14 +172,15 @@ def _signoff(
 ) -> pd.DataFrame:
     """The sign-off table of the constructed run (or of `ledger`)."""
     ledger = _run_ledger() if ledger is None else ledger
-    return signoff_table(ledger, _analysis(), ENTRIES, _resolved(variant))
+    flags = open_flags(ENTRIES, RAISED)
+    return signoff_table(ledger, _analysis(), ENTRIES, _resolved(variant), flags)
 
 
 def test_the_run_ledger_has_the_doc_columns_and_round_trips(
     tmp_path: Path, variant: Callable[..., UseCaseConfig]
 ) -> None:
     """Exactly the documented columns plus the two train ones; the ledger and its sign-off table
-    read back as built, a second save is refused, and so is another schema version."""
+    read back as built, and another schema version is refused."""
     ledger = _run_ledger()
     assert list(ledger.columns) == [
         "feature", "selected", "dropped_by", "cluster_value", "cluster_threshold",
@@ -190,8 +197,6 @@ def test_the_run_ledger_has_the_doc_columns_and_round_trips(
     read_back = read_run_ledger(str(tmp_path))
     pd.testing.assert_frame_equal(read_back, ledger)
     pd.testing.assert_frame_equal(_signoff(variant, read_back), _signoff(variant, ledger))
-    with pytest.raises(FileExistsError, match="written once"):
-        save_run_ledger(ledger, str(tmp_path), META)
     sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
     assert sidecar["ledger_run_schema_version"] == LEDGER_RUN_SCHEMA_VERSION
     assert META.items() <= sidecar.items() and "analysis" not in sidecar
@@ -300,7 +305,7 @@ def test_the_gate_refuses_a_protect_on_no_candidate_and_warns_on_one_out_of_forc
     """A `training.selection.protect` name that is no candidate is refused; a protected candidate
     outside the feature set in force (held, lineage) stays out with one warning naming each with
     its verdict; the gate's log entry lists `protect`."""
-    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {}, {})
+    analysis = Analysis({}, {}, {"held": ["held_f"]}, pd.DataFrame(), _analysis(), {}, {})
     with pytest.raises(ValueError, match=r"training.selection.protect names \['ghost'\]"):
         feature_set(analysis, _resolved(variant, selection={"protect": ["ghost"]}), ENTRIES)
     protect = ["held_f", "fwd", "noise"]
@@ -318,7 +323,7 @@ def test_the_gate_warns_on_a_monotone_or_order_setting_out_of_force(
     """`training.monotone` on the held `held_f` and the excluded `excl_f`, and `features.order`
     on the held `held_f`, each get one warning naming the setting and the verdicts, as `protect`
     does, and no refusal; a setting on features in force gives none."""
-    analysis = Analysis({}, {}, {"held": ["held_f"]}, _analysis(), {}, {})
+    analysis = Analysis({}, {}, {"held": ["held_f"]}, pd.DataFrame(), _analysis(), {}, {})
     resolved = _resolved(variant, {"order": {"held_f": ["low", "high"], "grade": ["a", "b"]}})
     _, _, warnings = feature_set(analysis, resolved, ENTRIES)
     out = {
@@ -336,6 +341,15 @@ def test_the_gate_warns_on_a_monotone_or_order_setting_out_of_force(
     clean = _resolved(variant, monotone={"bal": "increasing"})
     _, _, warnings = feature_set(analysis, clean, ENTRIES)
     assert [w for w in warnings if w["code"] == "setting_feature_not_in_force"] == []
+
+
+def test_the_feature_checks_steps_switched_off_are_one_warning() -> None:
+    """The warning names each step Feature Checks ran without; none when all ran."""
+    (warning,) = skipped_steps_warning(["leakage", "stability"])
+    assert set(warning) == set(WARNING_KEYS) and warning["code"] == "feature_checks_steps_off"
+    assert warning["values"] == {"steps": ["leakage", "stability"]}
+    assert "without its steps leakage, stability" in warning["text"]
+    assert skipped_steps_warning([]) == []
 
 
 def test_a_family_without_split_counts_reads_in_model_from_the_gain() -> None:
@@ -383,13 +397,13 @@ def test_the_signoff_table_has_one_row_per_feature(variant: Callable[..., UseCas
     model = table.loc[table["section"] == "model"]
     assert model["feature"].tolist() == ["bal", "tenure", "grade", "prod"]
     assert model["cumulative_share"].iloc[-1] == pytest.approx(1.0)
-    assert model.iloc[1]["kept_flags"] == ["time_alignment.client_constant (#2: static attribute)"]
+    assert model.iloc[1]["kept_flags"] == ["time_alignment.client_constant (#1: static attribute)"]
     rows = table.set_index("feature")
     assert rows.loc["held_f", "open_flags"] == ["time_alignment.client_constant"]
     assert rows.loc["held_f", "monotone"] == "increasing"
     assert rows.loc["held_f", "wrong_sign"] == False  # noqa: E712 (a nullable boolean)
     assert rows.loc["excl_f", "exclude_reason"] == "set after the offer"
-    assert rows.loc["excl_f", "exclude_entry"] == 3
+    assert rows.loc["excl_f", "exclude_entry"] == 2
     assert rows.loc["noise", "dropped_by"] == "floor" and pd.isna(rows.loc["noise", "wrong_sign"])
     declared = signoff_view(table, None)["sections"]["declared_not_in_model"].data
     assert declared["feature"].tolist() == ["held_f", "excl_f", "noise"]
@@ -466,7 +480,8 @@ def _signed_entry(run: str) -> Entry:
     """Entry 4: a person's sign-off of `run`'s final features, each numeric and undirected."""
     signed = [{"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in FINAL]
     return build_entry(4, "sign_off", stage="sign_off", run_id=run, features=FINAL,
-                       signed_features=signed, signature=feature_signature(signed))  # fmt: skip
+                       signed_features=signed,
+                       feature_signature=feature_signature(signed))  # fmt: skip
 
 
 def test_the_signoff_view_names_its_entry_and_signature_never_the_run(
@@ -478,7 +493,7 @@ def test_the_signoff_view_names_its_entry_and_signature_never_the_run(
     view = signoff_view(_signoff(variant), signed)
     parts = [view["status"], view["warnings"], *view["sections"].values()]
     html = "".join(part if isinstance(part, str) else part.to_html() for part in parts)
-    assert f"which covers feature signature {short(signed.signature)}" in view["status"]
+    assert f"which covers feature signature {short(signed.feature_signature)}" in view["status"]
     assert "r003" not in html
 
 
@@ -488,20 +503,10 @@ def _one_trial() -> pd.DataFrame:
                          "improving": [True], "configuration": ["{}"]})  # fmt: skip
 
 
-def test_inputs_that_break_a_shape_fail_loud() -> None:
-    """A selection row for an unknown feature, a final feature without contributions and a
-    final model without a split."""
+def test_a_final_model_without_a_split_fails_loud() -> None:
+    """A final model whose total gain is 0 gives no feature a share."""
     description, contributions, values = _model_inputs(LGBM_SPLITS)
     encoder, shares = _encoder()
-    ghost = pd.concat([_selection(), pd.DataFrame([{"feature": "ghost", "rule": "floor",
-                       "value": 0.6, "threshold": 0.5, "outcome": "passed"}])])  # fmt: skip
-    with pytest.raises(ValueError, match=r"unknown features.*ghost"):
-        build_run_ledger(ghost, _statistics(), description, contributions, values, encoder,
-                         shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
-    short = contributions.drop(columns="prod")
-    with pytest.raises(ValueError, match="every final feature needs its contributions"):
-        build_run_ledger(_selection(), _statistics(), description, short, values[short.columns],
-                         encoder, shares, MONOTONE, _analysis(), KEPT)  # fmt: skip
     no_gain = {**description, "gain": dict.fromkeys(FINAL, 0.0)}
     with pytest.raises(ValueError, match="made no split"):
         build_run_ledger(_selection(), _statistics(), no_gain, contributions, values, encoder,

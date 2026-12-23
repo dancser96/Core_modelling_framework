@@ -10,10 +10,11 @@ import pytest
 from pyspark.sql import SparkSession
 
 from core_modelling import environment_check
-from core_modelling.environment import EnvironmentConfig, Roots
+from core_modelling.environment import EnvironmentConfig, Roots, Source
 from core_modelling.environment_check import (
     CHECKED_VERSIONS,
     READ_VERSIONS,
+    _check_sources,
     _check_versions,
     _reported,
     _root_row,
@@ -35,6 +36,7 @@ def test_every_check_passes_on_the_laptop(spark: SparkSession, tmp_path: Path) -
     assert table[~table["passed"]].empty, table[~table["passed"]].to_string()
     checks = set(table["check"])
     assert {"roots.data removal", "roots.shared removal", "python workers"} <= checks
+    assert "driver memory 2g, time zone UTC, catalog in-memory" in table["found"].iloc[0]
     publishing = {"roots.shared disk round trip", "roots.shared Spark parquet"}
     assert publishing <= checks and "roots.data Spark parquet" not in checks
     assert not any(tmp_path.rglob("_check-*"))
@@ -69,6 +71,24 @@ def test_a_spark_write_pyspark_raises_as_its_own_class_gives_a_failed_row(
     assert row["found"].startswith("IllegalArgumentException: ") and "\n" not in row["found"]
 
 
+def test_each_source_gives_a_row_from_its_schema(spark: SparkSession, tmp_path: Path) -> None:
+    """A source that is there passes with its number of columns; a folder and a table that are
+    not there are failed rows on one line, not crashes."""
+    spark.range(3).write.parquet(f"file://{tmp_path}/mart")
+    sources = {
+        "mart": Source(format="parquet", path=str(tmp_path / "mart")),
+        "no_folder": Source(format="parquet", path=str(tmp_path / "absent")),
+        "no_table": Source(format="table", table="default.absent"),
+    }
+    roots = Roots(data=str(tmp_path))
+    env = EnvironmentConfig(schema_version=1, entity="entity_a", roots=roots, sources=sources)
+    mart, no_folder, no_table = _check_sources(env, spark)
+    assert (mart["check"], mart["passed"], mart["found"]) == ("source mart", True, "1 columns")
+    for row, error in ((no_folder, "PATH_NOT_FOUND"), (no_table, "TABLE_OR_VIEW_NOT_FOUND")):
+        assert not row["passed"] and "save_model_input" in row["decides"]
+        assert row["found"].startswith(f"AnalysisException: [{error}]")
+
+
 def test_the_checked_versions_are_the_requirements_pins() -> None:
     """`CHECKED_VERSIONS` is requirements.txt's pins, which an installed package cannot read."""
     pins = dict(
@@ -85,8 +105,7 @@ FAKE_PINS = {
     "jinja2": library_version("jinja2"),
     "pydantic": library_version("pydantic"),
 }
-PIP = [sys.executable, "-m", "pip", "install", "--no-input"]
-PIP += [f"{library}=={pin}" for library, pin in FAKE_PINS.items()]
+PIP = [sys.executable, "-m", "pip", "install", "--no-input", "--no-deps", "pyyaml==0.0.1"]
 
 
 def _fake_run(
@@ -125,24 +144,25 @@ def test_an_install_runs_only_when_asked_and_a_version_differs(
     assert at_pins == []
 
 
-def test_one_install_of_every_pin_and_the_rows_from_a_fresh_read(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("now", "found", "decides"),
+    [
+        ("0.0.1", "0.0.1 after pip install; was {was}", "installed: restart the kernel"),
+        ("0.0.2", "was {was}; now 0.0.2", "pyyaml is not at 0.0.1 after pip install"),
+    ],
+)
+def test_the_install_takes_only_the_library_off_its_pin(
+    monkeypatch: pytest.MonkeyPatch, now: str, found: str, decides: str
 ) -> None:
-    """One pip call with every pin, then one fresh read: pyyaml now at its pin asks for a
-    restart, pydantic moved off its pin by the install fails, jinja2 stays passed."""
-    after = {**FAKE_PINS, "pydantic": "0.0.2"}
-    outputs = [(0, "Successfully installed", ""), (0, json.dumps(after) + "\n", "")]
+    """pip and the fresh read get pyyaml alone, without its dependencies: at its pin it asks for
+    a restart, still off it for the platform team; the other rows stay passed."""
+    outputs = [(0, "Successfully installed", ""), (0, json.dumps({"pyyaml": now}) + "\n", "")]
     commands = _fake_run(monkeypatch, FAKE_PINS, outputs)
-    pyyaml, jinja2, pydantic = _check_versions(install=True)
-    assert commands == [PIP, [sys.executable, "-c", READ_VERSIONS, *FAKE_PINS]]
-    assert not pyyaml["passed"] and pyyaml["decides"].startswith("installed: restart the kernel")
-    assert (
-        pyyaml["found"] == f"0.0.1 after pip install; was {library_version('pyyaml')} (pin 0.0.1)"
-    )
-    assert jinja2["passed"]
-    pin = FAKE_PINS["pydantic"]
-    assert (pydantic["passed"], pydantic["found"]) == (False, f"was {pin}; now 0.0.2")
-    assert pydantic["decides"].startswith(f"pydantic is not at {pin} after pip install")
+    pyyaml, *others = _check_versions(install=True)
+    assert commands == [PIP, [sys.executable, "-c", READ_VERSIONS, "pyyaml"]]
+    assert not pyyaml["passed"] and pyyaml["decides"].startswith(decides)
+    assert pyyaml["found"] == found.format(was=f"{library_version('pyyaml')} (pin 0.0.1)")
+    assert all(row["passed"] for row in others)
 
 
 def test_a_failed_install_shows_pips_last_line(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,7 +22,7 @@ from core_modelling.reporting.html import paragraph, preformatted, style_table
 
 STAT_STYLE = "display: inline-block; margin: 4px 16px 4px 0"  # a headline figure
 VALUE_STYLE = "display: block; font-weight: 600"  # its value on one line, its label below
-STEP_THRESHOLDS = "each threshold a config leaf; a step left out of the mapping is skipped"
+STEP_THRESHOLDS = "each threshold a config leaf; a step set to null is off"
 
 CHOICES: dict[str, dict] = {
     "automation_level": {
@@ -105,7 +105,7 @@ CHOICES: dict[str, dict] = {
     "bins": {
         "label": "Quantile bins per numeric (eda.bins)",
         "path": "eda.bins",
-        "alternatives": "an integer of at least 2 | null",
+        "alternatives": "an integer of at least 2",
     },
     "key_features": {
         "label": "Key-feature rule",
@@ -176,7 +176,7 @@ CHOICES: dict[str, dict] = {
     "skipped_steps": {
         "label": "Steps skipped",
         "path": None,
-        "alternatives": "list the step in feature_checks; the section left out runs all five",
+        "alternatives": "a step runs unless feature_checks sets it to null",
     },
     "compared_periods": {
         "label": "Compared periods",
@@ -202,13 +202,17 @@ def _show(value: object) -> str:
 
 
 def _choice_value(name: str, values: dict[str, object], raw: dict) -> object:
-    """A choice's value: the caller's, else the config's at its path; no path, no value fails."""
+    """A choice's value: the caller's, else the config's at its path, the decision's with its list
+    size when it has one; no path, no value fails."""
     if name in values:
         return values[name]
     choice = CHOICES[name]
     if choice["path"] is None:
         raise ValueError(f"choice {choice['label']!r} has no config path: pass its value")
-    return get_at(raw, choice["path"])
+    value = get_at(raw, choice["path"])
+    if name == "decision" and raw["decision"]["n"] is not None:
+        return f"{value}, n = {raw['decision']['n']:,}"
+    return value
 
 
 def choices_block(resolved: UseCaseConfig, names: list[str], values: dict[str, object]) -> Styler:

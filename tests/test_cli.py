@@ -1,6 +1,10 @@
-"""The CLI parser (`__main__.py`): `decide --update-reason` takes a reason alone, `infer` names
-its use cases, and `check` and `init` take their new options. No Spark session and no file is
-read."""
+"""The CLI parser (`__main__.py`): `decide --update-reason` takes a reason alone, a repeated list
+option adds up, `infer` names its use cases, and `check` and `init` take their options and start
+without the model libraries. No Spark session is started."""
+
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -40,16 +44,45 @@ def test_infer_naming_no_use_case_is_refused_before_a_session(
     assert "name the use cases to score" in capsys.readouterr().err
 
 
-def test_tidy_takes_no_other_option_and_a_decision_needs_a_reason(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """`decide --tidy` beside `--reason` or a decision's operand stops at the parser, before the
-    config is read (it does not exist); a decision without `--reason` stops there too."""
-    tidy = ["decide", "use_case.yml", "--tidy"]
-    for extra in (["--reason", "a leak"], ["--keep", "age"]):
-        with pytest.raises(SystemExit):
-            main([*tidy, *extra])
-        assert "decide --tidy records no entry; it takes no" in capsys.readouterr().err
+def test_a_decision_needs_a_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    """A decision without `--reason` stops at the parser, before the config is read."""
     with pytest.raises(SystemExit):
         main(["decide", "use_case.yml", "--exclude", "age"])
-    assert "decide needs --reason" in capsys.readouterr().err
+    assert "the following arguments are required: --reason" in capsys.readouterr().err
+
+
+def test_a_repeated_list_option_adds_up_and_a_second_set_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--exclude a --exclude b` names both; an entry holds one setting, so a second `--set` stops
+    at the parser."""
+    args = _build_parser().parse_args([*DECIDE, "--exclude", "a", "b", "--exclude", "c"])
+    assert args.exclude == ["a", "b", "c"]
+    args = _build_parser().parse_args([*DECIDE, "--evidence", "a", "--evidence", "b"])
+    assert args.evidence == ["a", "b"]
+    with pytest.raises(SystemExit):
+        main([*DECIDE, "--set", "a=1", "--set", "b=2"])
+    assert "--set takes one setting" in capsys.readouterr().err
+
+
+def test_copy_from_takes_no_reason_and_no_operand(capsys: pytest.CaptureFixture[str]) -> None:
+    """`--copy-from` keeps each decision's own reason, so it takes none, nor an operand."""
+    with pytest.raises(SystemExit):
+        main([*DECIDE, "--copy-from", "0123456789ab", "--keep", "age"])
+    error = capsys.readouterr().err
+    assert "it takes no" in error and "--reason" in error and "--keep" in error
+
+
+def test_check_and_init_start_without_the_model_libraries(tmp_path: Path) -> None:
+    """With no model library importable the command line still imports, parses and runs `init`,
+    so `check` can report the missing one."""
+    code = (
+        "import sys\n"
+        "for name in ('flaml', 'lightgbm', 'xgboost', 'catboost', 'shap', 'sklearn', 'scipy'):\n"
+        "    sys.modules[name] = None\n"
+        "from core_modelling.__main__ import main\n"
+        "main(sys.argv[1:])"
+    )
+    command = [sys.executable, "-c", code, "init", str(tmp_path / "uc"), "--config", "my_case"]
+    subprocess.run(command, check=True, capture_output=True)
+    assert (tmp_path / "uc" / "my_case.yml").is_file()

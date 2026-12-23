@@ -1,15 +1,15 @@
-"""The config spine: the example and the template load, level defaults resolve, every rule fails
+"""The config spine: the example and the template load, defaults resolve, every rule fails
 loud with a message naming the problem."""
 
 import copy
 import re
 from datetime import date
 from pathlib import Path
-from typing import get_args, get_origin
+from typing import get_origin
 
 import pytest
 import yaml
-from conftest import PLACEHOLDERS, build_entry, level_problem, section_model
+from conftest import PLACEHOLDERS, build_entry, section_model
 from pydantic import BaseModel, TypeAdapter
 
 from core_modelling.config import UseCaseConfig, load_config
@@ -18,22 +18,18 @@ from core_modelling.config.identities import (
     data_definition_hash,
     resolved_input_hash,
 )
-from core_modelling.config.levels import (
-    LEVEL_DEFAULTS,
-    LEVELS,
-    apply_level_defaults,
-    unmark_level_filled,
-)
 from core_modelling.config.migrations import MIGRATIONS
 from core_modelling.config.replay import replay, validate_raw
 from core_modelling.config.schema import (
-    EVERY_CHECK,
     LOG_LINK_OBJECTIVES,
     REPORT_VIEWS,
+    TASK_CHOICES,
+    FeatureChecks,
     snapshot_period,
 )
 from core_modelling.evaluation.views.report import VIEWS
 from core_modelling.model.calibration import LINK_BY_OBJECTIVE
+from core_modelling.tasks import TASK_SPECS
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "tests/conf/cc_acquisition.yml"
@@ -73,59 +69,45 @@ def _error(tmp_path: Path, raw: dict) -> str:
     return str(info.value)
 
 
-def test_example_loads_with_level_defaults_and_explicit_values() -> None:
-    """Null level fields take the assisted defaults; explicit values stay."""
+def test_example_loads_with_the_nulls_filled_and_explicit_values() -> None:
+    """The nulls take the values in force, recorded by path; explicit values stay."""
     cfg = load_config(EXAMPLE)
-    assert cfg.training.max_iter == 60
-    assert cfg.evaluation.slices.top_pct == [0.01, 0.10]  # explicit, not the level's list
-    assert cfg.training.calibration.method == "platt"
+    assert cfg.evaluation.slices.top_pct == [0.01, 0.10]  # explicit, not the default list
     assert cfg.features.excluded == []
     filled = {"decision.metric": "log_loss", "training.objective": "log_loss",
-              "training.calibration.method": "platt"}  # fmt: skip
-    assert cfg.housekeeping == {"level_filled": ["training.max_iter"], "task_filled": filled}
+              "training.calibration.method": "platt", "data.rate_band.max": 0.5,
+              "training.max_iter": 60}  # fmt: skip
+    assert cfg.housekeeping == {"task_filled": filled}
 
 
-def test_top_n_is_a_plain_default_at_both_levels(tmp_path: Path, raw: dict) -> None:
-    """EDA's key features are ten at either level, the `eda` section left out included."""
-    del raw["eda"]
-    for level in LEVELS:
-        raw["automation_level"] = level
-        cfg = _load(tmp_path, raw)
-        assert cfg.eda.key_features.top_n == 10
-        assert "eda.key_features.top_n" not in cfg.housekeeping["level_filled"]
-
-
-def test_autonomous_level_gives_its_own_defaults(tmp_path: Path, raw: dict) -> None:
-    """The same file at the autonomous level, without its `evaluation` and `training` sections,
-    resolves the smaller budgets."""
-    raw["automation_level"] = "autonomous"
-    del raw["evaluation"], raw["training"]  # every training field defaults or is level-filled
+@pytest.mark.parametrize("level", ["autonomous", "assisted"])
+def test_the_automation_level_changes_no_default(tmp_path: Path, raw: dict, level: str) -> None:
+    """The `eda`, `training` and `evaluation` sections may be left out, and both levels then
+    resolve the same values."""
+    del raw["eda"], raw["training"], raw["evaluation"]
+    raw["automation_level"] = level
     cfg = _load(tmp_path, raw)
     assert (cfg.eda.key_features.top_n, cfg.training.max_iter) == (10, 60)
-    assert cfg.training.calibration.method == "platt"
-    assert cfg.evaluation.slices.top_pct == [0.01, 0.1]
-    assert cfg.housekeeping["level_filled"] == list(LEVEL_DEFAULTS)
+    assert cfg.evaluation.slices.top_pct == [0.01, 0.05, 0.1]
 
 
-def test_levels_match_the_schema_and_a_bad_level_fails_before_validation(raw: dict) -> None:
-    """`LEVELS` is the schema's Literal; a missing or retired level stops the level fill loud."""
-    assert set(LEVELS) == set(get_args(UseCaseConfig.model_fields["automation_level"].annotation))
-    for level in ("standard", None):
-        raw["automation_level"] = level
-        with pytest.raises(ValueError, match=f"automation_level must be one of .*got {level!r}"):
-            apply_level_defaults(raw)
+def test_an_unknown_automation_level_is_refused(tmp_path: Path, raw: dict) -> None:
+    """A retired or missing level fails naming the field."""
+    raw["automation_level"] = "standard"
+    assert "automation_level" in _error(tmp_path, raw)
 
 
-def test_a_set_on_a_section_unmarks_the_level_paths_under_it_only() -> None:
-    """A section path takes its level paths off the list; a mere name prefix does not."""
-    raw = {"housekeeping": {"level_filled": ["evaluation.slices.top_pct", "training.max_iter"]}}
-    assert unmark_level_filled(raw, "evaluation.sl")["housekeeping"]["level_filled"] == [
-        "evaluation.slices.top_pct",
-        "training.max_iter",
-    ]
-    assert unmark_level_filled(raw, "evaluation.slices")["housekeeping"]["level_filled"] == [
-        "training.max_iter"
-    ]
+def test_unfilled_placeholders_are_refused_listing_every_path(tmp_path: Path) -> None:
+    """The template as copied names each value still to fill, the dates included; a filter's
+    comparisons are no placeholder."""
+    message = _error(tmp_path, yaml.safe_load(TEMPLATE.read_text()))
+    for left in ("domain: <domain>", "data.sources.features.0: <feature_source>",
+                 "data.target.column: <target_column>", "strata.variables.0: <strata_variable>",
+                 "time.validation_period: <validation_period>"):  # fmt: skip
+        assert left in message
+    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw["data"]["eligibility"]["modelling"][0]["filter"] = "age < 90 AND cc_flag <> 1 AND age > 18"
+    _load(tmp_path, raw)
 
 
 def test_filled_template_loads(tmp_path: Path) -> None:
@@ -138,7 +120,6 @@ def test_filled_template_loads(tmp_path: Path) -> None:
     path.write_text(text)
     cfg = load_config(path)
     assert cfg.use_case == "cc_acquisition"
-    assert cfg.housekeeping["level_filled"] == list(LEVEL_DEFAULTS)  # the template leaves them all
 
 
 def _says_required(name: str, text: str) -> bool:
@@ -147,9 +128,8 @@ def _says_required(name: str, text: str) -> bool:
 
 
 def _template_problems(model: type[BaseModel], node: dict, prefix: str, text: str) -> list[str]:
-    """`model`'s fields against the template's `node`: each is present; a required one not filled
-    by the level says `# required` (a placeholder value marks itself); a level path is null with
-    both values named; any other optional value is the schema default."""
+    """`model`'s fields against the template's `node`: each is present; a required one says
+    `# required` (a placeholder value marks itself); an optional value is the schema default."""
     problems = []
     for name, field in model.model_fields.items():
         path, section, value = prefix + name, section_model(field), node.get(name)
@@ -158,17 +138,14 @@ def _template_problems(model: type[BaseModel], node: dict, prefix: str, text: st
         if name not in node:
             problems.append(f"{path}: not in the template")
             continue
-        by_level = any(key == path or key.startswith(f"{path}.") for key in LEVEL_DEFAULTS)
         placeholder = section is None and "<" in str(value)
-        if field.is_required() and not (by_level or placeholder or _says_required(name, text)):
+        if field.is_required() and not (placeholder or _says_required(name, text)):
             problems.append(f"{path}: required, its line needs `# required`")
         if section is not None and get_origin(field.annotation) is dict:
             for key, item in value.items():
                 problems += _template_problems(section, item, f"{path}.{key}.", text)
         elif section is not None and isinstance(value, dict):
             problems += _template_problems(section, value, f"{path}.", text)
-        elif path in LEVEL_DEFAULTS:
-            problems += [problem for problem in [level_problem(path, value, text)] if problem]
         elif not field.is_required():
             default = field.get_default(call_default_factory=True)
             default = TypeAdapter(field.annotation).dump_python(default, mode="json")
@@ -190,14 +167,6 @@ def test_unknown_key_fails_naming_it(tmp_path: Path, raw: dict) -> None:
     raw["training"]["max_iters"] = 10
     message = _error(tmp_path, raw)
     assert "profile" in message and "max_iters" in message
-
-
-@pytest.mark.parametrize("section", [{"model": "production"}, None], ids=["filled", "empty"])
-def test_inference_section_refused_by_name(tmp_path: Path, raw: dict, section: dict | None) -> None:
-    """The removed `inference` section is refused saying it is gone, also when it is empty: the
-    version that scores is an argument of the scoring call (D-143)."""
-    raw["inference"] = section
-    assert "the inference section is gone" in _error(tmp_path, raw)
 
 
 @pytest.mark.parametrize("field", ["product", "activity"])
@@ -483,7 +452,8 @@ def test_future_schema_version_refused(tmp_path: Path, raw: dict) -> None:
 def test_old_schema_version_migrates_with_a_warning(
     tmp_path: Path, raw: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A version-0 file loads through its migration and warns; without one it fails naming it."""
+    """A version-0 file loads through its migration and warns in a category Python shows by
+    default; without one it fails naming it."""
     raw["schema_version"] = 0
     raw["training"]["selection"] = {"z_floor": 2.5}  # the old name a migration would rename
 
@@ -495,7 +465,7 @@ def test_old_schema_version_migrates_with_a_warning(
     with pytest.raises(ValueError, match="no migration from config schema_version 0"):
         _load(tmp_path, raw)
     monkeypatch.setitem(MIGRATIONS, 0, rename_floor)
-    with pytest.warns(DeprecationWarning, match="config schema_version 0 is deprecated"):
+    with pytest.warns(FutureWarning, match="config schema_version 0 is deprecated"):
         cfg = _load(tmp_path, raw)
     assert cfg.training.selection.floor_z == 2.5
 
@@ -516,14 +486,6 @@ def test_file_with_replay_fields_refused(tmp_path: Path, raw: dict) -> None:
     raw["housekeeping"] = {"framework_version": "0.1.0"}
     with pytest.raises(ValueError, match="housekeeping is written by resolve_config"):
         _load(tmp_path, raw)
-
-
-def test_entities_block_refused_naming_the_new_shape(tmp_path: Path, raw: dict) -> None:
-    """A config of the old shape, its sources listed per entity, is refused naming `entity` and
-    `data.sources` (D-034)."""
-    raw["entities"] = {raw.pop("entity"): {"sources": raw["data"].pop("sources")}}
-    message = _error(tmp_path, raw)
-    assert "the entities block is gone" in message and "data.sources" in message
 
 
 def test_negative_downsampling_needs_a_binary_target(tmp_path: Path, raw: dict) -> None:
@@ -631,20 +593,23 @@ def test_feature_checks_left_out_runs_every_step_with_its_defaults(
     """Without the section, all five steps run with the finding table's defaults."""
     del raw["feature_checks"]
     checks = _load(tmp_path, raw).feature_checks
-    assert checks == EVERY_CHECK
+    assert checks == FeatureChecks()
     assert (checks.leakage.concordance_max, checks.stability.psi_max) == (0.80, 0.25)
     assert checks.stability.psi_note_min == 0.10
     assert checks.quality.nulls_may_be_zeros.zero_share_max == 0.005
 
 
-def test_step_left_out_of_a_present_mapping_is_not_run(tmp_path: Path, raw: dict) -> None:
-    """A present mapping runs only the steps it names, each with its defaults filled (V6)."""
-    raw["feature_checks"] = {"leakage": {"concordance_max": 0.9}}
-    checks = _load(tmp_path, raw).feature_checks
+def test_one_threshold_written_leaves_the_other_steps_on(tmp_path: Path, raw: dict) -> None:
+    """A step left out of a present mapping runs with its defaults (§4.5); `<step>: null` turns
+    that step off alone, and survives the dump the replay validates again."""
+    raw["feature_checks"] = {"leakage": {"concordance_max": 0.9}, "redundancy": None}
+    cfg = _load(tmp_path, raw)
+    checks, defaults = cfg.feature_checks, FeatureChecks()
     assert (checks.leakage.concordance_max, checks.leakage.rare_effect_max) == (0.9, 0.8)
-    assert checks.leakage.dominant_share_min == 0.90
-    left_out = [checks.quality, checks.time_alignment, checks.stability, checks.redundancy]
-    assert left_out == [None] * 4
+    for step in ("quality", "time_alignment", "stability"):
+        assert getattr(checks, step) == getattr(defaults, step)
+    assert checks.redundancy is None
+    assert UseCaseConfig.model_validate(cfg.model_dump(mode="json")) == cfg
 
 
 @pytest.mark.parametrize(
@@ -663,12 +628,12 @@ def test_feature_checks_leaves_refuse_values_outside_their_bounds(
     assert leaf in _error(tmp_path, raw)
 
 
-def test_present_mapping_naming_no_step_refused(tmp_path: Path, raw: dict) -> None:
-    """`feature_checks: {}` would run no check at all (§4.5): refused naming the five steps."""
+def test_every_step_turned_off_is_refused(tmp_path: Path, raw: dict) -> None:
+    """Five nulls would run no check at all (§4.5): refused; an empty mapping runs all five."""
+    raw["feature_checks"] = dict.fromkeys(FeatureChecks.model_fields)
+    assert "feature_checks turns every step off" in _error(tmp_path, raw)
     raw["feature_checks"] = {}
-    message = _error(tmp_path, raw)
-    assert "must name at least one step" in message
-    assert "quality, leakage, time_alignment, stability, redundancy" in message
+    assert _load(tmp_path, raw).feature_checks == FeatureChecks()
 
 
 def test_nulls_informative_min_must_lie_below_the_leak_bound(tmp_path: Path, raw: dict) -> None:
@@ -757,11 +722,10 @@ def test_weekly_snapshot_compares_by_period_index(tmp_path: Path, raw: dict) -> 
     assert "eda.snapshot 2025-W34 is outside" in _error(tmp_path, raw)
 
 
-def test_bins_null_turns_binning_off_and_one_bin_is_refused(tmp_path: Path, raw: dict) -> None:
-    """`null` makes every value its own bin; one bin would hold everything."""
-    raw["eda"]["bins"] = None
-    assert _load(tmp_path, raw).eda.bins is None
-    raw["eda"]["bins"] = 1
+@pytest.mark.parametrize("bins", [None, 1])
+def test_bins_is_a_count_of_at_least_two(tmp_path: Path, raw: dict, bins: int | None) -> None:
+    """No null (there is no exact path); one bin would hold everything."""
+    raw["eda"]["bins"] = bins
     assert "eda.bins" in _error(tmp_path, raw)
 
 
@@ -798,6 +762,7 @@ def test_modelling_fields_load_with_their_defaults(tmp_path: Path, raw: dict) ->
     assert cfg.features.order == {}
     assert training.estimator_list == ["lgbm", "xgboost", "xgb_limitdepth", "catboost"]
     assert (training.trials, training.folds, training.fold_repeats) == (None, 5, 1)
+    assert training.drop_refit_clusters == 10
     assert (training.objective, training.tweedie_variance_power) == ("log_loss", None)
     assert (training.monotone, training.search_space) == ({}, {})
     assert training.selection.model_dump() == {
@@ -886,9 +851,11 @@ def test_a_task_change_on_a_dump_derives_the_filled_values_again(cfg_dump: dict)
     """A value the task filled is derived again when the dump is validated with another task; a
     value written explicitly stays (and is checked)."""
     cfg_dump["task"] = "regression"
+    cfg_dump["data"]["target"] = {"rule": "forward_sum", "column": "spend_cc_vol"}
     regression = UseCaseConfig.model_validate(cfg_dump)
     assert (regression.decision.metric, regression.training.objective) == ("rmse", "squared_error")
     assert regression.training.calibration.method == "none"
+    assert regression.data.rate_band.max is None
     # Why the record holds values: an edit of a filled path outside the log stays explicit.
     edited = regression.model_dump(mode="json")
     edited["training"]["objective"] = "tweedie"
@@ -919,7 +886,7 @@ def test_a_set_of_the_objective_refills_the_calibration(tmp_path: Path, raw: dic
             build_entry(seq, "set", stage="training", path=path, to=value)
             for seq, (path, value) in enumerate(changes, start=1)
         ]
-        return validate_raw(replay(cfg, entries), "the replay")
+        return validate_raw(replay(cfg, entries, {}), "the replay")
 
     tweedie = resolved(("training.objective", "tweedie")).training
     assert (tweedie.calibration.method, tweedie.tweedie_variance_power) == ("mean", 1.5)
@@ -940,6 +907,8 @@ def test_a_set_of_the_objective_refills_the_calibration(tmp_path: Path, raw: dic
         ("training.trials", {"lgbm": 10}, "must name exactly the listed families"),
         ("training.search_space", {"rf": {}}, "training.search_space.rf"),
         ("training.folds", 1, "training.folds"),
+        ("training.drop_refit_clusters", -1, "training.drop_refit_clusters"),
+        ("training.time_budget_s", 60, "training.time_budget_s"),
         ("training.fold_repeats", 0, "training.fold_repeats"),
         ("training.monotone", {"income": "up"}, "training.monotone.income"),
         ("training.categoricals", {"unordered": "onehot"}, "training.categoricals.unordered"),
@@ -1008,50 +977,27 @@ def test_search_space_leaf_is_a_range_or_a_constant(
 
 
 @pytest.mark.parametrize(
-    ("family", "parameter"),
-    [("xgboost", "scale_pos_weight"), ("lgbm", "is_unbalance"), ("lgbm", "class_weight"),
-     ("catboost", "class_weights"), ("catboost", "auto_class_weights"),
-     ("xgboost", "Scale_Pos_Weight")],
+    ("family", "parameter", "message"),
+    [("lgbm", "class_weight", "are class weights, which change the class balance"),
+     ("xgboost", "scale_pos_weight", "use `training.sampling: negative_downsampling`"),
+     ("lgbm", "objective", "`objective` comes from training.objective"),
+     ("xgboost", "random_state", "`random_state` comes from training.seed"),
+     *[("catboost", name, "are not taken") for name in (
+         "objective", "random_state", "thread_count", "ignored_features", "feature_weights",
+         "first_feature_use_penalties", "per_object_feature_penalties",
+         "per_float_feature_quantization")],
+     *[("xgboost", name, "are not taken") for name in ("interaction_constraints",
+                                                       "feature_weights")]],
 )  # fmt: skip
-def test_class_weights_refused_pointing_to_sampling(
-    tmp_path: Path, raw: dict, family: str, parameter: str
+def test_what_the_search_may_not_set_is_refused_at_load(
+    tmp_path: Path, raw: dict, family: str, parameter: str, message: str
 ) -> None:
-    """A class weight shifts every score behind the calibration's back, whatever its case."""
-    raw["training"]["search_space"] = {family: {parameter: {"value": 10}}}
-    message = _error(tmp_path, raw)
-    assert f"training.search_space.{family} sets ['{parameter}']" in message
-    assert "sampling: {method: negative_downsampling" in message
-
-
-@pytest.mark.parametrize(
-    ("parameter", "message"),
-    [("objective", "objective: use training.objective"),
-     ("Random_State", "Random_State: use training.seed"),
-     ("missing", "missing: fixed by the framework"),
-     ("cat_features", "cat_features: use features.kinds")],
-)  # fmt: skip
-def test_parameters_the_framework_sets_refused(
-    tmp_path: Path, raw: dict, parameter: str, message: str
-) -> None:
-    """A name `fixed_params` sets for every fit is refused in any case, naming the field to use."""
-    raw["training"]["search_space"] = {"catboost": {parameter: {"value": 1}}}
+    """The family's own lists refuse a class weight (it shifts every score behind the
+    calibration's back), what the framework sets for every fit, and a name that addresses
+    columns by position."""
+    raw["training"]["search_space"] = {family: {parameter: {"value": 1}}}
     error = _error(tmp_path, raw)
-    assert "training.search_space.catboost sets what the framework sets" in error
-    assert message in error
-
-
-@pytest.mark.parametrize(
-    ("family", "parameter"),
-    [("xgboost", "interaction_constraints"), ("catboost", "Ignored_Features")],
-)  # fmt: skip
-def test_column_positions_refused(tmp_path: Path, raw: dict, family: str, parameter: str) -> None:
-    """A parameter naming columns by position is refused, in any case and with every selection
-    rule off: drop and refit narrows the frame too."""
-    raw["training"]["search_space"] = {family: {parameter: {"value": "[[0, 1]]"}}}
-    raw["training"]["selection"] = {"cluster": False, "floor_z": None, "prune": False}
-    message = _error(tmp_path, raw)
-    assert f"training.search_space.{family} sets ['{parameter}']" in message
-    assert "names columns by position" in message
+    assert parameter in error and message in error
 
 
 def test_lgbm_monotone_methods_that_break_the_constraint_refused(tmp_path: Path, raw: dict) -> None:
@@ -1102,7 +1048,7 @@ def test_regression_choices_are_checked_against_the_task(tmp_path: Path, raw: di
     assert "leave the power null in the config file" in _error(tmp_path, raw)
     entry = build_entry(1, "set", stage="training", path="training.objective", to="poisson")
     with pytest.raises(ValueError, match="set training.tweedie_variance_power to null first"):
-        replay(cfg, [entry])
+        replay(cfg, [entry], {})
 
 
 def test_a_deviance_metric_needs_a_log_link_objective(tmp_path: Path, raw: dict) -> None:
@@ -1135,7 +1081,7 @@ def test_the_absolute_error_takes_no_monotone_constraint(tmp_path: Path, raw: di
     cfg = _load(tmp_path, raw)
     entry = build_entry(1, "set", stage="training", path="training.objective", to="absolute_error")
     with pytest.raises(ValueError, match="takes no monotone constraint"):
-        replay(cfg, [entry])
+        replay(cfg, [entry], {})
 
 
 @pytest.mark.parametrize(
@@ -1158,15 +1104,44 @@ def test_removed_modelling_keys_fail_as_unknown(
 
 
 def test_lifecycle_section_fails_as_unknown(tmp_path: Path, raw: dict) -> None:
-    """The section returns when M2.4 gives it content; until then it is an unknown key."""
+    """No stage reads a `lifecycle` section, so it is an unknown key."""
     raw["lifecycle"] = {"promotion_gate": {"min": None}}
     assert "lifecycle" in _error(tmp_path, raw)
 
 
-@pytest.mark.parametrize(("level", "budget"), [("autonomous", 60), ("assisted", 60)])
-def test_trial_budget_by_level(tmp_path: Path, raw: dict, level: str, budget: int) -> None:
-    """60 trials at both levels (D-132); an explicit budget stays."""
-    raw["automation_level"] = level
-    assert _load(tmp_path, raw).training.max_iter == budget
-    raw["training"]["max_iter"] = 7
-    assert _load(tmp_path, raw).training.max_iter == 7
+def test_one_trial_budget(tmp_path: Path, raw: dict) -> None:
+    """`trials` beside a written `max_iter` is refused; beside one left null it stands alone,
+    also when a `set` brings it to a config whose `max_iter` was filled."""
+    trials = dict.fromkeys(raw["training"]["estimator_list"], 5)
+    cfg = _load(tmp_path, raw)
+    entry = build_entry(1, "set", stage="training", path="training.trials", to=trials)
+    replayed = validate_raw(replay(cfg, [entry], {}), "the replay").training
+    assert (replayed.max_iter, replayed.trials) == (None, trials)
+    raw["training"].update(trials=trials, max_iter=300)
+    assert "training.trials and training.max_iter 300 are both set" in _error(tmp_path, raw)
+    raw["training"]["max_iter"] = None
+    cfg = _load(tmp_path, raw)
+    assert cfg.training.max_iter is None
+    assert UseCaseConfig.model_validate(cfg.model_dump(mode="json")) == cfg
+
+
+def test_the_target_rule_is_one_of_the_tasks(tmp_path: Path, raw: dict) -> None:
+    """A misspelt rule, or another task's, fails at load naming the task's rules, which are the
+    ones `tasks.py` builds."""
+    raw["data"]["target"]["rule"] = "flag_goes_upp"
+    assert "'flag_goes_upp' is not a binary rule: ['flag_goes_up', 'flag_goes_down']" in _error(
+        tmp_path, raw
+    )
+    raw["data"]["target"]["rule"] = "flag_goes_up"
+    raw["task"] = "regression"
+    assert "'flag_goes_up' is not a regression rule: ['forward_sum']" in _error(tmp_path, raw)
+    for task, spec in TASK_SPECS.items():
+        assert list(spec["target_rules"]) == TASK_CHOICES[task]["target_rule_names"]
+
+
+def test_a_rate_band_is_refused_for_regression(tmp_path: Path, raw: dict) -> None:
+    """Only the binary contract check reads the ceiling; regression leaves it null."""
+    raw = _regression(raw)
+    assert _load(tmp_path, raw).data.rate_band.max is None
+    raw["data"]["rate_band"] = {"max": 0.5}
+    assert "data.rate_band.max is read only for a binary target" in _error(tmp_path, raw)

@@ -27,8 +27,8 @@ from core_modelling.evaluation.views.core import (
     curves_view,
     interval_text,
     labelled_metrics,
+    metrics_view,
     threshold_rows,
-    validation_clients_view,
     wide_metrics,
 )
 from core_modelling.evaluation.views.report import (
@@ -38,7 +38,9 @@ from core_modelling.evaluation.views.report import (
     report_views,
 )
 from core_modelling.evaluation.views.summary import (
+    NOT_A_SCORE,
     NOT_REFITTED,
+    _headline_numbers,
     _limits,
     _pooled_validation,
     _warnings_blocks,
@@ -46,10 +48,12 @@ from core_modelling.evaluation.views.summary import (
     how_to_read,
 )
 from core_modelling.reporting.blocks import warnings_block
-from core_modelling.reporting.card import SAMPLED_RATE, TRAIN_OUT_OF_FOLD, train_out_of_fold
+from core_modelling.reporting.card import TRAIN_OUT_OF_FOLD
 from core_modelling.reporting.html import paragraph
 from core_modelling.reporting.theme import THEME
+from core_modelling.statistics.metrics import SAMPLED_RATE, train_out_of_fold
 from core_modelling.statistics.score_cells import PARTS
+from core_modelling.tasks import TASK_SPECS
 
 NO_DECISIONS = pd.DataFrame(columns=COLUMNS)  # the audit log's table, empty: the page's checks
 SMALL_META = {  # what render_views reads of the run's meta
@@ -68,6 +72,11 @@ def _metric_rows(rows: list[tuple]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=columns).assign(rows=100.0, stratum=None, level=None)
 
 
+def _with_metric(cfg: UseCaseConfig, metric: str) -> UseCaseConfig:
+    """`cfg` with another `decision.metric`, for a view that reads only its name."""
+    return cfg.model_copy(update={"decision": cfg.decision.model_copy(update={"metric": metric})})
+
+
 def test_interval_text_never_reads_a_missing_number_as_precise() -> None:
     """A value with its interval; `(no interval)` after a value whose interval is NaN (a
     replicate left the metric undefined); `undefined` without a value."""
@@ -84,6 +93,37 @@ def test_the_deviance_is_named_by_the_loss_the_cells_carry() -> None:
     named = labelled_metrics(rows, "tweedie_deviance")
     assert named["metric"].tolist() == ["root mean squared error", "tweedie_deviance"]
     assert labelled_metrics(rows, None)["metric"].tolist() == ["root mean squared error"]
+
+
+def test_the_headline_chart_is_titled_by_the_loss(
+    regression_cfg: UseCaseConfig,
+) -> None:
+    """The chart above the metrics table names the deviance as the table does."""
+    cfg = _with_metric(regression_cfg, "tweedie_deviance")
+    rows = _metric_rows([("test", "2025-01", "deviance", 0.5, 0.4, 0.6, 80.0, False)])
+    meta = {"row_loss": "tweedie_deviance", "unavailable": {}}
+    lines, _ = metrics_view({"metrics": rows}, meta, cfg)
+    assert lines.layout.title.text == "tweedie_deviance by period"
+
+
+def test_a_headline_metric_the_run_cannot_give_reads_its_reason(
+    regression_cfg: UseCaseConfig,
+) -> None:
+    """A deviance as the decision's metric on a run without a log link: the headline numbers and
+    the chart's place read the reason, never `undefined`, and the other metrics stay."""
+    cfg = _with_metric(regression_cfg, "tweedie_deviance")
+    rows = _metric_rows([
+        (part, period, metric, value, 0.1, 0.9, 80.0, False)
+        for part in PARTS for period in ("2025-01", "pooled")
+        for metric, value in (("deviance", float("nan")), ("concordance", 0.6))
+    ])  # fmt: skip
+    meta = {"row_loss": None, "unavailable": {"tweedie_deviance": "no log link"},
+            "model_hash": "a" * 64, "trained_at": "2026-12-15"}  # fmt: skip
+    numbers = _headline_numbers(rows, meta, cfg)
+    assert numbers["test_tweedie_deviance"] == "not available: no log link"
+    assert numbers["test_concordance"] == "0.6 (0.1 to 0.9)"
+    text, table = metrics_view({"metrics": rows}, meta, cfg)
+    assert "Not available: no log link." in text and "concordance" in table.data.columns
 
 
 def test_a_displayed_header_spells_out_an_abbreviated_metric() -> None:
@@ -190,6 +230,19 @@ def test_baseline_table_shows_a_reason_where_a_baseline_cannot_fill_a_cell() -> 
     assert table.loc[1, "validation roc_auc"] == reason
 
 
+def test_the_observed_row_says_why_its_other_cells_are_empty() -> None:
+    """`observed` has a mean prediction only: every other cell of its row, train's included,
+    reads one reason, never blank."""
+    rows = _comparison(["model"], ["roc_auc", "mean_prediction"])
+    observed = _comparison(["observed"], ["mean_prediction"])
+    named = labelled_metrics(pd.concat([rows, observed], ignore_index=True), None)
+    table = baseline_table(named, {METRIC_NAMES["roc_auc"]: 0.8}).set_index("scorer")
+    assert not table.isna().any(axis=None)
+    assert table.loc["observed", "test mean prediction"] == "0.5 (0.4 to 0.6)"
+    assert set(table.loc["observed"].drop(["test mean prediction", "validation mean prediction"])
+               ) == {NOT_A_SCORE}  # fmt: skip
+
+
 def _comparison(scorers: list[str], metrics: list[str]) -> pd.DataFrame:
     """Baselines comparison rows, every scorer on every part and metric at 0.5 (0.4 to 0.6)."""
     rows = [(s, p, m) for s in scorers for p in PARTS for m in metrics]
@@ -215,7 +268,8 @@ def test_the_baseline_tables_train_columns_hold_the_cards_out_of_fold_numbers(
                "in_sample_concordance": 0.9375}  # fmt: skip
     rows = _comparison(["model", "single_feature"], metrics)
     named = labelled_metrics(rows, None)
-    train = train_out_of_fold(trained, task, keep_fraction)
+    order_metric = TASK_SPECS[task]["order_metrics"][0]
+    train = train_out_of_fold(trained, order_metric, keep_fraction)
     table = baseline_table(named, {METRIC_NAMES.get(m, m): v for m, v in train.items()})
     names = list(dict.fromkeys(named["metric"]))
     trains = [f"{TRAIN_OUT_OF_FOLD} {name}" for name in names[:2]]
@@ -258,28 +312,34 @@ def test_threshold_rows_take_the_first_bin_reaching_each_depth_once() -> None:
 
 def test_period_rows_put_test_periods_then_validation_then_pooled_then_the_mean() -> None:
     """Each part's periods in time order, validation's one period after test's, test pooled,
-    the periods' mean last; validation's pooled row, a repeat of its period, left out."""
+    the periods' mean last; validation's test-split clients right after all of its clients, and
+    the pooled rows of both, repeats of the period, left out."""
     rows = _metric_rows([
         (part, period, "roc_auc", 0.7, 0.6, 0.8, 80.0, False)
         for part, period in [("validation", "pooled"), ("test", "mean"), ("validation", "2025-11"),
-                             ("test", "pooled"), ("test", "2025-02"), ("test", "2025-01")]
+                             ("test", "pooled"), ("test", "2025-02"), ("test", "2025-01"),
+                             ("validation_test_clients", "pooled"),
+                             ("validation_test_clients", "2025-11")]
     ])  # fmt: skip
     ordered = _period_rows(rows)
     assert list(zip(ordered["part"], ordered["period"], strict=True)) == [
-        ("test", "2025-01"), ("test", "2025-02"), ("validation", "2025-11"), ("test", "pooled"),
-        ("test", "mean"),
+        ("test", "2025-01"), ("test", "2025-02"), ("validation", "2025-11"),
+        ("validation_test_clients", "2025-11"), ("test", "pooled"), ("test", "mean"),
     ]  # fmt: skip
 
 
 def test_a_row_below_the_support_rule_is_greyed_in_the_rendered_view(
     cc_config: UseCaseConfig,
 ) -> None:
-    """Validation's test-split clients below `strata.min_events` render greyed, still shown."""
+    """Validation's test-split clients below `strata.min_events` render greyed in the metrics
+    table, still shown, and draw no line of their own in its chart."""
     rows = _metric_rows([
-        ("validation", "pooled", "roc_auc", 0.7, 0.6, 0.8, 80.0, False),
-        ("validation_test_clients", "pooled", "roc_auc", 0.9, 0.5, 1.0, 9.0, True),
+        ("validation", "2025-11", "roc_auc", 0.7, 0.6, 0.8, 80.0, False),
+        ("validation_test_clients", "2025-11", "roc_auc", 0.9, 0.5, 1.0, 9.0, True),
     ])  # fmt: skip
-    (table,) = validation_clients_view({"metrics": rows}, {"row_loss": None}, cc_config)
+    cfg = _with_metric(cc_config, "roc_auc")
+    lines, table = metrics_view({"metrics": rows}, {"row_loss": None, "unavailable": {}}, cfg)
+    assert "validation_test_clients" not in str(lines.to_dict())
     html = table.to_html()
     assert html.count(f"color: {THEME['insufficient']}") == 1
     assert "0.9 (0.5 to 1)" in html
@@ -433,13 +493,16 @@ def test_the_regression_report_says_what_an_amount_cannot_show(
     assert page.count(f"Not available: {NO_CLASSES}.") == 3
 
 
-def test_a_skipped_view_is_left_out_and_the_summary_stays(evaluated_card: StageResult) -> None:
-    """A view named in `evaluation.skip_views` leaves the page; the summary always renders."""
-    cfg = with_evaluation(evaluated_card.config, skip_views=["curves", "thresholds"])
-    result = evaluated_card
-    views = report_views(result.tables, result.meta, cfg)
-    page = render_views(views, result.meta, cfg, result.log, NO_DECISIONS)
-    shown = _headings(page)
-    titles = {name: row["title"] for name, row in VIEWS.items()}
-    assert titles["curves"] not in shown and titles["thresholds"] not in shown
-    assert titles["summary"] in shown and titles["metrics"] in shown
+def test_a_skipped_view_is_one_line_and_leaves_the_page(
+    cc_config: UseCaseConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A view named in `evaluation.skip_views` stays in the views as one line, so a notebook can
+    display it by name, and leaves the page; the summary always renders."""
+    monkeypatch.setitem(VIEWS[ALWAYS_VIEW], "view", lambda *_: [paragraph("the summary")])
+    cfg = with_evaluation(cc_config, skip_views=[name for name in VIEWS if name != ALWAYS_VIEW])
+    views = report_views({}, SMALL_META, cfg)
+    assert list(views) == list(VIEWS)
+    assert views["curves"] == [paragraph("Not shown: evaluation.skip_views names this view.")]
+    log = [{"step": "collect", "frame": "explanation_sample", "rows": 10, "columns": 3}]
+    page = render_views(views, SMALL_META, cfg, log, NO_DECISIONS)
+    assert _headings(page) == ["Summary"] and "Not shown" not in page

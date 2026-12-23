@@ -32,7 +32,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dirty", action="store_true", help="plant the dirty-data defects")
     parser.add_argument("--extra-columns", type=int, default=0, help="extra weak or noise columns")
     parser.add_argument("--checks", action="store_true", help="run and save every check family")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.dirty and args.checks:
+        parser.error("--checks needs clean data: drop --dirty or --checks")
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -1,15 +1,10 @@
-"""The slices: the top of a scorer's score read as lists, cut inside each period and added up.
+"""The slices: the top of a scorer's score read as lists, cut inside each period and added up
+(evaluation.md → Slices).
 
-`slices_table` gives one part's slices: the configured ones (`decision.n` first for a `top_n`
-decision) and the capture view's fixed depths, each cut inside each period
-(`statistics/metrics.py`'s `slice_metrics`) and added up over the periods, its capture, rate
-and lift with client-bootstrap intervals, since no formula covers them. `composition` splits the
-decision's list (`decision_slice`, named in the outputs by `slice_wording`) over a stratum's
-levels. Both cut through `cut_slices`, so a
-`top_n` above its period's eligible population, or a slice narrower than `MIN_SLICE_BINS` of the
-finest score bins of the cells it reads (`narrowest_slice`), is not available, decided from the
-declared slice and the population before any number (D-035). `metric_tables` (`tables.py`)
-calls both. Pandas and numpy; the score grid is the task's spec.
+`slices_table` gives one part's slices with their intervals, `composition` splits the decision's
+list (`decision_slice`) over a stratum's levels; both cut through `cut_slices`. A `top_n` above
+its period's eligible population, or a slice narrower than `narrowest_slice`, is not available,
+decided before any number (D-035). `metric_tables` (`tables.py`) calls both.
 """
 
 from functools import partial
@@ -80,8 +75,8 @@ def slice_wording(cfg: UseCaseConfig) -> str:
 
 
 def _slice_lists(cfg: UseCaseConfig) -> tuple[Slices, Slices]:
-    """The configured slices (`decision.n` first for a `top_n` decision, then
-    `evaluation.slices`) and the `CAPTURE_DEPTHS` not among them."""
+    """The configured slices (every `top_pct`, then the list sizes with `decision.n` first for a
+    `top_n` decision) and the `CAPTURE_DEPTHS` not among them."""
     configured = cfg.evaluation.slices
     top_n = list(configured.top_n)
     if cfg.decision.type == "top_n" and cfg.decision.n not in top_n:
@@ -97,11 +92,9 @@ def _slice_rows(
     narrowest: float,
 ) -> pd.DataFrame:
     """One replicate's slices of one part: each slice of `lists` (configured, then the capture
-    depths) cut inside each period (`slice_metrics`, `narrowest` the share `narrowest_slice`
-    gives), then per period and added up over the
-    periods (`POOLED`) by `slice_rates`. One row per period and slice: `period, slice`, the
-    counts, `capture, rate, lift`, `unavailable` and `configured` (the slice is of the first
-    list)."""
+    depths) cut inside each period (`slice_metrics`), per period and added up over them (`POOLED`).
+    One row per period and slice: `period, slice`, the counts, `capture, rate, lift`,
+    `unavailable` and `configured` (the slice is of the first list)."""
     counts = pd.concat(
         [slice_metrics(group, slices, population[period], narrowest)
          .assign(period=period, configured=flag)
@@ -159,11 +152,9 @@ def _interval_notes(table: pd.DataFrame) -> list[str]:
 def slices_table(
     frame: pd.DataFrame, part: str, cfg: UseCaseConfig, population: dict[str, int]
 ) -> pd.DataFrame:
-    """One part's slices (`SLICE_COLUMNS`) from its cells over every replicate, on the full
-    score grid (a slice narrower than `narrowest_slice` of the task's `score_grid` is not
-    available): replicate 0's (`_slice_rows`) with each rate's client-bootstrap interval,
-    `<rate>_low` and `<rate>_high` (NaN for a slice not available), and `no_interval`
-    (`_interval_notes`); `configured` is False for a capture depth no slice asked for."""
+    """One part's slices (`SLICE_COLUMNS`) from its cells over every replicate: replicate 0's
+    (`_slice_rows`) with each rate's interval, `<rate>_low` and `<rate>_high` (NaN for a slice not
+    available), and `no_interval` (`_interval_notes`)."""
     lists, narrowest = _slice_lists(cfg), narrowest_slice(TASK_SPECS[cfg.task]["score_grid"])
     replicate = frame["replicate"].to_numpy()
     first = frame.loc[replicate == 0]
@@ -202,12 +193,10 @@ def composition(
     """One part's list composition from a stratum's replicate-0 cells, indexed by level.
 
     The decision's list (`decision_slice`) is cut inside each period on the strata's grid
-    (`narrowest_slice` at the task's `strata_step`, so a share narrower than `MIN_SLICE_BINS` of
-    its finest bins is not available), split over the levels and the periods added up. Columns
-    `slice, rows, list_rows, population_share` (the level's share of the part's rows),
-    `list_share` (its share of the list), `capture` (its target inside the list over its
-    target; NaN when not positive) and `unavailable`: a list not available in one period, or
-    without a slice, is not available, its numbers NaN.
+    (`strata_step`), split over the levels and the periods added up. Columns `slice, rows,
+    list_rows, population_share` (the level's share of the part's rows), `list_share` (its share
+    of the list), `capture` (its target inside the list over its target; NaN when not positive)
+    and `unavailable`: a list not available in one period is not available, its numbers NaN.
     """
     cut = decision_slice(cfg)
     levels = first.groupby(variable)[["rows", "target_sum"]].sum()

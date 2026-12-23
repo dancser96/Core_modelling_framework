@@ -21,7 +21,14 @@ from core_modelling.config.identities import (
 )
 from core_modelling.libraries import library_version
 from core_modelling.model import load_bundle, score_frame
-from core_modelling.model.bundle import BUNDLE_FILE, CONTENT_KEYS, MANIFEST_FILE, write_bundle
+from core_modelling.model.bundle import (
+    BUNDLE_FILE,
+    CONTENT_KEYS,
+    MANIFEST_FILE,
+    MODEL_KEYS,
+    full_recipe,
+    write_bundle,
+)
 from core_modelling.model.calibration import apply_calibration
 from core_modelling.model.encoder import encode_frame, fit_encoder
 from core_modelling.model.families import FAMILIES
@@ -85,9 +92,7 @@ def bundle_content(encoder: dict, task: str, family: str, calibration: dict) -> 
     the calibration and a recipe that carries the calibration's spec, never its numbers, and the
     seed among the parameters."""
     features = [entry["name"] for entry in encoder["features"]]
-    recipe = {"task": task, "family": family,
-              "parameters": {**SEARCHED[family], "random_state": SEED},
-              "features": features, "encoder": encoder, "monotone": {},
+    recipe = {"parameters": {**SEARCHED[family], "random_state": SEED}, "monotone": {},
               "calibration": {"method": calibration["method"], "folds": 5},
               "sampling": {"rule": "none"}, "split": {"test_share": 0.2, "salt": "clients"},
               "data_definition_hash": IDENTITY["data_definition_hash"]}  # fmt: skip
@@ -166,7 +171,7 @@ def test_a_written_bundle_loads_and_scores_as_the_model_in_memory(
     model_hash = write_bundle(folder, family, booster, content, IDENTITY)
     bundle = load_bundle(folder)
     written = sorted(path.name for path in Path(folder).iterdir())
-    assert written == sorted([BUNDLE_FILE, MANIFEST_FILE, FAMILIES[family].file_name])
+    assert written == sorted([BUNDLE_FILE, MANIFEST_FILE, FAMILIES[family].FILE_NAME])
     assert (bundle.model_hash, bundle.family, bundle.task) == (model_hash, family, task)
     assert bundle.features == FEATURES and bundle.content["features"] == FEATURES
     frame = scoring_frame()
@@ -323,13 +328,15 @@ def test_the_self_check_fails_loud_on_a_changed_expectation(tmp_path: Path) -> N
 
 
 def test_bundle_json_holds_no_time_run_or_person(tmp_path: Path) -> None:
-    """Whatever is in `bundle.json` is in `model_hash`, so it holds the spec's keys only: a
+    """Whatever is in `bundle.json` is in `model_hash`, so it holds the spec's keys only, the
+    recipe none the top level holds already (the task, family, features and encoder): a
     content that brings any other key, or features that are not the encoder's, is refused
     before anything is written. The bundle is copied into a registered version, so the
     manifest names no run either: an identity with one is refused."""
     folder, booster, content = written_bundle(tmp_path)
     text = (folder / BUNDLE_FILE).read_text()
     assert sorted(json.loads(text)) == sorted(BUNDLE_KEYS)
+    assert not set(json.loads(text)["recipe"]) & set(MODEL_KEYS)
     written_at = json.loads((folder / MANIFEST_FILE).read_text())["written_at"]
     assert written_at[:10] not in text
     for key in ("written_at", "run_id", "trained_by"):
@@ -363,7 +370,7 @@ REFUSED = [  # the part of the content changed, its key, the new value, the refu
     ("calibration", "parameters", {"a": -1.0, "b": 0.0}, "reverses or flattens"),
     ("encoder", "schema_version", 1, "encoder's schema_version is 1; .* train the model again"),
     ("recipe", "seed", SEED, r"carries \['seed'\]"),
-    ("recipe", "family", "xgboost", r"recipe's \['family'\] differ"),
+    ("recipe", "family", "lgbm", r"carries \['family'\]"),
     ("recipe", "parameters", {"learning_rate": float("nan")}, "never NaN or inf"),
     ("recipe", "parameters", {"n_estimators": 20, "n_jobs": 4}, r"thread counts \['n_jobs'\]"),
     ("recipe", "calibration", {"method": "platt", "folds": 5, "a": 0.9}, "never the fitted"),
@@ -403,11 +410,12 @@ def test_recipe_hash_ignores_the_calibration_numbers_and_moves_with_a_feature(
         json.loads((tmp_path / name / MANIFEST_FILE).read_text()) for name in ("first", "second")
     ]
     recorded = {manifest["recipe_hash"] for manifest in manifests}
-    assert recorded == {recipe_hash(content["recipe"])}
+    recipe = full_recipe({**content, "family": "lgbm"})
+    assert set(recipe) == {*MODEL_KEYS, *content["recipe"]}
+    assert recorded == {recipe_hash(recipe)}
     signed = signed_features(content["encoder"], content["recipe"]["monotone"])
     assert manifests[0]["feature_signature"] == feature_signature(signed)
     assert len(manifests[0]["recipe_hash"]) == len(manifests[0]["feature_signature"]) == 64
-    fewer = {**content["recipe"], "features": FEATURES[:-1]}
-    assert recipe_hash(fewer) != recipe_hash(content["recipe"])
+    assert recipe_hash({**recipe, "features": FEATURES[:-1]}) != recipe_hash(recipe)
     assert feature_signature(signed[:-1]) != feature_signature(signed)
     assert feature_signature(signed[::-1]) != feature_signature(signed)

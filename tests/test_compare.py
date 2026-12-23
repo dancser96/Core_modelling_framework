@@ -96,7 +96,7 @@ def _parts(
          .assign(replicate=r) for r, w in enumerate(weights)],
         ignore_index=True,
     )  # fmt: skip
-    return part_cells({"all": pool_cells(split, "split"), "split": split})
+    return part_cells({"all": pool_cells(split), "split": split})
 
 
 def _metrics(task: str) -> dict[str, Callable[[pd.DataFrame], dict[str, float]]]:
@@ -135,14 +135,23 @@ def test_a_difference_is_refused_on_every_part_but_test(
     assert not {"difference", "verdict"} & set(tables["validation"].columns)
 
 
+# The cell metrics without a direction: the support, the target's level, and the levels whose
+# right value is 1 or 0, so a difference between two runs never reads them.
+UNDIRECTED = {
+    "binary": {"rows", "events", "base_rate", "observed_to_expected", "calibration_slope",
+               "calibration_intercept"},
+    "regression": {"rows", "events", "mean", "predicted_to_observed"},
+}  # fmt: skip
+
+
 @pytest.mark.parametrize("task", ["binary", "regression"])
 def test_every_cell_metric_has_a_direction_or_none(task: str) -> None:
     """Each of the task's cell metrics is in exactly one of `metric_directions` (±1) and
-    `undirected_metrics`, so a new metric cannot reach the comparison without one."""
+    `UNDIRECTED`, so a new metric cannot reach the comparison without one."""
     spec = TASK_SPECS[task]
     test = _parts(_rows(task), "signal", task)["test"]
     names = set(_metrics(task)["a"](test.loc[test["replicate"] == 0]))
-    directed, undirected = set(spec["metric_directions"]), set(spec["undirected_metrics"])
+    directed, undirected = set(spec["metric_directions"]), UNDIRECTED[task]
     assert directed | undirected == names and not directed & undirected
     assert set(spec["metric_directions"].values()) <= {1, -1}
 

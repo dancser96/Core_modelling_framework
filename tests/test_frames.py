@@ -39,15 +39,13 @@ from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import resolve_config
 from core_modelling.config.identities import resolved_input_hash
 from core_modelling.dataset import Frames, build_frames, save_model_input
+from core_modelling.dataset.collect import collect_frame, estimate_collect
 from core_modelling.dataset.eligibility import resolve_candidates
-from core_modelling.dataset.frames import (
-    _eda_frames,
-    check_level_orders,
-    collect_frame,
-    estimate_collect,
-)
+from core_modelling.dataset.frames import _eda_frames
+from core_modelling.dataset.kinds import check_level_orders
 from core_modelling.dataset.model_input import (
     METADATA_FILE,
+    MODEL_INPUT_SCHEMA_VERSION,
     read_model_input_metadata,
     saved_candidates,
 )
@@ -56,7 +54,6 @@ from core_modelling.environment import EnvironmentConfig, Source
 from core_modelling.periods import PERIODS
 
 INPUT = "retail_acquisition_input"
-WEEK = PERIODS["week"]
 SUNDAYS = [date(2025, 1, 5) + timedelta(days=7 * i) for i in range(10)]  # 2025-W01 … W10
 WINDOW_LABELS = ["2025-03", "2025-04", "2025-05", "2025-06", "2025-07", "2025-08"]
 PRUNED = ["income", "segment", "cc_limit"]  # a feature set without the other candidates
@@ -179,7 +176,7 @@ def test_snapshot_keeps_every_client_of_the_snapshot_period_with_the_tags(
     steps = [entry["step"] for entry in eda_frames.log]
     # the joins: the spine, the extract and the target source
     assert steps == ["join", "join", "join", "eligibility", "eligibility", "contract",
-                     "contract", "contract", "contract", "compared_periods", "collect"]  # fmt: skip
+                     "contract", "contract", "compared_periods", "collect"]  # fmt: skip
     assert [e["name"] for e in eda_frames.log[3:5]] == ["income_known_or_salaried", "non_holders"]
     assert eda_frames.meta["tags"] == ["non_holders"] and eda_frames.meta["lineage"] == ["cc_flag"]
     assert eda_frames.meta["collect"][0]["rows"] == len(snapshot)
@@ -261,27 +258,18 @@ def test_an_eda_only_config_compares_the_window_and_the_latest_period(
     assert frames.meta["population"]["period"].tolist() == list(labelled)
 
 
-def test_eda_frames_refuse_no_supported_candidate_and_a_snapshot_period_without_rows(
+def test_eda_frames_refuse_no_supported_candidate(
     spark: SparkSession, env: EnvironmentConfig, in_memory: UseCaseConfig
 ) -> None:
-    """On hand-made prepared panels: a candidate list of date columns only fails naming the
-    unsupported types and `features.candidates`; a panel without a row of the snapshot period
-    fails naming `eda.snapshot`, the period and the analysis filters, before the collect."""
-    helpers = "eligible int, target int, split string"
+    """On a hand-made prepared panel: a candidate list of date columns only fails naming the
+    unsupported types and `features.candidates`."""
     dates = spark.createDataFrame(
         [("u1", date(2025, 8, 31), date(2024, 1, 1), 1, 0, "train")],
-        f"unit_id string, period date, opened_on date, {helpers}",
+        "unit_id string, period date, opened_on date, eligible int, target int, split string",
     )
     message = r"unsupported type \(\{'opened_on': 'date'\}\).*features\.candidates"
     with pytest.raises(ValueError, match=message):
         _eda_frames(dates, in_memory, env, [], {"candidates": ["opened_on"]})
-    early = spark.createDataFrame(
-        [("u1", date(2025, 3, 31), 1.0, 1, 0, "train")],
-        f"unit_id string, period date, x double, {helpers}",
-    )
-    message = r"eda.snapshot is 2025-08, but .* \(data.eligibility.analysis\)"
-    with pytest.raises(ValueError, match=message):
-        _eda_frames(early, in_memory, env, [], {"candidates": ["x"]})
 
 
 def test_modelling_frames_hold_eligible_labelled_rows_split_by_client(
@@ -516,7 +504,8 @@ def test_features_are_required_by_the_modelling_stages_and_refused_by_eda(
         build_frames(resolved, env, spark, "training", ["income", "cc_flag", "target"])
     resolved.features.held, resolved.features.excluded = ["income"], ["age"]
     resolved.housekeeping["resolved_input_hash"] = resolved_input_hash(resolved)
-    with pytest.raises(ValueError, match=r"names \['income', 'age'\], held or excluded"):
+    refused = r"names \['income', 'age'\], held, excluded or a declared baseline"
+    with pytest.raises(ValueError, match=refused):
         build_frames(resolved, env, spark, "training", features=["income", "age", "tenure"])
 
 
@@ -543,10 +532,11 @@ def test_model_input_round_trip_gives_the_same_frames(
     assert {r.period for r in labelled.collect()} == set(periods[: -cc_config.time.target_window])
     assert cc_config.time.validation_period in {r.period for r in labelled.collect()}
     metadata = json.loads(Path(path, METADATA_FILE).read_text())
-    assert metadata["use_cases"] == ["cc_acquisition"] and metadata["schema_version"] == 4
+    assert metadata["use_cases"] == ["cc_acquisition"] and metadata["schema_version"] == 5
     target = metadata["targets"]["cc_acquisition"]
     assert target["target_spec_hash"] == evaluation_frames.meta["target_spec_hash"]
-    assert target["lineage"] == ["cc_flag"] and target["null_in_window_share"] == 0.0
+    assert target["lineage"] == ["cc_flag"]
+    assert set(target["null_in_window"]["with_null"].values()) == {0}
     assert [entry["step"] for entry in metadata["log"]] == ["join", "join", "join"]
     assert set(metadata["columns"]) == set(saved.columns)  # Spark lists the partition last
     from_input = build_frames(cc_config, env, spark, "evaluation", features=candidates)
@@ -623,6 +613,21 @@ def test_save_dropping_a_saved_use_case_is_refused(
     assert [p.name for p in sidecar.parent.iterdir()] == [METADATA_FILE]
 
 
+def test_a_damaged_sidecar_fails_naming_the_file_and_the_fix(
+    spark: SparkSession, env: EnvironmentConfig, cc_config: UseCaseConfig, tmp_path: Path
+) -> None:
+    """A truncated sidecar stops the read and the next save alike, each naming the file."""
+    env = _with_input(env, tmp_path)
+    sidecar = Path(tmp_path, "input", METADATA_FILE)
+    sidecar.parent.mkdir()
+    sidecar.write_text('{"use_c')
+    message = f"input/{METADATA_FILE} is not valid JSON .*: remove the folder"
+    with pytest.raises(ValueError, match=message):
+        read_model_input_metadata(cc_config, env, spark)
+    with pytest.raises(ValueError, match=message):
+        save_model_input(cc_config, env, spark)
+
+
 def test_changed_settings_after_the_join_are_prepared_on_read(
     spark: SparkSession,
     env: EnvironmentConfig,
@@ -671,8 +676,9 @@ def test_stale_or_missing_model_input_is_refused(
     with pytest.raises(ValueError, match="built with sources .*; rebuild it with save_model_input"):
         build_frames(variant(data={"sources": sources}), env, spark, "eda")
     sidecar = Path(path, METADATA_FILE)
-    sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "schema_version": 3}))
-    stale = r"schema_version 3 \(written by framework .*\); this version reads 4: rebuild it with"
+    current, older = MODEL_INPUT_SCHEMA_VERSION, MODEL_INPUT_SCHEMA_VERSION - 1
+    sidecar.write_text(json.dumps({**json.loads(sidecar.read_text()), "schema_version": older}))
+    stale = rf"schema_version {older} \(written by .*\); this version reads {current}: rebuild it"
     with pytest.raises(ValueError, match=stale):
         build_frames(cc_config, env, spark, "eda")
     none = {**env.sources, INPUT: Source(format="parquet", path=str(tmp_path / "none"))}
@@ -776,7 +782,7 @@ def test_regression_runs_through_the_same_path_with_client_sampling(
     assert (frames.train.groupby("unit_id")["cv_fold"].nunique() == 1).all()
     assert frames.meta["folds"]["positive_rows"].isna().all()  # no positive counts
     checks = [entry["check"] for entry in frames.log if entry["step"] == "contract"]
-    assert checks == ["eligible_rows", "unique_keys", "target_range", "null_in_window"]
+    assert checks == ["eligible_rows", "target_range", "null_in_window"]
 
 
 def _weekly_mart(spark: SparkSession) -> DataFrame:

@@ -17,66 +17,42 @@ columns ride along for the stratified tables and the baselines without joining t
 meta's `eligible_rows` holds each period's eligible rows, which a `top_n` slice is a share of: every
 eligible client, a null target included, since a list is cut before any target is known.
 EDA's kinds come from
-the Spark schema (`detect_kinds`) and the unsupported columns are dropped before anything is
+the Spark schema (`kinds.py`) and the unsupported columns are dropped before anything is
 collected. The meta
-also carries the D-088 population counts (only the frames hold the panel) and each column's
-source. `collect_frame` prints every collect's size and, above the collect budget, the callout
-worded for the frame; it never stops. `count_chunks` sizes driver-mode scoring's chunks from
-the same estimate.
+also carries the D-088 population counts (only the frames hold the panel), from
+`population_counts` over the periods `compared_periods` picks, and each column's
+source. Every collect goes through `collect.collect_frame`.
 """
 
-import math
 from dataclasses import dataclass
+from datetime import date
 
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType, NumericType, StringType, StructType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.replay import NAME_FIX, check_resolved
-from core_modelling.config.schema import snapshot_period
-from core_modelling.dataset.counts import compared_periods, population_counts
+from core_modelling.config.schema import column_baselines, snapshot_period
+from core_modelling.dataset.collect import collect_frame
 from core_modelling.dataset.folds import assign_folds, check_folds, fold_columns, fold_counts
+from core_modelling.dataset.kinds import check_level_orders, detect_kinds
 from core_modelling.dataset.model_input import read_model_input
 from core_modelling.dataset.panel import build_panel
 from core_modelling.dataset.split import sample_train
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.periods import Period, label_by_period, period_spec
-from core_modelling.sources import KEYS, missing_periods
+from core_modelling.sources import KEYS
 
-SAMPLE_ROWS = 10_000  # measured for bytes per row before a collect
-GB = 1024**3
 STAGE_PARTS = {  # what each stage gets; the other `Frames` fields stay None
     "eda": ["snapshot", "rows"],
     "training": ["train"],  # never a test or validation row (§4.4)
     "evaluation": ["rows"],  # test and validation, in Spark
 }
-SPARK_SETTINGS = "spark.driver.maxResultSize caps the collect, spark.driver.memory holds the frame"
-TRAINING_CALLOUT = (
-    "declare training.sampling (negative_downsampling for a rare binary target, client_sample "
-    "for a common target or regression) or raise collect_budget_gb in the environment file with "
-    f"the Spark settings ({SPARK_SETTINGS})"
-)
-SNAPSHOT_CALLOUT = (
-    "raise collect_budget_gb in the environment file with the Spark settings "
-    f"({SPARK_SETTINGS}), or pick a smaller eda.snapshot population through eligibility, which "
-    "changes the data-definition hash and reruns EDA; the analysis population is never sampled"
-)
-EXPLANATION_CALLOUT = (
-    "the explanation sample is a capped, seeded sample of test rows with the model's features, "
-    "so its size follows the feature count; raise collect_budget_gb in the environment file "
-    f"with the Spark settings ({SPARK_SETTINGS})"
-)
 NULL_TARGETS = {  # what a modelling stage does with the eligible rows whose target is null
     "training": "dropped from the train frame",
     "evaluation": "scored in the test part for the drift reference only, never in a metric; "
     "dropped at the validation period",
-}
-CALLOUTS = {
-    "snapshot": SNAPSHOT_CALLOUT,
-    "train": TRAINING_CALLOUT,
-    "explanation_sample": EXPLANATION_CALLOUT,
 }
 
 
@@ -109,7 +85,7 @@ def build_frames(
     input when the config names one, else built in memory with the same logs. `features` is the
     modelling stages' feature set, `resolve_features(ledger, resolved)`: their frames carry the
     keys, those features, `target`, `split` and the stage's own columns only; `eda` reads every
-    candidate. `carry` is Evaluation's only: candidates that ride along as the strata do (the
+    candidate. `carry` is Evaluation's only: columns that ride along as the strata do (the
     single feature the model lacks, a baseline's column), never among the features."""
     _check_request(cfg, stage, features, carry)
     if cfg.data.model_input is None:
@@ -137,8 +113,9 @@ def _check_request(
 ) -> None:
     """A stage the frames serve; `carry` for Evaluation only; `eda` without `features`; a
     modelling stage with a validation period and a non-empty `features` naming each feature
-    once; for Training the resolved config and no held or excluded feature (§4.6; Evaluation
-    reads the features its model was trained on). Checked before the panel is built."""
+    once; for Training the resolved config and no held, excluded or declared baseline column
+    (§4.6; Evaluation reads the features its model was trained on). Checked before the panel is
+    built."""
     if stage not in STAGE_PARTS:
         raise ValueError(f"unknown stage {stage!r}; the frames serve {sorted(STAGE_PARTS)}")
     if carry is not None and stage != "evaluation":
@@ -174,12 +151,13 @@ def _check_request(
         )
     if stage == "training":
         check_resolved(cfg, "build_frames for training")  # a loaded config's lists are empty
-        out = set(cfg.features.held) | set(cfg.features.excluded)
+        out = {*cfg.features.held, *cfg.features.excluded, *column_baselines(cfg).values()}
         barred = [name for name in features if name in out]
         if barred:
             raise ValueError(
-                f"`features` names {barred}, held or excluded in the resolved config: Training "
-                "is built without them; pass resolve_features(ledger, resolved)"
+                f"`features` names {barred}, held, excluded or a declared baseline in the "
+                "resolved config: Training is built without them; pass "
+                "resolve_features(ledger, resolved)"
             )
 
 
@@ -203,29 +181,25 @@ def _column_sources(log: list[dict], candidates: list[str], lineage: list[str]) 
 def _eda_frames(
     panel: DataFrame, cfg: UseCaseConfig, env: EnvironmentConfig, log: list[dict], meta: dict
 ) -> tuple[pd.DataFrame, DataFrame]:
-    """EDA's two frames from the prepared panel, the unsupported candidates dropped from both:
+    """EDA's two frames from the prepared panel, the unsupported candidates and the
+    baseline columns that are no candidate dropped from both:
     - the snapshot, collected: every panel row of the snapshot period with every remaining column;
     - `rows`, a lazy Spark plan the EDA stage persists for its passes: the eligible rows of the
       compared periods with `unit_id, period`, the supported candidates and `target` (null
       outside the window).
 
     The kinds, the unsupported columns, the snapshot period and the population counts join the
-    meta, the compared periods' and the collect's entries the log. The distinct periods are
-    collected first, and a snapshot period without a row fails loud before the collect.
+    meta, the compared periods' and the collect's entries the log. The contract has checked
+    that every window period, the snapshot's among them, has eligible rows.
     """
     spec = period_spec(cfg)
     supported = _supported_candidates(panel, cfg, meta)
-    panel = panel.drop(*meta["unsupported"])
+    panel = panel.drop(*meta["unsupported"], *meta["baselines"])
     available = sorted(row.period for row in panel.select("period").distinct().collect())
     snapshot_date = snapshot_period(cfg)
     meta["snapshot_period"] = spec.label(snapshot_date)
-    if snapshot_date not in available:  # behind the contract's eligible_rows check today
-        raise ValueError(
-            f"eda.snapshot is {meta['snapshot_period']}, but the panel holds no row of that "
-            "period after the analysis filters (data.eligibility.analysis)"
-        )
     periods = compared_periods(cfg, available)
-    log.append(_compared_entry(periods, cfg, available, spec))
+    log.append(_compared_entry(periods, spec))
     snapshot, entry = collect_frame(panel.where(F.col("period") == snapshot_date), "snapshot", env)
     log.append(entry)
     compared = [period for group in periods.values() for period in group]
@@ -264,20 +238,31 @@ def _supported_candidates(panel: DataFrame, cfg: UseCaseConfig, meta: dict) -> l
     return supported
 
 
-def _compared_entry(periods: dict, cfg: UseCaseConfig, available: list, spec: Period) -> dict:
+def compared_periods(cfg: UseCaseConfig, available: list[date]) -> dict[str, list[date]]:
+    """The periods EDA compares, by group, from the periods the panel holds: `window` (inside
+    the observation window), `gap` (after it and before the validation period; none without
+    one) and `latest` (the latest period after the validation period, or after the window when
+    there is none; at most one); the validation period itself never appears."""
+    spec, window = period_spec(cfg), cfg.time.observation_window
+    index = {period: spec.index(period) for period in sorted(available)}
+    first, last = spec.index(window.first), spec.index(window.last)
+    v = cfg.time.validation_period
+    bound = last if v is None else spec.index(v)
+    after = [period for period, i in index.items() if i > bound]
+    return {
+        "window": [period for period, i in index.items() if first <= i <= last],
+        "gap": [period for period, i in index.items() if last < i < bound],
+        "latest": after[-1:],
+    }
+
+
+def _compared_entry(periods: dict, spec: Period) -> dict:
     """The `compared_periods` log entry, printed: the labels per group (`window`, `gap`,
-    `latest`) and, when the panel lacks a window period, `missing_window` (T19: a gap is named,
-    never skipped)."""
+    `latest`)."""
     labels = {group: [spec.label(period) for period in dates] for group, dates in periods.items()}
-    entry = {"step": "compared_periods", **labels}
-    window = cfg.time.observation_window
-    missing = missing_periods(available, window.first, window.last, spec)
-    if missing:
-        entry["missing_window"] = missing
     shown = "; ".join(f"{group} {', '.join(names) or 'none'}" for group, names in labels.items())
-    lacks = f"; window periods the panel lacks: {missing}" if missing else ""
-    print(f"compared periods: {shown}{lacks}")
-    return entry
+    print(f"compared periods: {shown}")
+    return {"step": "compared_periods", **labels}
 
 
 def _modelling_frames(
@@ -327,13 +312,45 @@ def _modelling_frames(
     return {"rows": _evaluation_rows(modelling, cfg, meta, features, carry)}
 
 
+def population_counts(
+    panel: DataFrame, cfg: UseCaseConfig, periods: dict[str, list[date]]
+) -> pd.DataFrame:
+    """The D-088 counts on the panel after the analysis filters, before any sample, collected:
+    one row per compared period, `period` (its label), `rows`, `eligible_rows`, `known_target`,
+    `positive_rows`. The labelled counts cover the eligible rows of the window periods only, null
+    elsewhere (N10: a row with a null target is in `eligible_rows` and out of `known_target`).
+    Positive is a non-zero label, for a flag and an amount alike. A unit has one row per period
+    (`read_keyed_source` refuses a repeated key), so a count of rows is a count of units."""
+    compared = [period for group in periods.values() for period in group]
+    eligible = F.col("eligible") == 1
+    label = F.when(eligible & F.col("period").isin(periods["window"]), F.col("target"))
+    table = (
+        panel.where(F.col("period").isin(compared))
+        .groupBy("period")
+        .agg(
+            F.count(F.lit(1)).alias("rows"),
+            F.count(F.when(eligible, True)).alias("eligible_rows"),
+            F.count(label).alias("known_target"),
+            F.count(F.when(label != 0, True)).alias("positive_rows"),
+        )
+        .orderBy("period")
+        .toPandas()
+    )
+    labelled = ["known_target", "positive_rows"]
+    in_window = table["period"].isin(periods["window"])
+    table[labelled] = table[labelled].where(in_window).astype("Int64")  # 3042, never 3042.0
+    table["period"] = table["period"].map(period_spec(cfg).label)
+    return table
+
+
 def _window_population(panel: DataFrame, cfg: UseCaseConfig) -> pd.DataFrame:
     """The D-088 counts of the window's periods on every client of the panel, before the client
-    split and any sampling (`population_counts`, one row per window period the panel holds):
+    split and any sampling (`population_counts`, one row per window period):
     what Training compares with the counts EDA stored, so a panel that changed under an
     unchanged data definition is refused (training.md → "The gate")."""
-    periods = _window(panel, cfg).select("period").distinct().collect()
-    return population_counts(panel, cfg, {"window": sorted(row.period for row in periods)})
+    spec, window = period_spec(cfg), cfg.time.observation_window
+    indices = range(spec.index(window.first), spec.index(window.last) + 1)
+    return population_counts(panel, cfg, {"window": [spec.from_index(i) for i in indices]})
 
 
 def _training_frame(
@@ -374,10 +391,15 @@ def _evaluation_rows(
     `unit_id, period, part`, `features`, the strata and then `carry` not among them (each
     once), `target`, `split`. The strata and
     `carry` ride along for the stratified tables and the baselines and never join `features`; a
-    stratum or a carried column that is no candidate fails loud. No modelling tag: every row is
-    eligible, so each is 1."""
-    for setting, names in (("strata.variables", cfg.strata.variables), ("carry", carry)):
-        unknown = [name for name in names if name not in meta["candidates"]]
+    stratum that is no candidate fails loud, and so does a carried column that is neither one
+    nor a declared baseline column of the panel (`meta["baselines"]`). No modelling tag: every row
+    is eligible, so each is 1."""
+    candidates = meta["candidates"]
+    for setting, names, riding_columns in (
+        ("strata.variables", cfg.strata.variables, candidates),
+        ("carry", carry, [*candidates, *meta["baselines"]]),
+    ):
+        unknown = [name for name in names if name not in riding_columns]
         if unknown:
             raise ValueError(
                 f"{setting} names {unknown}, which are not candidates of the panel; a column "
@@ -430,120 +452,3 @@ def _modelling_rows(
     entry = {"step": "null_target", "share": shares}
     population = label_by_period(counts, "eligible_rows", spec)
     return eligible, entry, population
-
-
-def detect_kinds(
-    schema: StructType, candidates: list[str], overrides: dict[str, str]
-) -> dict[str, str]:
-    """Each candidate's kind from the Spark schema, never from a pandas dtype (N13): `numeric`
-    for a numeric type (decimals included), `categorical` for a string or a boolean,
-    `unsupported` for the rest (date, timestamp, array, map, struct, binary); then the
-    `features.kinds` overrides, which may name candidates only and may not turn a non-numeric
-    column numeric (nothing is cast)."""
-    unknown = sorted(set(overrides) - set(candidates))
-    if unknown:
-        raise ValueError(
-            f"features.kinds names {unknown}, which are not candidates (features.candidates "
-            "resolved over the sources' columns, minus the lineage and the framework's columns). "
-            f"{NAME_FIX}"
-        )
-    kinds = {}
-    for name in candidates:
-        column_type = schema[name].dataType
-        if isinstance(column_type, NumericType):
-            kinds[name] = "numeric"
-        elif isinstance(column_type, StringType | BooleanType):
-            kinds[name] = "categorical"
-        else:
-            kinds[name] = "unsupported"
-    for name, kind in overrides.items():
-        column_type = schema[name].dataType.simpleString()
-        if kinds[name] == "unsupported":
-            raise ValueError(
-                f"features.kinds sets {name!r} to {kind!r}, but its type {column_type} is "
-                "unsupported; derive a numeric or string column upstream"
-            )
-        if kind == "numeric" and kinds[name] != "numeric":
-            raise ValueError(
-                f"features.kinds sets {name!r} to numeric, but it is a {column_type} column and "
-                "nothing is cast; convert it upstream"
-            )
-        kinds[name] = kind
-    return kinds
-
-
-def check_level_orders(order: dict[str, list[str]], kinds: dict[str, str]) -> None:
-    """Fail loud when `features.order` names a column that is no categorical candidate: Training
-    filters the order to the features it encodes, so a misspelt name would be dropped without a
-    word and the feature coded as unordered."""
-    wrong = sorted(name for name in order if kinds.get(name) != "categorical")
-    if wrong:
-        raise ValueError(
-            f"features.order names {wrong}, which are not categorical candidates; an order "
-            "belongs to a categorical candidate (features.kinds can make a column categorical). "
-            f"{NAME_FIX}"
-        )
-
-
-def estimate_collect(frame: DataFrame, name: str, rows: int | None = None) -> dict:
-    """The frame's exact rows (counted unless the caller knows them: `rows`), its bytes per row
-    measured on a sample in pandas and the estimate at the conversion peak (twice the frame,
-    D-133); an empty frame fails loud. The sample is read even when `rows` is known, since
-    bytes per row is not, and the budget check runs before the collect."""
-    if rows is None:
-        rows = frame.count()
-    if rows == 0:
-        raise ValueError(f"the frame {name!r} is empty: no row to collect")
-    sample = frame.limit(SAMPLE_ROWS).toPandas()
-    bytes_per_row = sample.memory_usage(deep=True).sum() / len(sample)
-    estimate = int(2 * rows * bytes_per_row)
-    return {"rows": rows, "columns": len(frame.columns), "estimate_bytes": estimate}
-
-
-def count_chunks(spark: SparkSession, env: EnvironmentConfig, estimate_bytes: int) -> int:
-    """How many chunks keep each collect of a frame estimated at `estimate_bytes`
-    (`estimate_collect`'s) inside the collect budget and the session's result limit: the
-    estimate over the smaller, rounded up, at least 1. The limit is the running session's
-    `spark.driver.maxResultSize` (Spark's `1g` when unset, `0` for none), parsed by Spark's own
-    rule; it is read, never set (D-133). A budget below one byte fails loud."""
-    text = spark.sparkContext.getConf().get("spark.driver.maxResultSize", "1g")
-    # `_jvm` is private PySpark, kept for Spark's own size parser on the pinned 3.5
-    limit = spark._jvm.org.apache.spark.network.util.JavaUtils.byteStringAsBytes(text)
-    budget = int(env.collect_budget_gb * GB)
-    if budget <= 0:
-        raise ValueError(
-            f"collect_budget_gb is {env.collect_budget_gb}: a chunk needs a budget of some bytes"
-        )
-    cap = budget if limit == 0 else min(budget, limit)
-    return max(1, math.ceil(estimate_bytes / cap))
-
-
-def collect_frame(
-    frame: DataFrame, name: str, env: EnvironmentConfig, rows: int | None = None
-) -> tuple[pd.DataFrame, dict]:
-    """The frame collected to pandas after the printout: rows, columns and the estimate; above
-    the budget the callout worded for the frame (`CALLOUTS`) with the budget, and the collect
-    proceeds. Sorted by the keys with a fresh index; the measured size joins the entry. `rows`
-    is the frame's row count when the caller already knows it (no count is run); a collect of
-    another size fails loud."""
-    estimate = estimate_collect(frame, name, rows)
-    budget = int(env.collect_budget_gb * GB)
-    print(f"collect {name}: {estimate['rows']:,} rows × {estimate['columns']} columns, "
-          f"≈ {estimate['estimate_bytes'] / GB:.2f} GB at the conversion peak")  # fmt: skip
-    if estimate["estimate_bytes"] > budget:  # the budget is the environment's: named only here
-        print(f"  above the budget ({env.collect_budget_gb} GB): {CALLOUTS[name]}; "
-              "collecting anyway")  # fmt: skip
-    # toPandas() after joins and shuffles has no set row order, and a positional seeded sample
-    # (the association's cap) must pick the same rows on a rerun of the same data (T34, §4.10);
-    # sorted in Spark, so pandas holds no second copy at the peak
-    collected = frame.orderBy("unit_id", "period").toPandas()
-    if len(collected) != estimate["rows"]:
-        raise ValueError(
-            f"collect {name}: {len(collected):,} rows collected, {estimate['rows']:,} expected; "
-            "the rows known before the collect are not the frame's"
-        )
-    measured = int(collected.memory_usage(deep=True).sum())
-    print(f"  collected {name}: {measured / GB:.2f} GB in pandas")
-    entry = {"step": "collect", "frame": name, **estimate, "measured_bytes": measured,
-             "budget_bytes": budget}  # fmt: skip
-    return collected, entry

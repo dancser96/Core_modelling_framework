@@ -21,14 +21,14 @@ docs/components/training.md "How one run flows".
    left has a split or is protected (`train_data.drop_unused_features`).
 8. The out-of-fold margins and contributions of the final list (the first dealing's fold models
    fitted again when the `unused` rule dropped any) and the calibration on them. Then drop and
-   refit: the fold models refitted without each of the largest redundancy clusters and
-   feature families, for the loss they lose (`drop_refit.py`; evidence only, nothing is chosen
-   on it).
+   refit: the fold models refitted without each of the largest redundancy clusters, for the
+   loss they lose (`drop_refit.py`; evidence only, nothing is chosen on it;
+   `training.drop_refit_clusters` switches it off).
 9. Write the bundle, self-check it and sweep the reloaded bundle against the declared
    constraints (`run_bundle.py`).
 10. Write the per-run ledger and the `analysis/` copies; build the sign-off table and the
     tables.
-11. Write `training/` last, the commit marker (D-136), then the `run` entry (no periods, D-088).
+11. Write `training/` last, the commit marker (D-136).
 
 It orchestrates only: every statistic and every fit is in the modules it calls. Every warning
 is a record (`stage_warnings.build_warning`), printed where it fires and stored in
@@ -48,15 +48,14 @@ from pyspark.sql import SparkSession
 
 from core_modelling.artifacts import StageResult, lap, stage_identity, write_stage
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.audit_log import load_entries, record_stage_entry, resolve_config
+from core_modelling.config.audit_log import load_entries, resolve_config
 from core_modelling.config.identities import short
 from core_modelling.config.names import check_known_names
-from core_modelling.config.replay import Entry, signed_off
+from core_modelling.config.replay import Entry, open_flags, signed_off
 from core_modelling.dataset import Frames, build_frames
 from core_modelling.environment import EnvironmentConfig, models_dir
 from core_modelling.libraries import library_version
 from core_modelling.model.calibration import uncalibrated
-from core_modelling.model.family_inputs import check_order
 from core_modelling.reporting.training_views import (
     search_summary,
     training_views,
@@ -73,6 +72,7 @@ from core_modelling.training.features.gate import (
     feature_set,
     read_analysis,
     save_analysis,
+    skipped_steps_warning,
 )
 from core_modelling.training.features.selection import protected_features
 from core_modelling.training.features.train_data import (
@@ -84,7 +84,7 @@ from core_modelling.training.features.train_data import (
     fit_train_encoder,
 )
 from core_modelling.training.fitting.calibrate import calibrate
-from core_modelling.training.fitting.drop_refit import drop_and_refit
+from core_modelling.training.fitting.drop_refit import drop_and_refit, not_run_reason
 from core_modelling.training.fitting.fold_models import (
     FOLD_COLUMN,
     FinalModel,
@@ -110,7 +110,6 @@ from core_modelling.training.records.run_bundle import write_run_bundle
 from core_modelling.training.records.signoff import signoff_table
 from core_modelling.training.records.tables import explanation_sample, oof_table, train_metrics
 
-RUN_REASON = "Training fitted this run's model and wrote its bundle."
 # The libraries whose versions `training.json` records: FLAML, every family's, numpy, sklearn
 LIBRARIES = ("flaml", "lightgbm", "xgboost", "catboost", "numpy", "scikit-learn")
 
@@ -150,8 +149,8 @@ class OutOfFold:
 
 def run_training(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> StageResult:
     """Train one run: the bundle, the per-run ledger, the `analysis/` copies and
-    `training/` under the next run number of `<use_case>/06_models/`, then the audit log's `run`
-    entry. The result's `ledger` is the per-run ledger and its meta is `training.json`.
+    `training/` under the next run number of `<use_case>/06_models/`. The result's `ledger`
+    is the per-run ledger and its meta is `training.json`.
 
     It trains or refuses, at both automation levels: missing or stale EDA or Feature Checks
     artifacts fail loud naming `run` (D-132). A failure after the number is reserved leaves the
@@ -168,7 +167,6 @@ def run_training(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
     )
     opened.log.append(entry)
     _warning(opened, notes)
-    check_order(data.X, data.encoder)  # here, and on each narrower frame of the `unused` rule
     seconds["selection"], clock = lap(clock)
     search = search_families(
         data.X, data.y, data.folds, data.encoder, data.monotone, opened.resolved, threads
@@ -202,7 +200,7 @@ def run_training(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession
     result.meta["timings"] = {"seconds": seconds}
     # Up to the write: `training/` cannot hold the time it takes to write itself
     result.meta["summary"]["seconds"] = round(sum(seconds.values()), 1)
-    _write(result, cfg, env, opened, search.logs)
+    _write(result, env, opened, search.logs)
     return result
 
 
@@ -215,9 +213,10 @@ def _open_run(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -
     resolved = resolve_config(cfg, env)
     check_known_names(resolved, env)
     check_spaces(resolved)
-    entries = load_entries(resolved, env)
+    entries = load_entries(resolved, env, warn_if_missing=False)  # resolve_config has warned
     analysis = read_analysis(resolved, env)
     features, opening, warnings = feature_set(analysis, resolved, entries)
+    warnings += skipped_steps_warning(analysis.feature_checks_meta["steps_skipped"])
     frames = build_frames(resolved, env, spark, "training", features=features)
     check_panel(
         frames.meta["population"], analysis.eda_meta["population"], analysis.ledger,
@@ -227,7 +226,6 @@ def _open_run(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -
     check_target_range(frames.train, resolved.training.objective)
     screened, encoded, notes = encode_and_screen(frames.train, encoder, analysis.ledger, resolved)
     warnings += notes
-    warnings += _time_budget_warning(resolved)
     warnings += raised_trials_warning(resolved)
     warnings += _few_events_warning(frames.train)
     run = create_run(env, resolved, analysis.tokens)
@@ -244,23 +242,6 @@ def _open_run(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -
     )
 
 
-def _time_budget_warning(resolved: UseCaseConfig) -> list[dict]:
-    """The warning that a time budget makes the run reproducible to the recipe only, when
-    `training.time_budget_s` is set."""
-    budget = resolved.training.time_budget_s
-    if budget is None:
-        return []
-    return [build_warning(
-        "time_budget_set",
-        f"training.time_budget_s is set to {budget} s, so FLAML picks by measured seconds",
-        "a rerun on the same data may search other trials, so this run is reproducible to the "
-        "recipe, not the model",
-        "leave training.time_budget_s unset; training.max_iter (or training.trials) is then "
-        "the only budget",
-        time_budget_s=budget,
-    )]  # fmt: skip
-
-
 def _few_events_warning(train: pd.DataFrame) -> list[dict]:
     """The warning that the fold metric is noisy, counted on the train split's clients and
     rows with a non-zero target; `few_events` in `tasks.py` decides when it fires, as it does
@@ -271,8 +252,8 @@ def _few_events_warning(train: pd.DataFrame) -> list[dict]:
         return []
     return [build_warning(
         "few_events_in_train",
-        f"the train split holds {clients} converting clients and {rows} events, fewer than "
-        f"{FEW_CONVERTING_CLIENTS} converting clients or {FEW_POSITIVE_ROWS} events",
+        f"the train split holds {clients} clients and {rows} rows with a non-zero target, "
+        f"fewer than {FEW_CONVERTING_CLIENTS} clients or {FEW_POSITIVE_ROWS} rows",
         "the fold metric is noisy at this size, so differences between trials and between runs "
         "may be chance",
         "set training.fold_repeats: 3, keep the trial budget small and read differences between "
@@ -295,15 +276,12 @@ def _judged_fold_models(
     of the first dealing's K fold models at the best configuration, on the searched list. Their
     mean loss over every dealing (the further dealings' fold models fitted for it) is checked
     against the one the search reported for it, on the list FLAML judged (`check_judged_model`)."""
-    resolved, training = opened.resolved, opened.resolved.training
+    resolved = opened.resolved
     margins, contributions = _first_dealing(data, search, resolved.task, threads)
     own_loss = every_dealing_loss(
         data.X, data.y, data.folds, margins, search.family, search.parameters, resolved, threads
     )
-    judged, notes = check_judged_model(
-        search, own_loss, training.time_budget_s is not None, training.fold_repeats
-    )
-    _warning(opened, notes)
+    judged = check_judged_model(search, own_loss, resolved.training.fold_repeats)
     return margins, contributions, judged
 
 
@@ -418,13 +396,16 @@ def _build_result(
     saved."""
     resolved, train = opened.resolved, opened.frames.train
     seed = resolved.training.seed
+    flags = open_flags(opened.entries, opened.analysis.feature_checks_meta["findings"])
     tables = {
         "trials": search.trials,
         "selection": data.selection,
         "oof": oof_table(train, oof.margins, oof.calibration, resolved.task, final.margins),
         "explanation_sample": explanation_sample(train, oof.contributions, seed),
         "calibration": oof.table,
-        "signoff": signoff_table(run_ledger, opened.analysis.ledger, opened.entries, resolved),
+        "signoff": signoff_table(
+            run_ledger, opened.analysis.ledger, opened.entries, resolved, flags
+        ),
         "drop_refit": drop_refit,
     }
     _warning(opened, wrong_sign_warnings(tables["signoff"]))
@@ -435,6 +416,7 @@ def _build_result(
     meta = _stage_meta(opened, data, search, metrics, manifest, env)
     # what the numbers depend on
     versions = {library: library_version(library) for library in LIBRARIES}
+    meta["unavailable"] = {"drop_refit": not_run_reason(resolved)} if drop_refit.empty else {}
     meta |= {"judged_model": oof.judged, "threads": threads, "library_versions": versions}
     signed = signed_off(opened.entries, manifest["feature_signature"])
     views = training_views(
@@ -479,7 +461,7 @@ def _stage_meta(
         "final_features": final,
         "sampling": opened.frames.meta["sampling"],
         "folds": opened.frames.meta["folds"].to_dict("records"),
-        "reproducible_to": "model" if resolved.training.time_budget_s is None else "recipe",
+        "reproducible_to": "model",
         # The code's constants a rerun under another framework version could differ in
         "pruning": {"draws": PRUNE_DRAWS, "hits": PRUNE_HITS},
         "warnings": opened.warnings,
@@ -487,23 +469,10 @@ def _stage_meta(
 
 
 def _write(
-    result: StageResult,
-    cfg: UseCaseConfig,
-    env: EnvironmentConfig,
-    opened: Opened,
-    logs: dict[str, str],
+    result: StageResult, env: EnvironmentConfig, opened: Opened, logs: dict[str, str]
 ) -> None:
     """Step 11: `training/` written whole with FLAML's log of each family in it
-    (`training.json` is the commit marker of a trained run), then the audit log's `run` entry
-    with the run number and no periods, so a Training run never blocks moving the validation
-    period (D-088)."""
-    resolved, run = opened.resolved, opened.run
-    folder = models_dir(env, resolved, run, "training")
+    (`training.json` is the commit marker of a trained run)."""
+    folder = models_dir(env, opened.resolved, opened.run, "training")
     result.paths = write_stage(result, folder, "training", texts=logs)
-    housekeeping = resolved.housekeeping
-    record_stage_entry(
-        cfg, env, stage="training", op="run", reason=RUN_REASON, run_id=run,
-        replayed_to=housekeeping["replayed_to"],
-        resolved_input_hash=housekeeping["resolved_input_hash"],
-    )  # fmt: skip
-    print(f"training {run} written: {folder}")
+    print(f"training {opened.run} written: {folder}")

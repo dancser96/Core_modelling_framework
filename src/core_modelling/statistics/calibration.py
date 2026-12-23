@@ -108,19 +108,14 @@ def prior_shift_offset(true_rate: float, sampled_rate: float) -> float:
     return float(logit(true_rate) - logit(sampled_rate))
 
 
-def level_factor(
-    predicted: np.ndarray,
-    y: np.ndarray,
-    clients: np.ndarray,
-    replicates: int = BOOTSTRAP_REPLICATES,
-) -> dict:
+def level_factor(predicted: np.ndarray, y: np.ndarray, clients: np.ndarray) -> dict:
     """The level factor `Σy / Σpredicted`, never winsorised (capping the target moved the level
     further than no correction did), with its 95% client bootstrap interval and the rows that
     decide it.
 
     Receives one entry per row, aligned: the prediction in the target's units, the target and
     the client, never null. Returns `factor`, `low` and `high` (the 2.5% and 97.5% quantiles of
-    the factor over `replicates` replicates, each client's rows weighted together by
+    the factor over `BOOTSTRAP_REPLICATES` replicates, each client's rows weighted together by
     `_client_weights`), `half_total_rows` (`_half_total_rows`) and `zero_replicates`, the
     replicates whose weighted predictions total 0: with any, the factor is undefined there and
     `low` and `high` are NaN.
@@ -141,8 +136,8 @@ def level_factor(
     totals = rows.groupby("client", sort=True)[["y", "predicted"]].sum()
     keys = _client_keys(pd.Series(totals.index).astype(str))  # once: a replicate only mixes
     y_totals, predicted_totals = totals["y"].to_numpy(), totals["predicted"].to_numpy()
-    observed, predicted = np.empty(replicates), np.empty(replicates)
-    for replicate in range(replicates):
+    observed, predicted = np.empty(BOOTSTRAP_REPLICATES), np.empty(BOOTSTRAP_REPLICATES)
+    for replicate in range(BOOTSTRAP_REPLICATES):
         weights = _client_weights(keys, replicate)
         observed[replicate], predicted[replicate] = weights @ y_totals, weights @ predicted_totals
     zero = int((predicted == 0).sum())

@@ -1,10 +1,9 @@
 """Drop and refit on small seeded frames without Spark: a feature that alone carries signal
 loses clearly more than pure noise, a feature whose noisy copy sits in another cluster loses
-little while their family loses clearly, a unit both levels hold is refitted once, the paired
-spread and the fold count are as defined, the `DROP_REFIT_TOP` cap holds per level, a model of
-one cluster gives the empty table before any fit, a family of every feature gets no row, a
-categorical tied to a numeric joins its family, and every model family refits without a
-constrained feature and without a categorical (docs/components/training.md)."""
+little, the paired spread and the fold count are as defined, only the significant clusters are
+refitted, the largest first and at most `training.drop_refit_clusters`, the step switched off
+and a model of one cluster give the empty table before any fit, and every model family refits
+without a constrained feature and without a categorical (docs/components/training.md)."""
 
 import time
 from collections.abc import Callable
@@ -21,7 +20,12 @@ from core_modelling.run_artifacts import BASE_COLUMN, DROP_REFIT_COLUMNS
 from core_modelling.statistics.losses import fold_losses
 from core_modelling.training.features.train_data import TrainData
 from core_modelling.training.fitting import drop_refit
-from core_modelling.training.fitting.drop_refit import drop_and_refit, feature_families
+from core_modelling.training.fitting.drop_refit import (
+    ONE_CLUSTER,
+    SWITCHED_OFF,
+    drop_and_refit,
+    not_run_reason,
+)
 from core_modelling.training.fitting.fold_models import FOLD_COLUMN, fit_fold_models
 from core_modelling.training.fitting.search import Search, rebuild_parameters
 from core_modelling.training.fitting.search_space import family_space, fit_parameters
@@ -98,11 +102,6 @@ def _kept_model(
     return data, search, margins, contributions
 
 
-def _level(table: pd.DataFrame, level: str) -> pd.DataFrame:
-    """The table's rows of one level."""
-    return table.loc[table["level"] == level].reset_index(drop=True)
-
-
 def _numeric_encoder(names: list[str]) -> dict:
     """An encoder of numerics only."""
     return {
@@ -128,81 +127,21 @@ def signal_run(variant: Callable[..., UseCaseConfig]) -> tuple:
 
 def test_what_the_others_cannot_replace_loses_most(signal_run: tuple) -> None:
     """Dropping `alone` raises the loss clearly more than dropping pure noise; dropping
-    `shared`, whose copy sits in another cluster, loses little, while their family of two loses
-    clearly; the cluster rows come first, one per cluster, then one per family, each level
+    `shared`, whose copy sits in another cluster, loses little; one row per cluster, the
     largest share first, with the table's columns."""
     *_, table, seconds = signal_run
     print(f"drop and refit of {len(table)} units: {seconds:.2f} s")
     assert list(table.columns) == DROP_REFIT_COLUMNS
-    assert table["level"].tolist() == ["cluster"] * 4 + ["family"] * 3
-    clusters = _level(table, "cluster")
     by_member = {
-        members[0]: row
-        for members, row in zip(clusters["members"], clusters.itertuples(), strict=True)
+        members[0]: row for members, row in zip(table["members"], table.itertuples(), strict=True)
     }
     assert set(by_member) == set(SIGNAL)
     alone, noise, shared = by_member["alone"], by_member["noise"], by_member["shared"]
     assert alone.loss_change > 0.02 and abs(noise.loss_change) < 0.002
     assert alone.loss_change > 10 * abs(shared.loss_change)
     assert by_member["shared"].cluster == 1 and pd.isna(by_member["alone"].cluster)
-    families = _level(table, "family")
-    assert sorted(map(sorted, families["members"])) == [["alone"], ["noise"],
-                                                        ["shared", "shared_copy"]]  # fmt: skip
-    pair = families.loc[families["members"].map(len) == 2].iloc[0]
-    assert pd.isna(pair["cluster"]) and pair["loss_change"] > 10 * abs(shared.loss_change)
-    for level in (clusters, families):
-        assert level["contribution_share"].is_monotonic_decreasing
-        assert level["contribution_share"].sum() == pytest.approx(1.0)
-
-
-def test_a_unit_both_levels_hold_is_refitted_once(
-    signal_run: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Four clusters and the family of `shared` and `shared_copy` are five member sets: five
-    refits for seven rows, and a family of one carries its cluster row's numbers."""
-    kept, ledger, cfg, table, _ = signal_run
-    fits = []
-
-    def counted(*arguments: object, **keywords: object) -> tuple:
-        """The real `fit_fold_models`, counting its calls."""
-        fits.append(arguments[0].columns.tolist())
-        return fit_fold_models(*arguments, **keywords)
-
-    monkeypatch.setattr(drop_refit, "fit_fold_models", counted)
-    drop_and_refit(*kept, ledger, cfg, 1)
-    assert len(fits) == 5 and len(table) == 7
-    numbers = ["loss_change", "loss_change_sd", "contribution_share"]
-    alone = table.loc[table["members"].map(lambda members: members == ["alone"])]
-    assert alone["level"].tolist() == ["cluster", "family"]
-    assert alone[numbers].iloc[0].equals(alone[numbers].iloc[1])
-
-
-def test_a_family_of_every_feature_gets_no_row(
-    signal_run: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A family holding every final feature cannot be dropped: no family row, the cluster rows
-    as they are."""
-    kept, ledger, cfg, table, _ = signal_run
-    monkeypatch.setattr(drop_refit, "feature_families", lambda X, encoder: [list(X.columns)])
-    one_family = drop_and_refit(*kept, ledger, cfg, 1)
-    assert one_family.equals(_level(table, "cluster"))
-
-
-def test_a_categorical_tied_to_a_numeric_joins_its_family() -> None:
-    """An unordered categorical arrives as integer codes in the encoded frame and is measured
-    as categorical: the quartile band of `x` joins `x` and its copy; noise is a family of one;
-    the families keep the features' order."""
-    rng = np.random.default_rng(SEED)
-    x = rng.normal(size=ROWS)
-    frame = pd.DataFrame({"unit_id": np.arange(ROWS), "x": x,
-                          "band": pd.qcut(x, 4, labels=list("abcd")).astype(str),
-                          "noise": rng.normal(size=ROWS),
-                          "x_copy": x + 0.1 * rng.normal(size=ROWS)})  # fmt: skip
-    kinds = {"x": "numeric", "band": "categorical", "noise": "numeric", "x_copy": "numeric"}
-    encoder = fit_encoder(frame, list(kinds), kinds, {}, 2, "native")
-    X = encode_frame(frame, encoder)[0]
-    assert X["band"].dtype == "int64"
-    assert feature_families(X, encoder) == [["x", "band", "x_copy"], ["noise"]]
+    assert table["contribution_share"].is_monotonic_decreasing
+    assert table["contribution_share"].sum() == pytest.approx(1.0)
 
 
 def test_the_paired_spread_and_the_folds_are_as_defined(signal_run: tuple) -> None:
@@ -224,33 +163,48 @@ def test_the_paired_spread_and_the_folds_are_as_defined(signal_run: tuple) -> No
     assert (table["folds"] == FOLDS).all() and (table["loss"] == row["loss"]).all()
 
 
-def test_only_the_largest_clusters_are_refitted(
-    signal_run: tuple, monkeypatch: pytest.MonkeyPatch
+def test_only_the_largest_significant_clusters_are_refitted(
+    signal_run: tuple, monkeypatch: pytest.MonkeyPatch, variant: Callable[..., UseCaseConfig]
 ) -> None:
-    """With `DROP_REFIT_TOP` at two, the two units of each level with the largest share are
-    the rows."""
+    """At a setting of two, the two largest clusters are the rows; a cluster below
+    `SIGNIFICANT_SHARE` is not refitted however high the setting."""
     kept, ledger, cfg, table, _ = signal_run
-    monkeypatch.setattr(drop_refit, "DROP_REFIT_TOP", 2)
-    capped = drop_and_refit(*kept, ledger, cfg, 1)
-    for level in ("cluster", "family"):
-        top = _level(table, level)["members"].tolist()[:2]
-        assert _level(capped, level)["members"].tolist() == top
+    capped = drop_and_refit(*kept, ledger, variant(training={"drop_refit_clusters": 2}), 1)
+    pd.testing.assert_frame_equal(capped, table.iloc[:2])
+    smallest = table["contribution_share"].iloc[-1]
+    monkeypatch.setattr(drop_refit, "SIGNIFICANT_SHARE", smallest * 1.01)
+    pd.testing.assert_frame_equal(drop_and_refit(*kept, ledger, cfg, 1), table.iloc[:-1])
 
 
-def test_one_cluster_gives_the_empty_table_before_any_fit(
-    signal_run: tuple, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("clusters", "most", "reason"),
+    [
+        ([3, 3, 3, 3], 10, ONE_CLUSTER),
+        ([None, 1, 2, None], 0, SWITCHED_OFF),
+        ([None, 1, 2, None], None, SWITCHED_OFF),
+    ],
+)
+def test_one_cluster_or_the_step_switched_off_gives_the_empty_table_before_any_fit(
+    clusters: list[int | None],
+    most: int | None,
+    reason: str,
+    signal_run: tuple,
+    monkeypatch: pytest.MonkeyPatch,
+    variant: Callable[..., UseCaseConfig],
 ) -> None:
-    """Dropping a model's only cluster would leave no feature: the table is empty, with its
-    columns, and nothing is fitted."""
-    kept, _, cfg, _, _ = signal_run
+    """Dropping a model's only cluster would leave no feature, and a setting of 0 or null
+    switches the step off: the table is empty, with its columns, nothing is fitted, and the
+    reason names the one that applied."""
 
     def no_fit(*arguments: object, **keywords: object) -> None:
         """A fit that must not happen."""
-        raise AssertionError("drop and refit fitted a model for a model of one cluster")
+        raise AssertionError("drop and refit fitted a model")
 
     monkeypatch.setattr(drop_refit, "fit_fold_models", no_fit)
-    table = drop_and_refit(*kept, _ledger([3, 3, 3, 3], SIGNAL), cfg, 1)
+    cfg = variant(training={"drop_refit_clusters": most})
+    table = drop_and_refit(*signal_run[0], _ledger(clusters, SIGNAL), cfg, 1)
     assert table.empty and list(table.columns) == DROP_REFIT_COLUMNS
+    assert not_run_reason(cfg) == reason
 
 
 @pytest.mark.parametrize("family", list(FAMILIES))
@@ -282,5 +236,5 @@ def test_every_family_refits_without_a_constrained_feature_and_a_categorical(
     data, search, _, _ = kept
     assert rebuild_parameters(search, data.encoder, data.monotone, cfg, 1) == search.parameters
     table = drop_and_refit(*kept, _ledger([None, None, None], list(kinds)), cfg, 1)
-    assert sorted(members[0] for members in _level(table, "cluster")["members"]) == sorted(kinds)
+    assert sorted(members[0] for members in table["members"]) == sorted(kinds)
     assert np.isfinite(table["loss_change"]).all() and (table["folds"] == 4).all()

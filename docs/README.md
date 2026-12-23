@@ -1,30 +1,52 @@
 # Docs guide
 
-**Verdict:** the front door to the docs. It owns two things: the order in which to read them for the
-full, current picture, and the map from canonical stages to component docs. Keep it current
-(`CLAUDE.md` §8): a doc added, renamed or deleted means updating this page.
+**Verdict:** the front door to the docs. It owns which doc owns what, with the order to read
+them in (section 1), and the map from the canonical stages to their component docs (section 2).
+A doc added, renamed or deleted means updating this page (the `doc-sync` skill).
 
-## 1. Reading order
+## 1. Which doc owns what
 
-| # | Doc | Read it for | When |
-|---|---|---|---|
-| 1 | [UPDATES.md](UPDATES.md) | Where things stand: status per item, log of major changes | Every time |
-| 2 | [context/project.md](context/project.md) | Why the framework exists, where we start → where we want to reach, goals, scope, entities, roles | First read; scope questions |
-| 3 | [glossary.md](glossary.md) | One meaning per term (entity vs domain vs segment, train/test/validation, register/promote/deploy) | First read; any unfamiliar term |
-| 4 | [roadmap.md](roadmap.md) | Phases, milestones, depth levels, backlog, **open decisions (OD-nn)**, Chief DS topics | Planning; "what's next / what's undecided" |
-| 5 | [architecture.md](architecture.md) | The map: stages, config, time model, lifecycle, package layout, Public API | Before structural work |
-| 6 | [decisions.md](decisions.md) | Why things are the way they are (D-nnn) | Before designing; when something looks odd |
-| 7 | Component docs (map below) | Requirements, interface and open questions per stage | When working on that stage |
-| 8 | [context/lessons.md](context/lessons.md), [context/environment.md](context/environment.md) | Traps (T-nn), crunch lessons, bank versions and behaviour | Before related code, IO or dependencies |
-| 9 | [guides/](guides/) | Machine setup, the Claude Code workflow, skills and agents, the [EDA and Feature Checks questions and answers](guides/eda_fc_faq.md), the [Training and Evaluation questions and answers](guides/modelling_faq.md) with the Modelling stage's research note | Setting up; changing how we work; a question on how EDA, Feature Checks, Training or Evaluation behaves |
-| 10 | [guides/getting_started.md](guides/getting_started.md) | Getting started inside the bank: the check, a use case (a folder of its own or in place), the notebooks and the commands | A data scientist's first day inside the bank |
-| 11 | [guides/bank_move.md](guides/bank_move.md) | Moving a zip into the bank: what to change first, what to look at as the first use case goes through the stages, what to feed back | Each zip moved into the bank |
-| 12 | [guides/bank_build_faq.md](guides/bank_build_faq.md) | The bank build's questions and answers: the environment adapter, `register` and the versions, inference and the scores | A question on how the bank build behaves |
-| 13 | [guides/identities.md](guides/identities.md) | The identities: what each hash covers, which folder it names, what a change reruns, how a score traces back to its model and config | A new folder appeared; what to rerun after a change; reproducing a run |
-| — | [`../worknotes/sync.md`](../worknotes/sync.md) | What the Lead DS should review now, open questions for both of us | Before each daily sync |
+Each fact has one owner; every other doc links to it (`CLAUDE.md` §8). Paths are relative to
+`docs/`.
 
-**Shortest path for a newcomer:** 2 → 3 → 5 → the stage map below → 4. Then [UPDATES.md](UPDATES.md)
-for current status. Working rules for code and docs are in [`../CLAUDE.md`](../CLAUDE.md).
+**Using it inside the bank**, in reading order:
+
+| Doc | Owns | Read it when |
+|---|---|---|
+| [guides/getting_started.md](guides/getting_started.md) | A data scientist's first use case: the check, the use case's folder, the notebooks and the commands | Your first day |
+| [guides/bank_move.md](guides/bank_move.md) | Moving a zip into the bank: what to change first, what to look at as the first use case goes through, what to feed back | A zip is moved in |
+| [guides/eda_fc_faq.md](guides/eda_fc_faq.md) | Questions and answers on EDA and Feature Checks | A question on how they behave |
+| [guides/modelling_faq.md](guides/modelling_faq.md) | Questions and answers on Training and Evaluation | A question on how they behave |
+| [guides/bank_build_faq.md](guides/bank_build_faq.md) | Questions and answers on the environment adapter, `register` and the versions, inference and the scores | A question on how they behave |
+| [guides/identities.md](guides/identities.md) | The hashes: what each covers, which folder it names, what a change reruns, how a score traces back to its model and config | A new folder appeared; what to rerun after a change; reproducing a run |
+| [glossary.md](glossary.md) | Vocabulary: one meaning per term | An unfamiliar term; before naming anything |
+
+**Building it**, in reading order:
+
+| Doc | Owns | Read it when |
+|---|---|---|
+| [UPDATES.md](UPDATES.md) | Where things stand: the status per item and the weekly log | Every session |
+| [`CLAUDE.md`](../CLAUDE.md) | The working rules for code, docs and process, for humans too | Before changing anything |
+| [context/project.md](context/project.md) | Why the framework exists, where it starts and where it should reach, goals, scope, roles | First read; scope questions |
+| [architecture.md](architecture.md) | The design: stages, time model, lifecycle, package layout, artifact inventory, Public API | Structural work |
+| Component docs (section 2) | One component or versioned artifact each: requirements, rules, interface, open questions. Three levels with size caps; the template is in [components/README.md](components/README.md) | Working on that component |
+| [roadmap.md](roadmap.md) | Phases, milestones, depth levels, backlog, **open decisions (OD-nn)**, Chief DS topics | Planning; what is next or undecided |
+| [decisions.md](decisions.md) | The decision log (D-nnn): why things are the way they are | Before designing; when something looks odd |
+| [context/lessons.md](context/lessons.md) | Traps (T-nn) and lessons | Before related code |
+| [context/environment.md](context/environment.md) | Pinned versions and the bank's behaviour | Before IO or a dependency |
+| [guides/setup_macos.md](guides/setup_macos.md), [guides/setup_windows_wsl2.md](guides/setup_windows_wsl2.md) | Setting up a development machine | A new machine |
+| [guides/claude_code_workflow.md](guides/claude_code_workflow.md) | How we work with Claude Code, and the EDS's standing preferences | Changing how we work |
+| [guides/skills_and_agents.md](guides/skills_and_agents.md) | The inventory of skills, subagents, commands and hooks, and how to add one | Adding or looking up one |
+| The `README.md` beside the code: [notebooks](../notebooks/README.md), [tests](../tests/README.md), [conf/base](../conf/base/README.md), [data](../data/README.md) | The rules of that folder | Working in it |
+| [`worknotes/sync.md`](../worknotes/sync.md) (outside only) | The sync page: what the Lead DS should review, open questions, recent developments | Before a sync |
+| [`worknotes/log.md`](../worknotes/log.md) (outside only) | The verbose trail of the last 7 working days | The detail behind a sync item |
+| `worknotes/handovers/<topic>.md` (outside only) | One chat handover per topic, also a build's checkpoint | Only through `/resume <topic>` |
+
+"Outside only": the file is not in the zip that moves into the bank, so its link does not
+resolve there. The rules for these notes: [worknotes/README.md](../worknotes/README.md).
+
+**Shortest path for a newcomer who will build:** the project context, the glossary, the
+architecture, the stage map below, the roadmap; then `UPDATES.md` for the current state.
 
 ## 2. Stages → components
 
@@ -33,20 +55,23 @@ listed alongside.
 
 | # | Stage | Main doc | Also uses | Status |
 |---|---|---|---|---|
-| 1 | Target Factory (optional) | [target_factory](components/target_factory.md) | config, dataset | built (thin) |
-| 2 | EDA | [eda](components/eda.md) | dataset, feature ledger, reporting, config | built 2026-11-04 (reviews 2–4 applied 2026-11-05/06; M2.2 closed 2026-11-11) |
-| 3 | Feature Checks | [feature_checks](components/feature_checks.md) | feature ledger, config (the audit log), reporting | built 2026-11-06 (M2.2 major step 3; M2.2 closed 2026-11-11) |
-| 4 | Training | [training](components/training.md) | model bundle, dataset, feature ledger, config | built 2026-11-16 (M2.3 major step 2; the EDS's joint review of steps 2 and 3 pending) |
-| 5 | Evaluation | [evaluation](components/evaluation.md) | model bundle, reporting, dataset | built 2026-11-17 (M2.3 major step 3; the EDS's joint review of steps 2 and 3 pending) |
-| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | model bundle, reporting (model card), environment | register built 2026-12-15 (M2.4 major step 2; the EDS's review pending); promote and deploy designing |
-| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | built thin 2026-12-16 (M2.4 major step 3; the EDS's review pending) |
+| 1 | Target Factory (optional) | [target_factory](components/target_factory.md) | config, dataset | built, thin (2026-10-30) |
+| 2 | EDA | [eda](components/eda.md) | dataset, feature ledger, reporting, config | built (2026-11-11) |
+| 3 | Feature Checks | [feature_checks](components/feature_checks.md) | audit log, feature ledger, reporting | built (2026-11-11) |
+| 4 | Training | [training](components/training.md) | model bundle, dataset, audit log, feature ledger, config | built (2026-12-10) |
+| 5 | Evaluation | [evaluation](components/evaluation.md) | model bundle, reporting, dataset | built (2026-12-10) |
+| 6 | register → promote → deploy | [lifecycle](components/lifecycle.md) | audit log, model bundle, reporting (model card), environment | `register` built (2026-12-15); promote and deploy designing |
+| 7 | Inference | [inference](components/inference.md) | model bundle, lifecycle, environment | built, thin (2026-12-17) |
 | 8 | Monitoring | [monitoring](components/monitoring.md) | reporting, inference, dataset | designing |
+
+[UPDATES.md](UPDATES.md) owns the status and wins if the two disagree.
 
 **Cross-cutting docs** (used by several stages):
 
 | Doc | Owns | Used by |
 |---|---|---|
-| [config](components/config.md) | The use-case definition (one file unless it bloats) and its decision audit log: automation levels, decision, entities, sections | Every stage |
+| [config](components/config.md) | The use-case definition, one file unless it bloats: automation levels, decision, entity, sections, the identities (hashes) | Every stage |
+| [audit_log](components/audit_log.md) | The decision audit log: its entries, their replay into the resolved config, the held set, the sign-off, `copy_decisions` | EDA, Feature Checks, Training, Evaluation, lifecycle |
 | [dataset](components/dataset.md) | Observation window, train/test/validation split, sampling | Target Factory, EDA, Feature Checks, Training, Evaluation, Monitoring |
 | [feature_ledger](components/feature_ledger.md) | The per-feature trail from candidates to model | EDA, Feature Checks, Training, Evaluation |
 | [model_bundle](components/model_bundle.md) | The run folder, `run.json`, the model bundle, the hashes and the one scoring path | Training, Evaluation, lifecycle, Inference, Monitoring |
@@ -54,7 +79,4 @@ listed alongside.
 | [environment](components/environment.md) | Spark, the workspace and shared roots, transport, driver mode, paths, source resolution, the environment check | Every stage |
 | [run_modes](components/run_modes.md) | CLI, Python API, guided notebooks, experiment sweeps | Every stage |
 | [test_harness](components/test_harness.md) | Synthetic data and the local-Spark test harness (dev only) | Every stage, outside the bank |
-| [llm_assist](components/llm_assist.md) | The later LLM-assisted modelling branch (Phase 3) | Drives the stages through config + sweeps |
-
-The doc index with the template for new component docs: [components/README.md](components/README.md).
-Status values come from [UPDATES.md](UPDATES.md), which wins if the two disagree.
+| [llm_assist](components/llm_assist.md) | The LLM-assisted modelling branch (Phase 3) | Drives the stages through config and sweeps |

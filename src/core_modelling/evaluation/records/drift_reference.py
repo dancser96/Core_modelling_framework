@@ -23,8 +23,8 @@ import pandas as pd
 
 from core_modelling import __version__
 from core_modelling.artifacts import utc_now
-from core_modelling.dataset.counts import NULL_BIN, OTHER, RESERVED_BINS
 from core_modelling.statistics.distributions import bin_labels, merge_bins
+from core_modelling.statistics.levels import NULL_BIN, OTHER, RESERVED_BINS
 from core_modelling.statistics.score_cells import POOLED
 
 # 2: the score side counts every scored test row, a null target included; the sidecar exists.

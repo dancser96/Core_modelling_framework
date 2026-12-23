@@ -131,10 +131,9 @@ def flaml_settings(
 ) -> dict:
     """Every argument of FLAML's `fit` for one family's search but the data, the splitter and
     the log's path: the task, the metric, the family alone on its trial budget, cross-validation,
-    the space, the fit arguments, the threads, the seed and the fixed switches. A time budget
-    (`training.time_budget_s`, per family) is added when set."""
+    the space, the fit arguments, the threads, the seed and the fixed switches."""
     training = cfg.training
-    settings = {
+    return {
         "task": TASK_SPECS[cfg.task]["flaml_task"],
         "metric": search_metric(cfg.decision.metric),
         "estimator_list": [family],
@@ -149,9 +148,6 @@ def flaml_settings(
         "verbose": 0,
         **FLAML_SWITCHES,
     }
-    if training.time_budget_s is not None:
-        settings["time_budget"] = training.time_budget_s
-    return settings
 
 
 def _as_encoded(X: pd.DataFrame, encoder: dict) -> pd.DataFrame:

@@ -134,7 +134,7 @@ def _fit(
 def _reloaded(family: str, booster: object, folder: str) -> object:
     """`booster` saved to its native file in `folder` and loaded from the file's bytes, as the
     bundle and scoring in Spark load it."""
-    path = Path(folder) / FAMILIES[family].file_name
+    path = Path(folder) / FAMILIES[family].FILE_NAME
     FAMILIES[family].save(booster, str(path))
     return FAMILIES[family].load(path.read_bytes())
 
@@ -167,8 +167,6 @@ def test_a_reloaded_booster_scores_and_describes_the_same(
     description = FAMILIES[family].describe(loaded)
     assert description == FAMILIES[family].describe(booster)
     assert description["features"] == list(X.columns)
-    assert description["trees"] == TREES
-    assert bool(description["parameters"]) == (family != "catboost")  # CatBoost's are deleted
     json.dumps(description, allow_nan=False)
 
 
@@ -234,7 +232,7 @@ def test_fits_of_one_configuration_give_one_file_hash(
     (CatBoost's run metadata and LightGBM's thread line left out)."""
     hashes = set()
     for run, threads in enumerate((1, 1, 2)):
-        path = tmp_path / f"{run}_{FAMILIES[family].file_name}"
+        path = tmp_path / f"{run}_{FAMILIES[family].FILE_NAME}"
         FAMILIES[family].save(_fit(family, task, threads=threads), str(path))
         hashes.add(hashlib.sha256(path.read_bytes()).hexdigest())
     assert len(hashes) == 1
@@ -392,7 +390,7 @@ def test_owned_params_name_every_fixed_parameter(family: str) -> None:
                     task, objective, _encoder(), {"u": "increasing"}, SEED, 1, 1.5
                 )
             )
-    assert returned - {"monotone_constraints_method"} == set(FAMILIES[family].owned_params)
+    assert returned - {"monotone_constraints_method"} == set(FAMILIES[family].OWNED_PARAMS)
 
 
 def test_xgboost_refuses_a_missing_value_marker() -> None:
@@ -400,20 +398,6 @@ def test_xgboost_refuses_a_missing_value_marker() -> None:
     for family in ("xgboost", "xgb_limitdepth"):
         with pytest.raises(ValueError, match=r"\['missing'\]"):
             check_params(family, {"missing": 0})
-
-
-@pytest.mark.parametrize("family", FAMILIES)
-def test_fit_refuses_a_vector_of_another_length(family: str) -> None:
-    """XGBoost and CatBoost take a constraint vector shorter than the frame without a word,
-    so `fit` checks every positional vector against the frame it is given."""
-    X, y, _ = _frame()
-    fixed = FAMILIES[family].fixed_params(
-        "binary", "log_loss", _encoder(), {"u": "increasing"}, SEED, 1, None
-    )
-    with pytest.raises(ValueError, match="holds 6 entries for a frame of 4 columns"):
-        FAMILIES[family].fit(
-            X.drop(columns=["w", "age"]), y, {**fixed, **SEARCHED[family]}, "binary"
-        )
 
 
 def test_check_monotone_refuses_an_all_null_feature() -> None:

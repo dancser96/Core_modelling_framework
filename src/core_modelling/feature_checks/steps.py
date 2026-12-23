@@ -25,7 +25,6 @@ import numpy as np
 import pandas as pd
 
 from core_modelling.config.schema import Leakage, Quality, Redundancy, Stability, TimeAlignment
-from core_modelling.dataset.counts import POOLED_LEVEL_CAP
 from core_modelling.feature_checks.findings import (
     FINDING_COLUMNS,
     UNAVAILABLE_COLUMNS,
@@ -38,7 +37,6 @@ from core_modelling.feature_checks.inputs import CheckInputs
 from core_modelling.feature_checks.measures import effective_se, lagged_concordance, period_psi
 from core_modelling.statistics.association import cluster_features, explained_by_others
 from core_modelling.statistics.cells import (
-    null_table,
     pool_periods,
     shares,
     support_by_bin,
@@ -46,13 +44,19 @@ from core_modelling.statistics.cells import (
 )
 from core_modelling.statistics.concordance import NON_MONOTONE_SE_MULTIPLE, cochran_q
 from core_modelling.statistics.distributions import new_level_share
-from core_modelling.statistics.scope import NULL_SHARE_RANGE, feature_se, null_concordance
+from core_modelling.statistics.levels import POOLED_LEVEL_CAP
+from core_modelling.statistics.scope import (
+    NULL_SHARE_RANGE,
+    feature_se,
+    null_concordance,
+    null_indicator_se,
+)
 from core_modelling.tasks import TASK_SPECS
 
 CLUSTER_COLUMNS = ["cluster", "feature", "kind", "concordance", "association_with_best",
                    "explained_by_others", "unavailable"]  # fmt: skip
 NO_NULL_ROWS = "not available: no labelled null or no labelled non-null window row"
-NO_LATEST = "not available: no period after the validation period"
+NO_LATEST = "not available: no period after the validation period or, without one, the window"
 FEW_PERIODS = "not available: fewer than two window periods with a concordance"
 NOT_SIGNIFICANT = "not significant at this support"
 FLIPPED = "read one period earlier it orders clients the other way"
@@ -68,13 +72,6 @@ class StepResult:
     columns: pd.DataFrame
     unavailable: pd.DataFrame
     tables: dict[str, pd.DataFrame]
-
-
-def _window_signs(ranking: pd.DataFrame) -> dict[str, int]:
-    """Per feature, the raw sign of the window's D (+1, −1, 0 without a window concordance): the
-    direction a lagged concordance is read in. The ledger's `direction` is the snapshot's and
-    null below 2 SE, so it cannot give it."""
-    return dict(zip(ranking["feature"], ranking["raw_sign_window"].astype(int), strict=True))
 
 
 def _evidence(support: float, se: float, past: float, noun: str, multiple: float = 2) -> str:
@@ -191,20 +188,15 @@ def _null_evidence(
     inputs: CheckInputs, fires: pd.Series, values: pd.Series, threshold: float
 ) -> pd.Series:
     """Per read candidate `fires` marks, the null indicator concordance's `_evidence` against
-    `threshold` ('' elsewhere): its SE at the threshold as EDA computes a window's
-    (`effective_se`) on every labelled window row, null or not."""
+    `threshold` ('' elsewhere): its SE at the threshold (`null_indicator_se`) on every labelled
+    window row, null or not."""
     noun = TASK_SPECS[inputs.task]["support_name"]
     evidence = pd.Series("", index=inputs.ledger.index)
     pools = _window_pools(inputs, inputs.ledger.loc[fires, "feature"])
     for i in inputs.ledger.index[fires]:
         pooled = pools[inputs.ledger.at[i, "feature"]]
-        table = null_table(pooled)
-        events = float(support_by_bin(pooled).sum())
-        # the indicator is no encoded level, so no cross-fit inflation: kind "numeric"
-        se, support = effective_se(
-            threshold, events, table.sum() - events, table.sum(axis=0) / table.sum(),
-            kind="numeric", task=inputs.task, clients=inputs.clients,
-        )  # fmt: skip
+        support, _ = _effective_side(pooled.loc[pooled["target_bin"].notna()], inputs)
+        se = null_indicator_se(threshold, pooled, inputs.clients, inputs.task)
         evidence[i] = _evidence(support, se, values[i] - threshold, noun)
     return evidence
 
@@ -236,25 +228,25 @@ def _null_rows_exist(inputs: CheckInputs) -> pd.Series:
 def check_leakage(inputs: CheckInputs, params: Leakage) -> StepResult:
     """The `leakage` flags: a window concordance this strong (`_too_strong`; EDA's reason where
     it has none), a null indicator this strong (where a labelled null and non-null row exist;
-    below EDA's null-share range read here, `_nulls_below_range`), and a minority beside a
+    outside EDA's null-share range read here, `_nulls_outside_range`), and a minority beside a
     dominant value whose rate (mean) is far above the dominant value's (`_minority_effect`)."""
     ledger = inputs.ledger
     exists = _null_rows_exist(inputs)
-    below, below_values = _nulls_below_range(inputs, exists)
-    nulls = ledger["null_concordance_window"].fillna(below_values)
+    outside, outside_values = _nulls_outside_range(inputs, exists)
+    nulls = ledger["null_concordance_window"].fillna(outside_values)
     leak = exists & (nulls >= params.null_concordance_max)
-    read_below = ledger["missing_share_window"].map(
-        lambda s: f"read below EDA's null-share range (missing share {s:.2%})"
+    read_here = ledger["missing_share_window"].map(
+        lambda s: f"read outside EDA's null-share range (missing share {s:.2%})"
     )
     evidence = _null_evidence(inputs, leak, nulls, params.null_concordance_max)
     rare, rare_unavailable = _rare_value_leaks(inputs, params.rare_effect_max)
     parts = [
         _too_strong(inputs, params.concordance_max),
         finding_rows("leakage.missingness_leak", ledger, leak, nulls, params.null_concordance_max,
-                     _joined(read_below.where(below, ""), evidence)),
+                     _joined(read_here.where(outside, ""), evidence)),
         rare,
     ]  # fmt: skip
-    absent = ledger.loc[(nulls.notna() | below) & ~exists, "feature"]
+    absent = ledger.loc[(nulls.notna() | outside) & ~exists, "feature"]
     unavailable = [
         _eda_unavailable("leakage.too_strong", inputs, ledger["concordance_window"].isna()),
         unavailable_rows("leakage.missingness_leak", absent, NO_NULL_ROWS),
@@ -293,21 +285,21 @@ def _too_strong(inputs: CheckInputs, threshold: float) -> pd.DataFrame:
     return finding_rows("leakage.too_strong", ledger, fires, value, threshold, detail)
 
 
-def _nulls_below_range(inputs: CheckInputs, exists: pd.Series) -> tuple[pd.Series, pd.Series]:
-    """Per read candidate, whether its window's missing share is above 0 but below EDA's
+def _nulls_outside_range(inputs: CheckInputs, exists: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Per read candidate, whether its window has nulls and values at a missing share outside
     `NULL_SHARE_RANGE`, where EDA reads no null concordance, and that concordance computed as EDA
     computes it where a labelled null and non-null row `exists` and the labelled rows hold two
     target values (`null_concordance`, NaN elsewhere). A field blanked when a client converts
-    has a null share near the prevalence, often below the range."""
+    has a null share near the prevalence, often below the range; one filled only then is above
+    it."""
     ledger = inputs.ledger
     missing = ledger["missing_share_window"]
-    below = (missing > 0) & (missing < NULL_SHARE_RANGE[0])
-    below &= ledger["null_concordance_window"].isna()
+    outside = (missing > 0) & (missing < 1) & ~missing.between(*NULL_SHARE_RANGE)
     values = pd.Series(np.nan, index=ledger.index)
-    pools = _window_pools(inputs, ledger.loc[below & exists, "feature"])
-    for i in ledger.index[below & exists]:
+    pools = _window_pools(inputs, ledger.loc[outside & exists, "feature"])
+    for i in ledger.index[outside & exists]:
         values[i] = null_concordance(pools[ledger.at[i, "feature"]])
-    return below, values
+    return outside, values
 
 
 def _eda_unavailable(name: str, inputs: CheckInputs, marked: pd.Series) -> pd.DataFrame:
@@ -495,12 +487,13 @@ def _lagged_se(
 def _lagged_values(inputs: CheckInputs) -> pd.DataFrame:
     """One row per read candidate (the ledger's index) with `measures.lagged_concordance`'s keys
     as columns (`value`, `missing_share`, `reason`, `events`, `non_events`,
-    `target_bin_shares`), a numeric read in its window's raw sign (`_window_signs`)."""
+    `target_bin_shares`), a numeric read in the raw sign of its window's D (the
+    ranking's `raw_sign_window`: the ledger's `direction` is the snapshot's, null below 2 SE)."""
     by_feature = dict(tuple(inputs.cells.groupby("feature")))
-    signs = _window_signs(inputs.ranking)
+    signs = inputs.ranking.set_index("feature")["raw_sign_window"].astype(int)
     ledger = inputs.ledger
     settings = {"task": inputs.task, "window": inputs.periods["window"],
-                "prior_rows": inputs.prior_rows, "exact": inputs.exact}  # fmt: skip
+                "prior_rows": inputs.prior_rows}  # fmt: skip
     records = [
         lagged_concordance(by_feature[name], kind, sign=signs[name], **settings)
         for name, kind in zip(ledger["feature"], ledger["kind"], strict=True)
@@ -677,12 +670,10 @@ def check_redundancy(inputs: CheckInputs, params: Redundancy) -> StepResult:
         _pair_findings("redundancy.associated_pair", associated, read, params.association_max),
     ]
     clusters = _cluster_table(table, ledger, params.correlation_max)
-    partners = _partners(pd.concat([correlated, associated]), read)
     by_member = clusters.set_index("feature")
     columns = {
         "cluster": pd.array(read.map(by_member["cluster"]), dtype="Int64"),
         "explained_by_others": read.map(by_member["explained_by_others"]).astype(float),
-        "partners": partners,
     }
     return _result(ledger, parts, [], columns, {"clusters": clusters})
 
@@ -701,13 +692,6 @@ def _pair_findings(
         rows.append({"feature": feature, "value": sides["strength"].iloc[0], "detail": detail})
     frame = pd.DataFrame(rows, columns=["feature", "value", "detail"])
     return finding_frame(name, frame, threshold)
-
-
-def _partners(pairs: pd.DataFrame, order: pd.Series) -> list[list[str]]:
-    """Per feature of `order`, the features it pairs with above either threshold, strongest
-    first."""
-    by_feature = _pair_sides(pairs).groupby("feature")["partner"].agg(list).to_dict()
-    return [by_feature.get(feature, []) for feature in order]
 
 
 def _pair_sides(pairs: pd.DataFrame) -> pd.DataFrame:
@@ -812,5 +796,5 @@ STEP_COLUMNS: dict[str, list[str]] = {
     "time_alignment": ["lagged_concordance", "signal_kept", "constant_share"],
     "stability": ["concordance_range", "heterogeneity_p", "psi_window", "psi_latest",
                   "new_level_share"],
-    "redundancy": ["cluster", "explained_by_others", "partners"],
+    "redundancy": ["cluster", "explained_by_others"],
 }  # every Feature Checks ledger column but `flags` and `notes`  # fmt: skip

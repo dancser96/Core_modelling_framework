@@ -232,15 +232,14 @@ def _render_section(
     return "\n".join(body), toc
 
 
-def render_report(title: str, sections: list[tuple[str, list]], plotly: bool = True) -> str:
+def render_report(title: str, sections: list[tuple[str, list]]) -> str:
     """The sections as one self-contained HTML page; the caller writes it with its artifacts.
 
     A block is a Styler, a plotly figure, a str (an HTML fragment, inserted as is) or a
-    `(heading, blocks)` tuple (a subsection with its own anchor). `plotly` False embeds no
-    plotly.js, for a page of tables only (the model card).
+    `(heading, blocks)` tuple (a subsection with its own anchor).
     """
     counter = itertools.count(1)
-    script = f'<script type="text/javascript">{get_plotlyjs()}</script>' if plotly else ""
+    script = f'<script type="text/javascript">{get_plotlyjs()}</script>'
     bodies, tocs = [], []
     for number, section in enumerate(sections, start=1):
         heading, blocks = _heading_and_blocks(section, f"section {number}")

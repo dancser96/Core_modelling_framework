@@ -24,7 +24,6 @@ from core_modelling.model.encoder import check_encoder
 from core_modelling.model.family_inputs import (
     allowed_params,
     check_known_params,
-    check_vector_lengths,
     declared_categoricals,
     monotone_directions,
     objective_params,
@@ -34,6 +33,7 @@ from core_modelling.model.family_inputs import (
 
 FAMILY = "catboost"
 FILE_NAME = "model.cbm"
+LIBRARY = "catboost"  # whose installed version the bundle records
 MODEL_CLASSES = {"binary": CatBoostClassifier, "regression": CatBoostRegressor}
 # The config's objective names in CatBoost's words; Tweedie's power is added in `fixed_params`
 OBJECTIVES = {
@@ -55,9 +55,11 @@ EXTRA_PARAMS = (  # what is passed beside the estimators' own parameters, and by
     "n_jobs",  # fixed_params and FLAML: the thread count, which `fit` turns into `thread_count`
 )
 # CatBoost's `get_params()` lists only the parameters set, so the constructors' signatures name
-# them all (the classifier's and the regressor's differ in the class settings)
+# them all (the classifier's and the regressor's differ in the class settings). The three names
+# left out are CatBoost's second names for parameters `fixed_params` sets
 ALLOWED_PARAMS = allowed_params(
-    {name for model in MODEL_CLASSES.values() for name in inspect.signature(model).parameters},
+    {name for model in MODEL_CLASSES.values() for name in inspect.signature(model).parameters}
+    - {"objective", "random_state", "thread_count"},
     EXTRA_PARAMS,
 )
 # Every name `fixed_params` can return, with what sets it: the search may not set them
@@ -112,7 +114,6 @@ def fit(X: pd.DataFrame, y: np.ndarray, params: dict, task: str) -> CatBoost:
     to check against), with every parameter in `params` (the searched ones merged over
     `fixed_params`), checked by name and translated as FLAML translates them."""
     check_known_params(FAMILY, params, ALLOWED_PARAMS)
-    check_vector_lengths(FAMILY, params, X)
     library = dict(params)
     if "n_jobs" in library:
         library["thread_count"] = library.pop("n_jobs")
@@ -139,20 +140,17 @@ def contributions(booster: CatBoost, X: pd.DataFrame, threads: int | None = None
 
 
 def describe(booster: CatBoost) -> dict:
-    """What the model file records, the same for a fitted and a reloaded model: the tree count,
-    the features in order and CatBoost's own importance per feature (the prediction values
-    change, its counterpart of gain). It keeps no split counts and, once saved, no parameters."""
+    """What the model file records, the same for a fitted and a reloaded model: the features in
+    order and CatBoost's own importance per feature (the prediction values change, its
+    counterpart of gain). It keeps no split counts."""
     names = booster.feature_names_
     gain = booster.get_feature_importance(type="PredictionValuesChange")
     return {
-        "trees": booster.tree_count_,
         "features": names,
         "gain": dict(zip(names, gain.tolist(), strict=True)),
-        "gain_type": "PredictionValuesChange",
         # a split on a categorical is a split on a combination of features, so no per-feature
-        # count exists; the parameters are deleted before saving and live in the recipe
+        # count exists
         "splits": None,
-        "parameters": {},
     }
 
 

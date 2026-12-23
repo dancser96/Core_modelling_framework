@@ -5,6 +5,7 @@ search that did not run as declared (D-140; `docs/context/lessons.md` T39, T42).
 amount is searched too, by FLAML's own metric and by a custom deviance.
 """
 
+import inspect
 import json
 from collections.abc import Callable
 
@@ -13,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from conftest import REGRESSION
+from flaml import AutoML
 from scipy.special import expit
 from sklearn.metrics import log_loss, mean_tweedie_deviance
 
@@ -24,6 +26,7 @@ from core_modelling.training.fitting.automl import (
     NOT_CONSTANTS,
     TRIAL_COLUMNS,
     build_search_space,
+    flaml_settings,
     fold_splitter,
     read_trials,
 )
@@ -132,11 +135,11 @@ def test_the_budget_is_split_in_the_lists_order(variant: Callable[..., UseCaseCo
         zip(families, [16, 16, 15, 15], strict=True)
     )
     counts = {"lgbm": 3, "xgboost": 2, "xgb_limitdepth": 7, "catboost": 2}
-    assert split_budget(variant(training={"max_iter": 62, "trials": counts})) == counts
+    assert split_budget(variant(training={"max_iter": None, "trials": counts})) == counts
     six = variant(training={"max_iter": 6})
     assert asked_budget(six) == dict(zip(families, [2, 2, 1, 1], strict=True))
     assert split_budget(six) == dict.fromkeys(families, 2)
-    one = variant(training={"max_iter": 62, "trials": {**counts, "xgboost": 1}})
+    one = variant(training={"max_iter": None, "trials": {**counts, "xgboost": 1}})
     assert split_budget(one) == {**counts, "xgboost": 2}
 
 
@@ -150,7 +153,7 @@ def test_a_share_below_two_trials_is_a_warning(variant: Callable[..., UseCaseCon
     assert (warning["values"]["asked"], warning["values"]["total"]) == (6, 8)
     assert warning["text"].startswith("training.max_iter 6 over 4 families leaves")
     counts = {"lgbm": 3, "xgboost": 1, "xgb_limitdepth": 7, "catboost": 2}
-    (warning,) = raised_trials_warning(variant(training={"max_iter": 62, "trials": counts}))
+    (warning,) = raised_trials_warning(variant(training={"max_iter": None, "trials": counts}))
     assert warning["values"]["families"] == ["xgboost"] and warning["values"]["total"] == 14
     assert warning["text"].startswith("training.trials leaves ['xgboost'] with one trial")
     assert "judges nothing" in warning["why"] and "training.trials" in warning["what_to_do"]
@@ -333,8 +336,7 @@ def test_an_amount_is_searched_on_our_folds_and_judged_as_the_framework_fits(
     assert all(fit["categoricals"] == ["region"] for fit in fits)
     margins, _ = fit_fold_models(X, y, folds, "lgbm", search.parameters, "regression", 1)
     own = every_dealing_loss(X, y, folds, margins, "lgbm", search.parameters, cfg, 1)
-    record, warnings = check_judged_model(search, own, False, 2)
-    assert warnings == [] and record["agrees"]
+    assert check_judged_model(search, own, 2)["agrees"]
     assert own == pytest.approx(search.trials["fold_loss"].min(), abs=1e-12)
 
 
@@ -357,55 +359,34 @@ def test_the_judged_model_check_runs_over_every_dealing(
     y, folds = train["target"].to_numpy(), train[FOLD_COLUMNS]
     margins, _ = fit_fold_models(X, y, folds, "lgbm", search.parameters, "binary", 1)
     own = every_dealing_loss(X, y, folds, margins, "lgbm", search.parameters, cfg, 1)
-    record, warnings = check_judged_model(search, own, False, 2)
-    assert warnings == [] and record["agrees"] and record["dealings"] == 2
+    record = check_judged_model(search, own, 2)
+    assert record["agrees"] and record["dealings"] == 2
     assert record["fold_models_loss"] == pytest.approx(record["search_loss"], abs=1e-12)
 
 
 def test_a_kept_model_the_search_did_not_judge_is_refused(
     searched: tuple[Search, list[dict]],
 ) -> None:
-    """The framework's fold models must give the best trial's loss. Another loss stops a run on
-    a trial budget; under a time budget, where FLAML may cut a trial's trees at its deadline, it
-    is the run's warning with both numbers; the record says whether they agreed."""
+    """The framework's fold models must give the best trial's loss. Another loss stops
+    the run."""
     search = searched[0]
     judged = search.trials["fold_loss"].min()
-    record, warnings = check_judged_model(search, judged + 1e-10, False, 2)
-    assert warnings == [] and record == {
+    assert check_judged_model(search, judged + 1e-10, 2) == {
         "dealings": 2,
         "search_loss": judged,
         "fold_models_loss": judged + 1e-10,
         "agrees": True,
     }
     with pytest.raises(ValueError, match="judged another model than the framework fits at that"):
-        check_judged_model(search, judged + 1e-3, False, 2)
-    record, (warning,) = check_judged_model(search, judged + 1e-3, True, 2)
-    assert not record["agrees"]
-    assert warning["code"] == "judged_model_differs" and f"{judged:.6f}" in warning["text"]
-    assert "training.time_budget_s" in warning["why"]
-    assert warning["what_to_do"].startswith("leave training.time_budget_s unset; training.max_iter")
-    assert warning["values"]["fold_models_loss"] == judged + 1e-3
+        check_judged_model(search, judged + 1e-3, 2)
 
 
-def test_a_time_budget_caps_the_search_without_promising_a_count(
-    data: tuple, variant: Callable[..., UseCaseConfig]
-) -> None:
-    """`training.time_budget_s` reaches FLAML per family beside the trial budget: a generous one
-    changes nothing but the promise, so the trials still start at the starts and none is asked
-    for by count."""
-    train, X, encoder = data
-    training = {"estimator_list": ["lgbm"], "max_iter": 3, "folds": FOLDS, "time_budget_s": 600}
-    search = search_families(
-        X,
-        train["target"].to_numpy(),
-        train[["cv_fold"]],
-        encoder,
-        {},
-        variant(training=training),
-        1,
-    )
-    assert 1 <= len(search.trials) <= 3
-    assert json.loads(search.trials["configuration"].iloc[0]) == STARTS
+def test_the_search_never_logs_to_mlflow(cfg: UseCaseConfig) -> None:
+    """FLAML logs to an active MLflow run unless told not to, and takes an unknown setting
+    without a word: the switch is off, and `fit` still knows its name."""
+    settings = flaml_settings("lgbm", family_space("lgbm", {}), {}, cfg, 2, 1)
+    assert settings["mlflow_logging"] is False
+    assert "mlflow_logging" in inspect.signature(AutoML.fit).parameters
 
 
 def test_a_fold_the_metric_is_not_defined_on_stops_the_search(
@@ -446,7 +427,6 @@ def test_check_search_refuses_or_warns_on_a_search_not_run_as_declared(
     has a ranged parameter."""
     trials = searched[0].trials
     assert check_search("lgbm", trials, STARTS, TRIALS) == []
-    assert check_search("lgbm", trials.head(3), STARTS, None) == []  # a time budget: no count
     for loss in (np.nan, np.inf):
         broken = trials.assign(fold_loss=trials["fold_loss"].where(trials["trial"] != 2, loss))
         with pytest.raises(ValueError, match="1 of 6 trials of lgbm have a non-finite fold loss"):

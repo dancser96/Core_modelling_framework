@@ -18,6 +18,8 @@ concordance's SE against a null numeric's spread on a zero-inflated amount (300 
 Spark.
 """
 
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -47,7 +49,6 @@ from core_modelling.statistics.concordance import (
     SE_FLOOR,
     best_order_concordance,
     cochran_q,
-    concordance_exact,
     concordance_from_table,
     concordance_se,
     cross_fitted_concordance,
@@ -59,8 +60,8 @@ from core_modelling.statistics.concordance import (
 )
 from core_modelling.statistics.distributions import bin_labels, merge_bins, quantile_edges
 from core_modelling.statistics.intervals import t_interval, wilson_interval
-from core_modelling.statistics.scope import concordance_direction
-from core_modelling.tasks import TASK_SPECS
+from core_modelling.statistics.scope import concordance_direction, null_indicator_se
+from core_modelling.tasks import TASK_SPECS, lift_available
 
 PERIOD = "2025-08"
 KEYS = ["feature", "period", "lagged", "bin", "bin_order", "is_null", "target_bin"]
@@ -93,6 +94,17 @@ def _numeric_cells(
                          "bin_order": np.where(null, edges.size + 1, index), "is_null": null,
                          "target_bin": target_bin, "y": y})  # fmt: skip
     return _count(rows).reset_index()
+
+
+def _null_cells(table: np.ndarray) -> pd.DataFrame:
+    """Pooled cells of a feature with one value, from its counts: the filled rows, then the null
+    ones, by target 0 and 1."""
+    records = [
+        {"bin": label, "bin_order": i, "is_null": label == "null", "target_bin": str(j),
+         "n": table[i, j], "sum_y": float(j * table[i, j]), "sum_y2": float(j * table[i, j])}
+        for i, label in enumerate(["filled", "null"]) for j in (0, 1)
+    ]  # fmt: skip
+    return pd.DataFrame(records)
 
 
 def _null_numeric_marks(seed: int, events: int) -> tuple[bool, bool]:
@@ -138,7 +150,7 @@ def _code_window(
 
 
 def _kish_sizes(y: np.ndarray) -> dict[str, float]:
-    """`counts.window_clients` on a clients × periods 0/1 target: per class and in all, the rows
+    """`eda.counts.window_clients` on a clients × periods 0/1 target: per class and in all, the rows
     and Kish's effective clients `(Σ m)² / Σ m²` over each client's rows `m`."""
     sizes = {}
     for prefix, per_client in (("event_", (y == 1).sum(1)), ("non_event_", (y == 0).sum(1)),
@@ -236,7 +248,7 @@ def test_regression_concordance_is_somers_d_from_kendalltau_on_the_binned_rows()
     x = rng.normal(size=2_000)
     y = np.exp(rng.normal(size=x.size) + 0.5 * x) * (rng.random(x.size) < 0.6)
     edges = quantile_edges(x, 100)
-    target_edges = TASK_SPECS["regression"]["target_bins"](y, False)
+    target_edges = TASK_SPECS["regression"]["target_bins"](y)
     pooled = pool_periods(_numeric_cells(x, y, edges, target_edges), [PERIOD])
     table = two_way_table(pooled)
     assert table.shape[1] == 20
@@ -244,19 +256,32 @@ def test_regression_concordance_is_somers_d_from_kendalltau_on_the_binned_rows()
     assert concordance_from_table(table) == pytest.approx(oracle, abs=1e-12)
 
 
-def test_exact_path_equals_the_table_with_values_as_bins() -> None:
-    """`eda.bins: null` for regression: τ-b on the expanded cells gives the table's value and
-    the raw rows' Somers' D."""
-    rng = np.random.default_rng(4)
-    x = rng.integers(0, 40, 3_000).astype(float)
-    y = np.where(rng.random(x.size) < 0.4, 0.0, rng.poisson(1 + x / 8).astype(float))
-    target_edges = TASK_SPECS["regression"]["target_bins"](y, True)
-    cells = _numeric_cells(x, y, quantile_edges(x, np.unique(x).size), target_edges)
-    pooled = pool_periods(cells, [PERIOD])
-    exact = concordance_exact(pooled)
-    assert exact == pytest.approx(concordance_from_table(two_way_table(pooled)), abs=1e-12)
-    assert exact == pytest.approx(_somers_from_kendall(x, y), abs=1e-12)
-    assert concordance_exact(pooled, sign=-1) == pytest.approx(1 - exact, abs=1e-12)
+@pytest.mark.parametrize(
+    ("share", "value", "events"), [(0.02, 0.55, 500), (0.3, 0.7, 500), (0.005, 0.7, 200)]
+)
+def test_the_null_indicators_se_is_the_spread_of_its_concordance(
+    share: float, value: float, events: int
+) -> None:
+    """A null indicator with more nulls among the events: its SE is the spread of its concordance
+    over fresh draws, which Hanley-McNeil, blind to the ties, misses; an amount's is Kendall's
+    with the indicator's ties."""
+    rows = np.array([20_000, events])
+    share_of_events, gap = events / rows.sum(), 2 * value - 1
+    nulls = np.array([share - share_of_events * gap, share + (1 - share_of_events) * gap])
+    table = np.round([rows * (1 - nulls), rows * nulls]).astype(int)
+    pooled = _null_cells(table)
+    clients = {"event_rows": events, "event_effective": events, "non_event_rows": 20_000,
+               "non_event_effective": 20_000, "rows": rows.sum(),
+               "effective": rows.sum()}  # fmt: skip
+    draws = np.random.default_rng(0).binomial(rows, nulls, size=(100_000, 2)) / rows
+    spread = np.std(0.5 + (draws[:, 1] - draws[:, 0]) / 2)
+    se = null_indicator_se(value, pooled, clients, "binary")
+    assert se == pytest.approx(max(spread, SE_FLOOR), rel=0.02)
+    assert abs(concordance_se(value, events, rows[0]) / spread - 1) > 0.15
+    amount = null_indicator_se(value, pooled, clients, "regression")
+    ties = math.sqrt(3 * share * (1 - share))
+    expected = kendall_null_se(rows.sum(), table.sum(axis=0) / rows.sum()) * ties
+    assert amount == pytest.approx(max(expected, SE_FLOOR), rel=1e-3)
 
 
 def test_standard_errors_follow_hanley_mcneil_and_kendall_with_the_floor() -> None:
@@ -302,7 +327,7 @@ def test_kendall_se_matches_a_null_numerics_spread_on_a_zero_inflated_target() -
         x = rng.normal(size=n)
         y = np.where(rng.random(n) < 0.7, 0.0, rng.lognormal(size=n))
         feature_bin = np.digitize(x, quantile_edges(x, 100))
-        target_bin = np.digitize(y, regression["target_bins"](y, False))
+        target_bin = np.digitize(y, regression["target_bins"](y))
         table = np.zeros((feature_bin.max() + 1, target_bin.max() + 1))
         np.add.at(table, (feature_bin, target_bin), 1)
         signed.append(concordance_from_table(table, sign=1))
@@ -503,7 +528,7 @@ def test_best_order_on_a_regression_target() -> None:
     regression = TASK_SPECS["regression"]
     for scale, share, inverted_u in ((0.5 + 4 * bump, 0.2 + 0.6 * bump, True), (2.0, 0.5, False)):
         y = rng.exponential(scale, x.size) * (rng.random(x.size) < share)
-        target_edges = regression["target_bins"](y, False)
+        target_edges = regression["target_bins"](y)
         pooled = pool_periods(_numeric_cells(x, y, quantile_edges(x, 100), target_edges), [PERIOD])
         plain = concordance_from_table(two_way_table(pooled))
         best = best_order_concordance(pooled, regression["shrinkage_rows"](50, y.mean()))
@@ -577,7 +602,7 @@ def test_support_by_bin_counts_each_bins_labelled_rows_outside_the_zero_target_b
     (zero or unlabelled) 0; over the non-null bins they sum to `shares`' events."""
     x = np.array([0.0, 0.0, 1.0, 1.0, np.nan, np.nan, 2.0, 3.0])
     y = np.array([0.0, 4.0, 0.0, 7.5, 2.0, np.nan, 0.0, np.nan])
-    target_edges = TASK_SPECS["regression"]["target_bins"](y[~np.isnan(y)], False)
+    target_edges = TASK_SPECS["regression"]["target_bins"](y[~np.isnan(y)])
     cells = _numeric_cells(x, y, quantile_edges(x[~np.isnan(x)], 100), target_edges)
     pooled = pool_periods(cells, [PERIOD])
     support = support_by_bin(pooled)
@@ -593,7 +618,7 @@ def test_regression_shares_and_one_target_bin() -> None:
     first as no events."""
     x = np.array([0.0, 1.0, 2.0, 3.0, np.nan, 5.0])
     y = np.array([0.0, 4.0, 0.0, 7.5, 2.0, np.nan])
-    target_edges = TASK_SPECS["regression"]["target_bins"](y[~np.isnan(y)], False)
+    target_edges = TASK_SPECS["regression"]["target_bins"](y[~np.isnan(y)])
     pooled = pool_periods(_numeric_cells(x, y, quantile_edges(x[~np.isnan(x)], 100),
                                          target_edges), [PERIOD])  # fmt: skip
     assert (shares(pooled)["events"], shares(pooled)["non_events"]) == (2, 2)
@@ -678,6 +703,21 @@ def test_correlation_ratio_is_spearman_for_two_levels_and_cramers_v_guards() -> 
     assert _pair_statistic(identity, identity.copy(), categorical) == 1.0
 
 
+def test_a_near_unique_text_column_is_not_compared() -> None:
+    """A code of about 1,000 levels on 3,000 rows, independent of everything, is not compared
+    with a numeric or a categorical; the pair of the other two still is."""
+    rng = np.random.default_rng(9)
+    frame = pd.DataFrame({
+        "x": rng.normal(size=3_000),
+        "code": rng.integers(0, 1_000, 3_000).astype(str),
+        "group": rng.choice(["a", "b"], 3_000),
+    })  # fmt: skip
+    kinds = {"x": "numeric", "code": "categorical", "group": "categorical"}
+    statistic = association_table(frame, kinds).set_index(["a", "b"])["statistic"]
+    assert statistic[[("x", "code"), ("code", "group")]].isna().all()
+    assert statistic["x", "group"] < 0.1
+
+
 def test_association_table_methods_rows_and_seeded_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     """One row per pair with its method and rows; above the cap a seeded sample of exactly the
     cap's rows (`pairwise_sample`), the same on every call."""
@@ -747,8 +787,9 @@ def test_explained_by_others_where_it_is_not_available() -> None:
 
 
 def test_regression_group_summary_with_zeros() -> None:
-    """Rows, support (non-zero units), the mean with its t-interval and the median, the lift,
-    the non-zero share with its Wilson interval and the non-zero mean and median."""
+    """Rows, support (non-zero units), the mean with its t-interval and the median, the lift
+    (NaN over a base that is not positive), the non-zero share with its Wilson interval and the
+    non-zero mean and median."""
     target = pd.Series([0.0, 0.0, 2.0, 4.0, 0.0, 6.0, 0.0, 8.0])
     summary = TASK_SPECS["regression"]["summarise_group"](target, 2.0)
     low, high = stats.t.interval(0.95, 7, loc=2.5, scale=target.std() / np.sqrt(8))
@@ -758,7 +799,7 @@ def test_regression_group_summary_with_zeros() -> None:
         "nonzero_share": 0.5, "nonzero_low": share.low, "nonzero_high": share.high,
         "nonzero_mean": 5.0, "nonzero_median": 5.0, "lift": 1.25,
     })  # fmt: skip
-    assert "lift" not in TASK_SPECS["regression"]["summarise_group"](target, 0.0)
+    assert np.isnan(TASK_SPECS["regression"]["summarise_group"](target, 0.0)["lift"])
 
 
 def test_binary_group_summary_and_the_task_entries() -> None:
@@ -768,16 +809,15 @@ def test_binary_group_summary_and_the_task_entries() -> None:
     binary, regression = TASK_SPECS["binary"], TASK_SPECS["regression"]
     summary = binary["summarise_group"](pd.Series([1.0, 0.0, 0.0, 1.0, 0.0]), 0.2)
     assert summary["support"] == 2 and summary["estimate"] == 0.4 and summary["lift"] == 2.0
-    assert not regression["lift_available"](0.0) and not regression["lift_available"](-1.0)
-    assert regression["lift_available"](0.1) and binary["lift_available"](0.02)
+    assert lift_available(0.02) and not lift_available(0.0) and not lift_available(-1.0)
     assert "499 positive events" in binary["events_warning"](499, 300, 600)
     assert regression["support_name"] in regression["events_warning"](499, 300, 600)
     assert regression["events_warning"](500, 300, 600) is None
     window_only = binary["events_warning"](500, 99, 600)  # the window part alone
     assert "fewer than 100 clients or 200 rows" in window_only and "snapshot" not in window_only
     assert "training.fold_repeats: 3" in binary["events_warning"](500, 300, 199)
-    assert binary["target_bins"](np.array([0.0, 1.0]), False) is None
-    edges = regression["target_bins"](np.arange(1.0, 101.0), False)
+    assert binary["target_bins"](np.array([0.0, 1.0])) is None
+    edges = regression["target_bins"](np.arange(1.0, 101.0))
     assert "= 0" in bin_labels(edges) and len(bin_labels(edges)) == 22
     assert (binary["estimate_noun"], regression["estimate_noun"]) == ("rate", "mean")
     assert "period_interval" not in binary and "period_interval" not in regression

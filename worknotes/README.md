@@ -4,12 +4,17 @@ Working notes for **the EDS and the Lead DS**. They are committed, so they sync
 between machines and the Lead DS can read them before the daily ~1h sync. Claude maintains them. They
 are **never loaded at session start**; they are read only when asked (`CLAUDE.md` §0, §8).
 
+**The highest question number used is Q974** (2026-12-23). A round that numbers questions starts
+above it and updates this line: the log keeps seven working days and a closed stage's files are
+deleted, so no other file holds the number for long.
+
 | File | Purpose | Written | Read |
 |---|---|---|---|
 | `sync.md` | The sync page: what happened in short, what the LDS should review and weigh in on, questions, what changed in the last 2 and 7 working days | Refreshed only by `/brief` or when the EDS asks (D-072 (h)) | Before each sync; `/brief` |
 | `log.md` | The verbose trail, newest first: what changed, why, files, decisions | Appended when a turn settles something or produces a finding; the last 7 working days only, older entries deleted at each `/brief` (git keeps them) | When the detail behind a sync item is needed |
 | `handovers/<topic>.md` | A chat handover, one file per topic, so several topics can run in parallel. Also the checkpoint Claude writes at the end of each minor step of a build (D-072 (p)) | `/handover <topic>`, or Claude at a minor step's end (overwrites that topic's file) | Via `/resume <topic>`; added back automatically after an auto-compaction |
 | `<stage>/` (none open: `pre_move_round/`, the round after the LDS's review of 2026-12-21, was closed and deleted on 2026-12-22 on the EDS's word, after a sweep of its facts into the owner docs and the log; `m2_4_bank_build/` likewise on 2026-12-18) | The folder of the stage being built: its design questions with defaults, the answers record, the agreed build plan, the review guide. Written for the EDS, the active developer and the decision-maker; an LDS review joins it only when the EDS asks for one (D-072 (i)). One stage is built at a time. When the EDS closes the stage the folder is deleted whole, without waiting for the LDS (D-072 (n)): what lasts has moved to the owner docs, the lessons and the stage's FAQ (`docs/guides/eda_fc_faq.md` for M2.2, `docs/guides/modelling_faq.md` for M2.3, `docs/guides/bank_build_faq.md` for M2.4), and git keeps the rest | At the start of each stage, updated through it | The EDS answers the questions, approves the plan and reviews with the guide |
+| `audit/` | The full audit before the move into the bank (2026-12-22, closed 2026-12-23). `review_guide.md`: what was built, what to read first, and why the audit found what it found (section 6). `answers.md`: the EDS's answers word for word, each with its outcome (Q942 to Q974). The plan, the findings and the design note of the audit log were deleted at the close; what they held that stays true is in the owner docs and in `docs/roadmap.md` → Backlog | Written by the audit on the EDS's request | Deleted on the EDS's word, and never part of a zip |
 | `lds_run_guide.md` | The steps for the LDS to run every stage locally on the latest `main`, from the data to the scores (the set-up, the notebooks in order, `06_register` and `07_inference`), and what to look out for | Written 2026-11-10; brought to 0.8.0 on 2026-12-22 | The LDS; deleted when the LDS has finished trying |
 
 **Rules**

@@ -51,11 +51,7 @@ def _bundle_content(
     housekeeping, sampling = resolved.housekeeping, resolved.training.sampling
     final = list(data.X.columns)
     recipe = {
-        "task": resolved.task,
-        "family": search.family,
         "parameters": search.recorded_parameters,
-        "features": final,
-        "encoder": data.encoder,
         "monotone": data.monotone,
         "calibration": {"method": calibration["method"], "folds": resolved.training.folds},
         "sampling": None if sampling is None else sampling.model_dump(mode="json"),

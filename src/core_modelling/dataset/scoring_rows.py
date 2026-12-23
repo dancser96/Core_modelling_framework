@@ -17,12 +17,11 @@ joined source matching no spine row at the period, and a period with no eligible
 
 from datetime import date
 
-from pydantic import ValidationError
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.dataset.eligibility import apply_eligibility, modelling_tags
+from core_modelling.dataset.eligibility import apply_eligibility
 from core_modelling.dataset.panel import (
     JoinedSource,
     apply_read_side,
@@ -40,14 +39,14 @@ def build_scoring_rows(
     env: EnvironmentConfig,
     spark: SparkSession,
     period: date,
-    sources: dict | None = None,
+    sources: dict[str, Source] | None = None,
 ) -> tuple[DataFrame, dict]:
     """The eligible rows of `period` (a period's last day) for the version whose resolved config
     is `resolved`, as a lazy Spark frame: one row per spine row of the period that passes every
     eligibility filter, with `unit_id, period` and then every feature-source column as read
     (after the read side's drops and renames; no tag, no `eligible`, no target, no split).
     `sources` maps a logical name to the physical entry this call reads instead, e.g.
-    `{"format": "table", "table": <name>}`.
+    `Source(format="table", table=<name>)`.
 
     The log, a plain dict:
     - `sources`: per feature source, in order, its physical entry as read (`Source`'s fields),
@@ -58,8 +57,7 @@ def build_scoring_rows(
       formula of the registration record's `scoring_reference.matched_share` over this one
       period, where the reference's is over every period of the panel;
     - `eligibility`: the filters in order, each `{name, kind, rows_in, rows_out}`; rows out are
-      cumulative, passing every filter up to it, whereas the eligibility log's tag counts
-      (`tagged_1`) count each modelling filter alone;
+      cumulative, passing every filter up to it;
     - `eligible_rows`: the rows of the period every filter passes (all the spine's rows of the
       period when no filter is declared)."""
     spec = _check_period(resolved, period)
@@ -75,7 +73,7 @@ def build_scoring_rows(
     targets = {resolved.use_case: read_side_target(resolved)}
     panel, _, read, _ = apply_read_side(panel, targets, resolved.use_case, features)
     panel, eligibility_log = apply_eligibility(panel, resolved.data.eligibility, spec)
-    steps = _eligibility_steps(panel, eligibility_log, modelling_tags(resolved))
+    steps = _eligibility_steps(eligibility_log)
     _check_eligible_rows(steps, period, spec)
     log = {
         "sources": _sources_log(read_env, joined, overrides),
@@ -106,24 +104,13 @@ def _check_period(resolved: UseCaseConfig, period: date) -> Period:
     return spec
 
 
-def _environment_for_call(env: EnvironmentConfig, sources: dict) -> EnvironmentConfig:
+def _environment_for_call(env: EnvironmentConfig, sources: dict[str, Source]) -> EnvironmentConfig:
     """`env` with each of `sources` (`{logical name: physical entry}`) in place of the
-    environment file's entry, for this call alone: an entry is validated as a
-    `Source`, and a logical name the file lacks is refused naming the known ones
-    (`find_source`)."""
-    if not sources:
-        return env
-    replaced = {}
-    for name, entry in sources.items():
-        find_source(env, name)  # an unknown name fails naming the known ones
-        try:
-            replaced[name] = Source.model_validate(entry)
-        except ValidationError as error:
-            raise ValueError(
-                f"sources[{name!r}] is not a physical source ({{format: table, table: <name>}} "
-                f"or {{format: parquet, path: <path>}}): {error}"
-            ) from error
-    return env.model_copy(update={"sources": {**env.sources, **replaced}})
+    environment file's entry, for this call alone; a logical name the file lacks is refused
+    naming the known ones (`find_source`)."""
+    for name in sources:
+        find_source(env, name)
+    return env.model_copy(update={"sources": {**env.sources, **sources}})
 
 
 def _check_period_held(joined: list[JoinedSource], period: date, spec: Period) -> None:
@@ -177,35 +164,16 @@ def _sources_log(
     return entries
 
 
-def _eligibility_steps(panel: DataFrame, log: list[dict], tags: list[str]) -> list[dict]:
-    """The eligibility filters in order, each `{name, kind, rows_in, rows_out}` at the period:
-    an analysis filter's counts from its log entry (`apply_eligibility`); the modelling
-    filters' from one aggregate over the rows the analysis filters kept. Rows out here are
-    cumulative, each step's passing every filter up to it, whereas the eligibility log's tag
-    counts (`tagged_1`) count each modelling filter alone."""
+def _eligibility_steps(log: list[dict]) -> list[dict]:
+    """The eligibility filters in order, each `{name, kind, rows_in, rows_out}` at the period, from
+    `apply_eligibility`'s log: the rows out pass every filter up to it, and are the next one's
+    rows in."""
     steps = []
     for entry in log:
-        if entry["kind"] == "analysis":
-            rows_in, rows_out = sum(entry["rows"].values()), sum(entry["rows_out"].values())
-            steps.append(
-                {
-                    "name": entry["name"],
-                    "kind": "analysis",
-                    "rows_in": rows_in,
-                    "rows_out": rows_out,
-                }
-            )
-    if not tags:
-        return steps
-    passing, counts = F.lit(True), [F.count(F.lit(1)).alias("_0")]
-    for index, tag in enumerate(tags, start=1):
-        passing = passing & (F.col(tag) == 1)
-        counts.append(F.count(F.when(passing, True)).alias(f"_{index}"))
-    totals = list(panel.agg(*counts).first())
-    rows_in = totals[0]
-    for tag, rows_out in zip(tags, totals[1:], strict=True):
-        steps.append({"name": tag, "kind": "modelling", "rows_in": rows_in, "rows_out": rows_out})
-        rows_in = rows_out
+        rows_in = steps[-1]["rows_out"] if steps else sum(entry["rows"].values())
+        rows_out = sum(entry["rows_out"].values())
+        steps.append({"name": entry["name"], "kind": entry["kind"], "rows_in": rows_in,
+                      "rows_out": rows_out})  # fmt: skip
     return steps
 
 

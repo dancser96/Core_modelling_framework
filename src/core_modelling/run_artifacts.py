@@ -1,11 +1,12 @@
 """The run folder's contract: what Training wrote into a run folder, as every later stage reads
 it (training.md → "What Training writes").
 
-Evaluation, `compare_runs` and, from M2.4, register, Inference and Monitoring open a run folder
+Evaluation, `compare_runs` and `register` open a run folder
 through `open_run_folder`, so reading one needs neither FLAML nor Training's code. It reads
-`run.json`, the bundle, `training.json`, the per-run ledger and the `analysis/` copy once and
-checks the contract before any Spark work; every refusal names the file, what it lacks and what
-to do. The names both the writing and the reading side use are defined here once.
+`run.json`, the bundle, `training.json`, the per-run ledger and the `analysis/` copy once, before
+any Spark work, and refuses a missing file, a piece of another format version and a bundle of
+another run, naming the file and what to do. The versions are exact, so no key or column is
+checked. The names both the writing and the reading side use are defined here once.
 """
 
 import json
@@ -14,17 +15,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
-import pyarrow.parquet as pq
 
 from core_modelling.artifacts import local_path, read_json, read_parquet, read_stage_meta
 from core_modelling.config.identities import short
 from core_modelling.model.bundle import MANIFEST_FILE, Bundle, build_bundle, read_bundle_files
 from core_modelling.runs import read_run_record
-from core_modelling.sources import KEYS
 
 ANALYSIS_TABLES = ("cells", "edges", "bins", "levels")  # EDA's tables a run keeps its own copy of
 ANALYSIS_FILE = "_analysis.json"  # the copy's version, and which versions and runs it is a copy of
-# The `analysis/` copy's own format: its tables, their columns and the two reports. 2: the reports
+# The `analysis/` copy's own format: its tables, their columns and the two reports.
+# 2: the reports and `findings`
 ANALYSIS_COPY_SCHEMA_VERSION = 2
 # The stages' `report.html` the copy keeps, by stage, under names that name no run
 ANALYSIS_REPORTS = {"eda": "eda_report.html", "feature_checks": "feature_checks_report.html"}
@@ -40,9 +40,11 @@ ANALYSIS_COLUMNS = {
                "dominant_share_window", "rank", "key_feature", "represented_by", "flags", "notes",
                "lagged_concordance", "signal_kept", "constant_share", "concordance_range",
                "heterogeneity_p", "psi_window", "psi_latest", "new_level_share", "cluster",
-               "explained_by_others", "partners"),
+               "explained_by_others"),
     "cells": ("feature", "period", "lagged", "fold", "bin", "bin_order", "is_null", "target_bin",
               "n", "sum_y", "sum_y2"),
+    # Feature Checks' stored findings, every one the run trained under (`FINDING_COLUMNS`)
+    "findings": ("feature", "step", "finding", "kind", "value", "threshold", "text", "detail"),
     "edges": ("feature", "position", "edge"),
     "bins": _GROUP_COLUMNS,
     "levels": _GROUP_COLUMNS,
@@ -58,8 +60,9 @@ RULES = ("floor", "cluster", "prune", "unused")  # the selection rules, in the o
 # Importance pruning's noise draws, and the hits a feature needs among them to pass. The draws
 # share the feature and the target, so its hits are not independent: measured on simulated
 # panels, a column unrelated to the target passes about one time in eighteen at 7 hits (48 of
-# 839; 95 of 839, one in nine, at 5; `docs/components/training.md` → Selection), not the
-# binomial rate. Here, not in `training/features/selection.py`, because the selection view
+# 839; 95 of 839, one in nine, at 5; `docs/guides/modelling_faq.md` → "Folds, the search and
+# selection"), not the binomial rate. Here, not in
+# `training/features/selection.py`, because the selection view
 # reads them and importing them from there is a circular import.
 PRUNE_DRAWS = 10
 PRUNE_HITS = 7
@@ -73,43 +76,15 @@ EXPLANATION_ROWS = 5000
 CONTRIBUTION_SUFFIX = "__contribution"  # a feature's contribution column in the sample
 # The contributions' base value: a row's contributions and it sum to its margin
 BASE_COLUMN = "base_value"
-TRAINING_SIGNOFF = "training_signoff"  # Training's `signoff` table, among Evaluation's tables
-TRAINING_TRIALS = "training_trials"  # Training's `trials` table, among Evaluation's tables
-TRAIN_SAMPLE = "training_explanation_sample"  # Training's `explanation_sample`, as stored
-TRAINING_DROP_REFIT = "training_drop_refit"  # Training's `drop_refit` table, among Evaluation's
-# Training's tables Evaluation carries so that `evaluation/` renders alone, by stored name
-CARRIED_TABLES = {TRAINING_SIGNOFF: "signoff", TRAINING_TRIALS: "trials",
-                  TRAIN_SAMPLE: "explanation_sample",
-                  TRAINING_DROP_REFIT: "drop_refit"}  # fmt: skip
-# Training's `drop_refit` table (`training/fitting/drop_refit.py`): one row per refitted unit
-# of a `level` (`cluster`: a redundancy cluster of the ledger among the final features;
-# `family`: a family of associated final features, `fitting/drop_refit.py`); `members` is a
-# list column,
-# `cluster` the ledger's cluster number, null for a feature alone and on a family row
-LOSS_LEVELS = ("cluster", "family")
-# Final features whose association on the train rows reaches this are one family (average
-# linkage). Measured on one run: 0.7 gave 7 families over 19 of 40 features; at 0.5 the
-# largest drivers merged into wide families and the chart lost them
-FAMILY_ASSOCIATION = 0.7
-DROP_REFIT_COLUMNS = ["level", "cluster", "members", "contribution_share", "loss",
-                      "loss_change", "loss_change_sd", "folds"]  # fmt: skip
-
-# The contract: what a later stage reads of what Training wrote. A key path is a tuple of keys,
-# since a settings key may hold a dot (`features.order`).
+# Training's tables the model results report draws, beside Evaluation's own
+REPORT_TABLES = ("signoff", "trials", "explanation_sample", "drop_refit")
+# Training's `drop_refit` table (`training/fitting/drop_refit.py`): one row per refitted
+# redundancy cluster of the ledger among the final features; `members` is a list column,
+# `cluster` the ledger's cluster number, null for a feature alone
+DROP_REFIT_COLUMNS = ["cluster", "members", "contribution_share", "loss", "loss_change",
+                      "loss_change_sd", "folds"]  # fmt: skip
+# The keys of `training.json`'s `metrics` the card shows
 TRAIN_METRIC_KEYS = ("metric", "out_of_fold", "out_of_fold_concordance", "in_sample_concordance")
-RUN_PATHS = (
-    ("training_settings", "training", "objective"),
-    ("training_settings", "features.order"),
-)
-TRAINING_PATHS = (
-    ("run_id",), ("resolved_input_hash",), ("summary", "model_hash"), ("warnings",), ("search",),
-    ("final_features",), ("folds",),
-    ("reproducible_to",), ("best", "family"), ("settings", "training", "path"),
-    ("settings", "training", "time_budget_s"), ("sampling", "method"), ("timings", "seconds"),
-    *[("metrics", key) for key in TRAIN_METRIC_KEYS],
-)  # fmt: skip
-SAMPLED_PATH = ("sampling", "true_rate")  # read when `sampling.method` is not None
-SEARCH_KEYS = ("family", "trials", "seconds")  # of each family's record in `search`
 SIGNOFF_COLUMNS = [
     "section", "feature", "contribution_share", "cumulative_share", "direction_model",
     "direction_eda", "direction_agrees", "monotone", "wrong_sign", "represents", "source",
@@ -130,16 +105,9 @@ CALIBRATION_COLUMNS = {
     "factor_high": "float64",
     "half_total_rows": "Int64",
 }
-TRAINING_TABLE_COLUMNS = {
-    "signoff": tuple(SIGNOFF_COLUMNS),
-    "calibration": tuple(CALIBRATION_COLUMNS),
-    "selection": ("feature", "rule", "outcome", "hits", "client_hits"),
-    "trials": ("family", "trial", "fold_loss", "seconds"),
-    # and, per final feature, its raw value and `<feature>__contribution`
-    "explanation_sample": (*KEYS, BASE_COLUMN),
-    "oof": ("target", "score_in_sample"),
-    "drop_refit": tuple(DROP_REFIT_COLUMNS),
-}  # fmt: skip
+# Training's tables a later stage reads
+TRAINING_TABLES = ("signoff", "calibration", "selection", "trials", "explanation_sample", "oof",
+                   "drop_refit")  # fmt: skip
 
 
 @dataclass
@@ -158,125 +126,37 @@ class RunFolder:
 
 
 def open_run_folder(run_folder: str) -> RunFolder:
-    """Read a run folder once and check it against the contract before any Spark work:
-    `run.json` (`read_run_record`, then `RUN_PATHS`), the bundle (its model hash recomputed),
-    `training.json` (its version, `TRAINING_PATHS`, `SEARCH_KEYS`), Training's
-    `resolved_config.yml` and tables (`TRAINING_TABLE_COLUMNS`, from the parquet footers), the
-    per-run ledger and the `analysis/` copy (their versions), and pieces of different runs
-    (`_check_run_pieces`)."""
+    """Read a run folder once, before any Spark work: `run.json`, the bundle (its model hash
+    recomputed), `training.json`, the per-run ledger and the `analysis/` copy, each refused at
+    another format version; Training's `resolved_config.yml` (which `compare_runs` reads) and
+    `TRAINING_TABLES` must be there. A bundle other than the one `training.json` records (its
+    short `model_hash`; the bundle names no run) is refused: its scores would be another run's."""
     root = local_path(run_folder)
-    run = _read_run_json(root)
+    run = read_run_record(root)
     files = read_bundle_files(str(root / "bundle"))
     bundle = build_bundle(files, str(root / "bundle"))
     manifest = json.loads(files[MANIFEST_FILE])
     training = read_stage_meta(str(root / "training"), "training")
-    _check_training(training, root / "training" / "training.json")
-    _check_training_files(root / "training", training["final_features"])
-    _check_run_pieces(run, manifest, training, bundle)
-    return RunFolder(run_folder, run, bundle, manifest, training, read_run_ledger(run_folder),
-                     read_analysis_copy(run_folder))  # fmt: skip
-
-
-def _missing_paths(data: dict, paths: Iterable[tuple[str, ...]]) -> list[str]:
-    """The key paths of `paths` that `data` lacks, each written with `/` between its keys."""
-    missing = []
-    for path in paths:
-        value = data
-        for key in path:
-            if not isinstance(value, dict) or key not in value:
-                missing.append("/".join(path))
-                break
-            value = value[key]
-    return missing
-
-
-def _refuse_missing(missing: list[str], where: Path, what: str) -> None:
-    """Fail naming the file and the keys or columns it lacks, and what to do; nothing when none."""
-    if missing:
-        raise ValueError(
-            f"{where} lacks the {what} {missing}: the run was written by another framework "
-            "version or did not finish; read it with the framework version that trained it (the "
-            "use case's pin), or train a new run"
-        )
-
-
-def _read_run_json(root: Path) -> dict:
-    """A run folder's `run.json` as `read_run_record` reads it, also refused without a key path
-    of `RUN_PATHS`."""
-    run = read_run_record(root)
-    _refuse_missing(_missing_paths(run, RUN_PATHS), root / "run.json", "keys")
-    return run
-
-
-def _check_training(training: dict, path: Path) -> None:
-    """Refuse a `training.json` without a key path of `TRAINING_PATHS`, without `SAMPLED_PATH`
-    when Training sampled, or with a `search` record without `SEARCH_KEYS`."""
-    missing = _missing_paths(training, TRAINING_PATHS)
-    if not missing and training["sampling"]["method"] is not None:
-        missing = _missing_paths(training, [SAMPLED_PATH])
-    if not missing:
-        missing = [f"search/{key}" for key in SEARCH_KEYS
-                   if any(key not in record for record in training["search"])]  # fmt: skip
-    _refuse_missing(missing, path, "keys")
-
-
-def _check_columns(path: Path, columns: Iterable[str]) -> None:
-    """Refuse a missing table, or one whose parquet footer lacks one of `columns`; no row is
-    read."""
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"{path} is missing: the run was written by another framework version or did not "
-            "finish; train a new run"
-        )
-    names = set(pq.read_schema(path).names)
-    _refuse_missing([column for column in columns if column not in names], path, "columns")
-
-
-def _check_training_files(folder: Path, features: list[str]) -> None:
-    """Refuse a Training folder without `resolved_config.yml` (which `compare_runs` reads) or
-    without a table of `TRAINING_TABLE_COLUMNS` in `tables/` with its columns; the explanation
-    sample also with each final feature's value and contribution."""
-    path = folder / "resolved_config.yml"
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"{path} is missing: the run was written by another framework version or did not "
-            "finish; train a new run"
-        )
-    for name, columns in TRAINING_TABLE_COLUMNS.items():
-        if name == "explanation_sample":
-            columns = (*columns, *features, *[f"{f}{CONTRIBUTION_SUFFIX}" for f in features])
-        _check_columns(folder / "tables" / f"{name}.parquet", columns)
-
-
-def _check_run_pieces(run: dict, manifest: dict, training: dict, bundle: Bundle) -> None:
-    """Refuse a run folder of pieces of different runs. The chain: `run.json` and
-    `training.json` by run number (both local records), `training.json` and the bundle by the
-    model `training.json` records (its short `model_hash`; the bundle names no run, and
-    `build_bundle` recomputed its hash), one `resolved_input_hash` across all three, and
-    Training's final features the bundle's. A retrain of one config has the same resolved
-    inputs, so only the run number ties `run.json` to the other two."""
-    if run["run_id"] != training["run_id"]:
-        raise ValueError(
-            f"run.json is of the run {run['run_id']}, training.json of {training['run_id']}: "
-            "they are pieces of different runs; one folder, one run: train again"
-        )
-    inputs = {run["resolved_input_hash"], manifest["resolved_input_hash"],
-              training["resolved_input_hash"]}  # fmt: skip
-    if len(inputs) != 1:
-        raise ValueError(
-            f"run.json, the bundle and training.json were written from the resolved inputs "
-            f"{sorted(short(digest) for digest in inputs)}: they are pieces of different runs; "
-            "one folder, one run: train again"
-        )
-    # training.json's summary.model_hash (the 12-character form) is part of the contract now
+    tables = [f"tables/{name}.parquet" for name in TRAINING_TABLES]
+    _check_files(root / "training", ["resolved_config.yml", *tables])
     if training["summary"]["model_hash"] != short(bundle.model_hash):
         raise ValueError(
             f"training.json records the model {training['summary']['model_hash']}, the bundle "
             f"holds {short(bundle.model_hash)}: the bundle belongs to another run; one folder, "
             "one run: train again"
         )
-    if training["final_features"] != bundle.features:
-        raise ValueError("training.json's final_features are not the bundle's: train again")
+    return RunFolder(run_folder, run, bundle, manifest, training, read_run_ledger(run_folder),
+                     read_analysis_copy(run_folder))  # fmt: skip
+
+
+def _check_files(folder: Path, names: list[str]) -> None:
+    """Refuse a folder of a run without one of the files `names`, naming those it lacks."""
+    missing = [name for name in names if not (folder / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"{folder} holds no {missing}: the run was written by another framework version or "
+            "did not finish; train the run again"
+        )
 
 
 def read_training_tables(read: RunFolder, names: Iterable[str]) -> dict[str, pd.DataFrame]:
@@ -287,12 +167,12 @@ def read_training_tables(read: RunFolder, names: Iterable[str]) -> dict[str, pd.
 
 def read_analysis_copy(run_folder: str) -> dict[str, pd.DataFrame]:
     """The run's own copy of EDA's and Feature Checks' output (`<run_folder>/analysis/`,
-    `save_analysis`'s) by table name: `ledger` and `ANALYSIS_TABLES`. `ANALYSIS_FILE` is read
-    first: a copy of another `analysis_copy_schema_version`, or of none (written before the copy
-    had its own version), is refused, and so is a table without its `ANALYSIS_COLUMNS` or a copy
-    without one of the two `ANALYSIS_REPORTS` (which `register` copies, by path, unread here).
-    The EDA and ledger versions the copy records are provenance, never checked. The only reader
-    of `analysis/`'s tables."""
+    `save_analysis`'s) by table name: `ledger`, `findings` and `ANALYSIS_TABLES`. `ANALYSIS_FILE`
+    is read first: a copy of another `analysis_copy_schema_version`, or of none (written before
+    the copy had its own version), is refused, and so is a copy without one of its tables or of
+    the two `ANALYSIS_REPORTS` (which `register` copies, by path, unread here). The EDA and
+    ledger versions the copy records are provenance, never checked. The only reader of
+    `analysis/`'s tables."""
     folder = local_path(run_folder) / "analysis"
     stamp_file = folder / ANALYSIS_FILE
     if not stamp_file.is_file():
@@ -307,14 +187,8 @@ def read_analysis_copy(run_folder: str) -> dict[str, pd.DataFrame]:
             f"{ANALYSIS_COPY_SCHEMA_VERSION}: read the run with the framework version that trained "
             "it, or train the run again"
         )
-    for name, columns in ANALYSIS_COLUMNS.items():
-        _check_columns(folder / f"{name}.parquet", columns)
-    missing = [name for name in ANALYSIS_REPORTS.values() if not (folder / name).is_file()]
-    if missing:
-        raise FileNotFoundError(
-            f"{folder} holds no {missing}: the run's copy of EDA's and Feature Checks' reports is "
-            "missing; train the run again"
-        )
+    tables = [f"{name}.parquet" for name in ANALYSIS_COLUMNS]
+    _check_files(folder, [*tables, *ANALYSIS_REPORTS.values()])
     return {name: read_parquet(folder / f"{name}.parquet") for name in ANALYSIS_COLUMNS}
 
 

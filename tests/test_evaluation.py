@@ -1,14 +1,13 @@
 """The Evaluation stage end to end on the unit preset: the card config's and the regression
 variant's trained runs, each evaluated once per session in `conftest.py` (20 replicates). What a
-run must leave and keep: every table, the json's identity and summary, the report and the
-model card, one scored row per client, period and part (the test part's null-target rows kept
-for the drift reference, never in a cell), the `run` entry with the validation period it
-scored, a run of another data definition refused before anything is read, nothing staged left
-by a failure after scoring, the latest run by default, and an older run evaluated again with
-nothing but `evaluation/` rewritten (`CLAUDE.md` §4.10). On constructed rows: an ordered
-single feature's baseline position as the encoder codes it. Without Spark: train's in-sample
-concordance read on test's cells from a hand-made `oof.parquet`, and two steps' tables of one
-name refused.
+run must leave and keep: every table, the json's identity and summary, the report and the model
+card, one scored row per client, period and part (the test part's null-target rows kept for the
+drift reference, never in a cell), a run of another data definition refused before anything is
+read, nothing staged left by a failure after scoring, the latest run by default, and an older run
+evaluated again with nothing but `evaluation/` rewritten (`CLAUDE.md` §4.10). On constructed
+rows: an ordered single feature's baseline position as the encoder codes it. Without Spark:
+train's in-sample concordance read on test's cells from a hand-made `oof.parquet`, and two steps'
+tables of one name refused.
 """
 
 import hashlib
@@ -20,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from core_modelling.artifacts import StageResult, read_stage, read_stage_meta
@@ -32,13 +31,24 @@ from core_modelling.evaluation import run_evaluation
 from core_modelling.evaluation.explanation.effects import EFFECT_COLUMNS, EFFECTS
 from core_modelling.evaluation.explanation.explain import PDP_COLUMNS, explanation_cut
 from core_modelling.evaluation.explanation.permutation import PERMUTATION_COLUMNS
-from core_modelling.evaluation.metrics.baselines import NULL_SCORE, POSITION_COLUMN, add_baselines
-from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
+from core_modelling.evaluation.metrics.baselines import (
+    NULL_SCORE,
+    POSITION_COLUMN,
+    add_baselines,
+    resolve_baselines,
+)
+from core_modelling.evaluation.metrics.cells import (
+    score_cells,
+    score_edges,
+    scorer_loss,
+    target_edges,
+)
 from core_modelling.evaluation.metrics.slices import SLICE_COLUMNS
 from core_modelling.evaluation.metrics.tables import (
     METRIC_COLUMNS,
     STRATA_COLUMNS,
     VALIDATION_TEST_CLIENTS,
+    metric_rows,
 )
 from core_modelling.evaluation.records.drift_reference import (
     DRIFT_REFERENCE_FILE,
@@ -50,23 +60,16 @@ from core_modelling.evaluation.run import _in_sample_concordance, _merge_tables
 from core_modelling.model.bundle import load_bundle
 from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION, encode_frame
 from core_modelling.periods import period_labels, period_spec
-from core_modelling.run_artifacts import (
-    TRAIN_SAMPLE,
-    TRAINING_DROP_REFIT,
-    TRAINING_SIGNOFF,
-    TRAINING_TRIALS,
-    RunFolder,
-)
-from core_modelling.runs import list_runs, read_run, show_run
+from core_modelling.run_artifacts import RunFolder
+from core_modelling.runs import list_runs, read_run, scored_validations, show_run
 from core_modelling.stage_warnings import WARNING_KEYS
 from core_modelling.statistics.metrics import binned_concordance
-from core_modelling.statistics.score_cells import MEAN, PARTS, POOLED
+from core_modelling.statistics.score_cells import MEAN, PARTS, POOLED, pool_cells
 from core_modelling.training import run_training
 
 TABLES = {"metrics", "slices", "curves", "reliability", "score_distribution", "strata", "pooling",
           "baselines", "contributions", "features", "permutation_importance",
-          "partial_dependence", "cells", "drift_features", "drift_edges", "drift_scores",
-          TRAINING_SIGNOFF, TRAINING_TRIALS, TRAIN_SAMPLE, TRAINING_DROP_REFIT,
+          "partial_dependence", "drift_features", "drift_edges", "drift_scores",
           EFFECTS}  # fmt: skip
 COLUMNS = {"metrics": METRIC_COLUMNS, "slices": SLICE_COLUMNS, "strata": STRATA_COLUMNS,
            "partial_dependence": PDP_COLUMNS, "permutation_importance": PERMUTATION_COLUMNS,
@@ -75,15 +78,18 @@ COLUMNS = {"metrics": METRIC_COLUMNS, "slices": SLICE_COLUMNS, "strata": STRATA_
            "drift_edges": ["feature", "position", "edge"]}  # fmt: skip
 WARNING_CODES = {
     "decision_changed_after_training",
+    "decision_changed_between_runs",
     "newer_runs_passed_over",
     "nulls_not_in_train",
     "explanation_cut_not_at_decision_slice",
     "single_feature_baseline_not_chosen",
     "single_feature_baseline_has_nulls",
+    "column_baseline_has_nulls",
     "effects_against_eda",
+    "upstream_labels_unchecked",
 }
 FILES = ("evaluation.json", "log.json", "resolved_config.yml", "report.html", "model_card.json",
-         "model_card.html", "model_card_page.html", DRIFT_REFERENCE_FILE)  # fmt: skip
+         "model_card_page.html", DRIFT_REFERENCE_FILE)  # fmt: skip
 
 
 @pytest.fixture(params=["evaluated_card", "evaluated_regression"])
@@ -111,7 +117,8 @@ def test_evaluation_writes_every_table_and_its_identity(
 ) -> None:
     """`evaluation/` holds its json, log, resolved config, report, model card (of the bundle's
     model), drift reference sidecar (the model it is of, no run) and scores table, and every
-    table, none empty, the effects table of effect features only; the json names
+    table, none empty, the effects table of effect features only and none a copy of
+    Training's; the json names
     the run, the bundle's model hash, the validation period scored, when the model was trained
     (the manifest's time) and Training's warnings as written, and its summary the headline
     metrics per part, which `list_runs` and `show_run` show."""
@@ -149,13 +156,20 @@ def test_evaluation_writes_every_table_and_its_identity(
     assert "evaluated: True" in show_run(cfg, trained_env, run_id)
 
 
+def _known_scores(spark: SparkSession, evaluated: StageResult, env: EnvironmentConfig) -> DataFrame:
+    """The stored scores of an evaluated run with a known target."""
+    run_id = evaluated.meta["run_id"]
+    folder = models_dir(env, evaluated.config, run_id, "evaluation", "scores")
+    return spark.read.parquet(folder).where(F.col("target").isNotNull())
+
+
 def test_the_metric_rows_hold_the_parts_and_periods_scored_and_their_counts(
-    evaluated: StageResult,
+    spark: SparkSession, evaluated: StageResult, trained_env: EnvironmentConfig
 ) -> None:
     """The model's metric rows are those of the test part over the observation window's periods
     then pooled and their mean, of the validation part and of its test-split clients over the
-    validation period then pooled, and of each strata variable; each part's pooled `rows` is
-    the sum of its stored split cells' rows, and the strata table names the same variables."""
+    validation period then pooled, and of each strata variable; each part's pooled `rows` are
+    its stored scores with a known target, and the strata table names the same variables."""
     cfg, tables = evaluated.config, evaluated.tables
     metrics = tables["metrics"]
     plain = metrics.loc[metrics["stratum"].isna()]
@@ -168,13 +182,10 @@ def test_the_metric_rows_hold_the_parts_and_periods_scored_and_their_counts(
         assert set(plain.loc[plain["part"] == part, "period"]) == {_validation_label(cfg), POOLED}
     variables = set(cfg.strata.variables)
     assert set(metrics["stratum"].dropna()) == variables == set(tables["strata"]["stratum"])
-    cells = tables["cells"]
-    split = cells.loc[cells["by"] == "split"]
-    validation = split["part"] == "validation"
-    stored = {"test": split.loc[split["part"] == "test", "rows"].sum(),
-              "validation": split.loc[validation, "rows"].sum(),
-              VALIDATION_TEST_CLIENTS: split.loc[validation & (split["level"] == "test"),
-                                                 "rows"].sum()}  # fmt: skip
+    counted = _known_scores(spark, evaluated, trained_env).groupBy("part", "split").count()
+    rows = counted.toPandas().set_index(["part", "split"])["count"]
+    stored = {"test": rows["test"].sum(), "validation": rows["validation"].sum(),
+              VALIDATION_TEST_CLIENTS: rows[("validation", "test")]}  # fmt: skip
     pooled = plain.loc[plain["period"] == POOLED].drop_duplicates("part").set_index("part")["rows"]
     assert pooled.to_dict() == pytest.approx(stored)
 
@@ -201,9 +212,8 @@ def test_the_scores_hold_one_row_per_client_period_and_part(
     spark: SparkSession, evaluated: StageResult, trained_env: EnvironmentConfig
 ) -> None:
     """The scores table holds one row per client, period and part, each with a model score; a
-    null target on test rows only; the stored split cells count its rows with a known target at
-    replicate 0 and the drift reference's pooled score rows every test row; and the single
-    feature's column when one was chosen."""
+    null target on test rows only; the drift reference's pooled score rows count every test
+    row; and the single feature's column when one was chosen."""
     cfg, run_id = evaluated.config, evaluated.meta["run_id"]
     scores = spark.read.parquet(models_dir(trained_env, cfg, run_id, "evaluation", "scores"))
     rows = scores.count()
@@ -211,9 +221,6 @@ def test_the_scores_hold_one_row_per_client_period_and_part(
     assert scores.where(scores["score"].isNotNull()).count() == rows
     unlabelled = scores.where(F.col("target").isNull())
     assert unlabelled.where(F.col("part") != "test").count() == 0
-    cells = evaluated.tables["cells"]
-    counted = cells.loc[(cells["by"] == "split") & (cells["replicate"] == 0), "rows"].sum()
-    assert counted == rows - unlabelled.count()
     drift = evaluated.tables["drift_scores"]
     tested = scores.where(F.col("part") == "test").count()
     assert drift.loc[drift["period"] == POOLED, "rows"].sum() == tested
@@ -221,35 +228,22 @@ def test_the_scores_hold_one_row_per_client_period_and_part(
     assert ("baseline_single_feature" in scores.columns) == chosen
 
 
-def test_spark_the_metric_cells_are_those_of_the_known_targets_alone(
+def test_spark_the_metrics_are_those_of_the_known_targets_alone(
     spark: SparkSession, evaluated: StageResult, trained_env: EnvironmentConfig
 ) -> None:
-    """The stored split cells, which every metric, slice, calibration, baseline and replicate
-    reads, are the cells of the stored scores with a known target, recomputed here: identical
-    whether the null-target rows were in the table or not."""
-    cfg, run_id = evaluated.config, evaluated.meta["run_id"]
-    scores = spark.read.parquet(models_dir(trained_env, cfg, run_id, "evaluation", "scores"))
-    known = scores.where(F.col("target").isNotNull())
-    edges = score_edges(known, cfg)
-    loss = scorer_loss(cfg, evaluated.meta["choices"]["objective"])
-    cells = score_cells(known, cfg, ["split"], edges, loss=loss)
-    recomputed = cells.loc[cells["replicate"] == 0].rename(columns={"split": "level"})
-    stored = evaluated.tables["cells"]
-    stored = stored.loc[stored["by"] == "split", recomputed.columns]
-    pd.testing.assert_frame_equal(stored.reset_index(drop=True),
-                                  recomputed.reset_index(drop=True))  # fmt: skip
-
-
-def test_the_run_entry_names_the_run_and_the_validation_period(
-    evaluated: StageResult, trained_env: EnvironmentConfig
-) -> None:
-    """The audit log gains one `run` entry of stage `evaluation` with the run and the label of
-    the validation period it scored."""
+    """The stored metric rows without strata, intervals included, are those of the score cells
+    of the stored scores with a known target, recomputed here: identical whether the
+    null-target rows were in the table or not."""
     cfg = evaluated.config
-    entries = read_entries(audit_log_dir(trained_env, cfg))
-    runs = [entry for entry in entries if entry.stage == "evaluation"]
-    expected = [("run", evaluated.meta["run_id"], _validation_label(cfg))]
-    assert [(entry.op, entry.run_id, entry.validation_period) for entry in runs] == expected
+    known = _known_scores(spark, evaluated, trained_env)
+    edges = score_edges(known, cfg, target_edges(known, cfg))
+    loss = scorer_loss(cfg, evaluated.meta["choices"]["objective"])
+    split = score_cells(known, cfg, ["split"], edges, loss=loss)
+    cells = {"all": pool_cells(split), "split": split}
+    recomputed = metric_rows(cells, cfg, evaluated.meta["train_level"], loss=loss)
+    metrics = evaluated.tables["metrics"]
+    stored = metrics.loc[metrics["stratum"].isna()].reset_index(drop=True)
+    pd.testing.assert_frame_equal(stored, recomputed, check_dtype=False)
 
 
 def test_a_run_of_another_data_definition_is_refused(
@@ -363,24 +357,22 @@ def test_an_older_run_is_evaluated_again_and_only_evaluation_changes(
 ) -> None:
     """The older card run, named while a later one exists, is evaluated again: `evaluation/` is
     rewritten whole (a file planted in it is gone), every other file of the run folder stays
-    byte-identical, the audit log gains no entry (one already records this run, period and
-    config), and the json lists the validation periods the earlier Evaluation runs scored."""
+    byte-identical, the audit log gains no entry, and the json lists the validation
+    periods the earlier Evaluation runs scored."""
     older = evaluated_card.meta["run_id"]
     folder = Path(models_dir(env, card_quick, older))
     before = _digests(folder)
     planted = folder / "evaluation" / "planted.txt"
     planted.write_text("from an earlier run")
     entries = read_entries(audit_log_dir(env, card_quick))
+    earlier = scored_validations(env, card_quick)
     result = run_evaluation(card_quick, env, spark, older)
     assert result.meta["run_id"] == older and older != second_card
     assert _digests(folder) == before and not planted.exists()
     assert (folder / "evaluation" / "evaluation.json").is_file()
     assert read_entries(audit_log_dir(env, card_quick)) == entries
-    earlier = [entry for entry in entries if entry.stage == "evaluation" and entry.op == "run"]
-    assert earlier
-    assert [item["seq"] for item in result.meta["earlier_validations"]] == [
-        entry.seq for entry in earlier
-    ]
+    assert {"run_id": older, "validation_period": _validation_label(card_quick)} in earlier
+    assert result.meta["earlier_validations"] == earlier
 
 
 def test_an_ordered_baselines_position_is_the_encoders(
@@ -394,15 +386,17 @@ def test_an_ordered_baselines_position_is_the_encoders(
     rows = spark.createDataFrame(frame, "unit_id long, grade double")
     single = {"feature": "grade", "kind": "ordered", "sign": 1, "levels": ["1", "2", "3"]}
     choice = {"features": [], "single_feature": single}
-    scored = add_baselines(rows, cc_config, choice)
+    baselines = resolve_baselines(cc_config, single, 0.1)
+    scored = add_baselines(rows, cc_config, baselines, choice)
     found = scored.orderBy("unit_id").toPandas()
     entry = {"name": "grade", "kind": "ordered", "levels": single["levels"]}
     encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": [entry]}
     position = encode_frame(frame, encoder)[0]["grade"].fillna(NULL_SCORE)
     assert found["unit_id"].tolist() == frame["unit_id"].tolist()
     assert found["baseline_single_feature"].tolist() == position.tolist()
+    clashing = rows.withColumn(POSITION_COLUMN, F.lit(1.0))
     with pytest.raises(ValueError, match=f"hold \\['{POSITION_COLUMN}'\\]"):
-        add_baselines(rows.withColumn(POSITION_COLUMN, F.lit(1.0)), cc_config, choice)
+        add_baselines(clashing, cc_config, baselines, choice)
 
 
 def test_trains_in_sample_concordance_is_read_on_tests_cells(tmp_path: Path) -> None:

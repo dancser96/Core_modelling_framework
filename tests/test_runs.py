@@ -1,12 +1,14 @@
 """The runs of a use case without Spark: the run number, the exclusive run folder and `run.json`,
 `find_run`'s rule (another minor version passed over, a patch version taken), `list_runs`'
-states, the sign-off and the CLI's `runs`, `show-run` and
-`decide --sign-off`. Run folders are built by hand in a `tmp_path`-rooted environment."""
+states, Evaluation's refusal of a run trained on a baseline, the sign-off and the CLI's
+`runs`, `show-run` and `decide --sign-off`. Run folders are built by hand in a
+`tmp_path`-rooted environment."""
 
 import json
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -15,19 +17,28 @@ from core_modelling import __version__, runs
 from core_modelling.__main__ import main
 from core_modelling.artifacts import write_json
 from core_modelling.config import UseCaseConfig, load_config
-from core_modelling.config.audit_log import record_register, record_stage_entry, resolve_config
+from core_modelling.config.audit_log import record_register, resolve_config
 from core_modelling.config.identities import HASH_VERSION, feature_signature, signed_features
 from core_modelling.environment import EnvironmentConfig, audit_log_dir, models_dir
 from core_modelling.evaluation.compare import _check_runs
-from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
+from core_modelling.evaluation.run import Request, _open_run
+from core_modelling.model.bundle import (
+    BUNDLE_SCHEMA_VERSION,
+    MANIFEST_KEYS,
+    MANIFEST_SCHEMA_VERSION,
+    _model_hash,
+)
+from core_modelling.model.calibration import uncalibrated
 from core_modelling.model.encoder import ENCODER_SCHEMA_VERSION
 from core_modelling.runs import (
     _canonical_run,
     create_run,
+    earlier_decisions,
     find_run,
     list_runs,
     next_run_id,
     read_run,
+    scored_validations,
     show_run,
     sign_off,
 )
@@ -92,10 +103,11 @@ def _train(
     monotone: dict[str, str] | None = None,
     parameters: dict | None = None,
 ) -> Path:
-    """Mark a run trained by hand: `training/training.json` with a summary, and the bundle's
-    `bundle.json` with the final list, its encoder (numeric features, a feature's entry in
-    `kinds` replacing its defaults) and its recipe's monotone directions and parameters, and the
-    manifest with their signature and the current versions, each replaced by `manifest`'s."""
+    """Mark a run trained by hand: `training/training.json` with a summary, and a bundle that
+    verifies but holds no model: `bundle.json` with the final list, its encoder (numeric
+    features, a feature's entry in `kinds` replacing its defaults) and its recipe's monotone
+    directions and parameters, a stand-in model file, and the manifest with their hash, their
+    signature and the current versions, each replaced by `manifest`'s."""
     folder = Path(models_dir(env, cfg, run))
     (folder / "training").mkdir(parents=True)
     (folder / "bundle").mkdir()
@@ -107,11 +119,17 @@ def _train(
     encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": entries}
     recipe = {"parameters": parameters or {"num_leaves": 31}, "monotone": monotone or {}}
     signature = feature_signature(signed_features(encoder, recipe["monotone"]))
-    manifest = {"manifest_schema_version": MANIFEST_SCHEMA_VERSION, "feature_signature": signature,
-                "hash_version": HASH_VERSION} | (manifest or {})  # fmt: skip
-    content = {"features": features, "encoder": encoder, "recipe": recipe}
-    (folder / "bundle" / "manifest.json").write_text(json.dumps(manifest))
-    (folder / "bundle" / "bundle.json").write_text(json.dumps(content))
+    content = {"bundle_schema_version": BUNDLE_SCHEMA_VERSION, "family": "lgbm",
+               "model_file": "model.txt", "task": "binary", "features": features,
+               "encoder": encoder, "calibration": uncalibrated("log_loss"),
+               "recipe": recipe}  # fmt: skip
+    files = {"bundle.json": json.dumps(content).encode(), "model.txt": b"no model"}
+    manifest = dict.fromkeys(MANIFEST_KEYS, "") | {
+        "manifest_schema_version": MANIFEST_SCHEMA_VERSION, "files": list(files),
+        "model_hash": _model_hash(files), "feature_signature": signature,
+        "hash_version": HASH_VERSION} | (manifest or {})  # fmt: skip
+    for name, data in {**files, "manifest.json": json.dumps(manifest).encode()}.items():
+        (folder / "bundle" / name).write_bytes(data)
     return folder
 
 
@@ -149,7 +167,7 @@ def test_create_run_counts_the_run_numbers_a_newer_entry_names(
     """An entry a newer framework version wrote (another `log_schema_version`, an unknown field)
     does not stop `create_run`, and the run number it names is never given again; an entry file
     that is not JSON still fails, naming it."""
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001", reason="t")
+    record_register(cfg, env, "r001", "v001", "a" * 64)
     log = Path(audit_log_dir(env, cfg))
     newer = {**json.loads((log / "0001.json").read_text()), "seq": 2, "run_id": "r005",
              "log_schema_version": 2, "field_of_a_newer_version": 1}  # fmt: skip
@@ -185,9 +203,9 @@ def test_a_number_taken_between_the_count_and_the_create_moves_on(
 def test_a_deleted_folders_number_is_not_given_again(
     env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
 ) -> None:
-    """Training's `run` entry names r001, so after its folder is deleted the next run is r002."""
+    """A `register` entry names r001, so after its folder is deleted the next run is r002."""
     assert _new_run(env, resolved) == "r001"
-    record_stage_entry(cfg, env, stage="training", op="run", run_id="r001", reason="t")
+    record_register(cfg, env, "r001", "v001", "a" * 64)
     shutil.rmtree(models_dir(env, resolved, "r001"))
     assert _new_run(env, resolved) == "r002"
 
@@ -216,8 +234,8 @@ def test_incomplete_crashed_and_truncated_runs(
     env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
 ) -> None:
     """No runs give the fixed columns; a run without `training/` lists with its states false; a
-    folder without `run.json` is described as a crash; a truncated stage json fails naming its
-    file."""
+    folder without `run.json` is described as a crash; a truncated stage json fails in
+    `show_run`, naming its file."""
     columns = runs.FIXED_COLUMNS + runs.STATE_COLUMNS + [runs.REGISTERED, runs.UNREADABLE]
     assert list(list_runs(cfg, env).columns) == columns
     _new_run(env, resolved)
@@ -226,16 +244,16 @@ def test_incomplete_crashed_and_truncated_runs(
     assert "not trained (incomplete)" in show_run(cfg, env, "r1")
     Path(models_dir(env, cfg, "r002")).mkdir()
     listed = list_runs(cfg, env).set_index("run")[runs.UNREADABLE]
-    assert listed.to_dict() == {"r002": runs.CRASHED, "r001": ""}
+    assert listed["r002"].endswith(runs.CRASHED) and listed["r001"] == ""
     with pytest.raises(FileNotFoundError, match="the run crashed before it was written"):
         show_run(cfg, env, "r2")
-    with pytest.raises(ValueError, match="r002: no run.json: the run crashed"):
+    with pytest.raises(ValueError, match="r002: .*no run.json: the run crashed"):
         find_run(env, resolved)
     shutil.rmtree(models_dir(env, cfg, "r002"))
     _train(env, cfg, "r001")
     Path(models_dir(env, cfg, "r001", "training", "training.json")).write_text('{"summ')
     with pytest.raises(ValueError, match=r"training/training.json is not valid JSON"):
-        list_runs(cfg, env)
+        show_run(cfg, env, "r1")
 
 
 def test_find_run_takes_the_latest_matching_trained_run(
@@ -263,6 +281,26 @@ def test_find_run_takes_the_latest_matching_trained_run(
         find_run(env, resolved)
     assert "r003: not trained" in str(refusal.value)
     assert "other training settings" in str(refusal.value)
+
+
+def test_a_run_trained_on_a_baseline_declared_later_is_refused(
+    env: EnvironmentConfig, cfg: UseCaseConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A baseline declared after training orphans no run (`find_run` takes r001), but Evaluation
+    refuses the run when its model reads the baseline's column, naming the column, before any
+    Spark work. The folder's reader is replaced: a hand-built run has no whole bundle. The config
+    names no model input, whose look-up would open a Spark session."""
+    content = cfg.model_dump()
+    content["data"]["model_input"] = None
+    before = UseCaseConfig.model_validate(content)
+    _train(env, before, _new_run(env, resolve_config(before, env)))
+    content["decision"]["baselines"] = ["population_base_rate", {"previous_model": "income"}]
+    declared = UseCaseConfig.model_validate(content)
+    assert find_run(env, resolve_config(declared, env))[0] == "r001"
+    read = SimpleNamespace(bundle=SimpleNamespace(features=FEATURES))
+    monkeypatch.setattr("core_modelling.evaluation.run.open_run_folder", lambda folder: read)
+    with pytest.raises(ValueError, match=r"model of r001 was trained on \['income'\]"):
+        _open_run(Request(declared, env), None)
 
 
 def test_an_older_run_taken_names_the_newer_runs_passed_over(
@@ -305,20 +343,40 @@ def test_an_unreadable_run_json_is_listed_and_passed_over(
     Path(models_dir(env, cfg, "r003", "run.json")).write_text('{"run_id": "r0')
     listed = list_runs(cfg, env).set_index("run")[runs.UNREADABLE]
     assert listed.index.tolist() == ["r003", "r002", "r001"]
-    assert listed["r003"].startswith("run.json is not valid JSON")
-    assert (listed["r002"], listed["r001"]) == (f"run_schema_version {later}", "")
+    assert "run.json is not valid JSON" in listed["r003"] and listed["r001"] == ""
+    assert f"run_schema_version {later}; this version reads" in listed["r002"]
     capsys.readouterr()
     assert find_run(env, resolved)[0] == "r001"
     printed = capsys.readouterr().out
-    assert "r003: run.json is not valid JSON" in printed
-    assert f"r002: run_schema_version {later}" in printed
-    with pytest.raises(ValueError, match=r"r003: run.json is not valid JSON"):
+    assert "run.json is not valid JSON" in printed
+    assert f"run_schema_version {later}; this version reads" in printed
+    with pytest.raises(ValueError, match=r"r003/run.json is not valid JSON"):
         show_run(cfg, env, "r3")
-    with pytest.raises(ValueError, match=f"r002: run_schema_version {later}; this version"):
+    with pytest.raises(ValueError, match=f"has run_schema_version {later}; this version"):
         find_run(env, resolved, run="r2")
     shutil.rmtree(models_dir(env, cfg, "r001"))
-    with pytest.raises(ValueError, match="r003: run.json is not valid JSON"):
+    with pytest.raises(ValueError, match="r003/run.json is not valid JSON"):
         find_run(env, resolved)
+
+
+def test_an_unreadable_log_or_stage_json_stops_no_listing(
+    env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
+) -> None:
+    """An audit-log entry of a newer format in another data definition's log, and a truncated
+    `training.json`, are each named in their run's row; the other run is listed as usual."""
+    for _ in range(2):
+        _train(env, cfg, _new_run(env, resolved))
+    _hand_run(env, cfg, "r003", data_definition_hash="f" * 64)
+    log = Path(models_dir(env, cfg)).parent / "04_feature" / ("f" * 12) / "decisions"
+    log.mkdir(parents=True)
+    (log / "0001.json").write_text(json.dumps({"seq": 1, "log_schema_version": 99}))
+    Path(models_dir(env, cfg, "r002", "training", "training.json")).write_text('{"summ')
+    listed = list_runs(cfg, env).set_index("run")
+    assert "log_schema_version 99" in listed[runs.UNREADABLE]["r003"]
+    assert "training.json is not valid JSON" in listed[runs.UNREADABLE]["r002"]
+    assert listed[runs.UNREADABLE]["r001"] == "" and listed["family"]["r001"] == "lgbm"
+    with pytest.raises(ValueError, match="log_schema_version 99"):
+        show_run(cfg, env, "r3")
 
 
 def test_a_named_run_of_another_split_or_other_sources_is_refused(
@@ -372,8 +430,8 @@ def test_a_run_of_another_minor_version_is_passed_over_and_refused(
     assert find_run(env, resolved, run="r2")[0] == "r002"
     refusal = (
         f"run r003 was trained by framework {other_minor}, this is {__version__}: a run is "
-        "{} by the version that trained it (the same major and minor number); train it again "
-        "with this one"
+        f"{{}} by the version that trained it (the same major and minor number); use framework "
+        f"{major}.{int(minor) + 1}, or train the run again with this one"
     )
     with pytest.raises(ValueError, match=re.escape(refusal.format("evaluated"))):
         find_run(env, resolved, run="r3")
@@ -400,7 +458,7 @@ def test_a_sign_off_covers_the_runs_of_its_feature_list(
         {"name": name, "kind": "numeric", "levels": None, "monotone": None} for name in FEATURES
     ]
     assert [feature.model_dump() for feature in entry.signed_features] == numeric
-    assert entry.signature == feature_signature(numeric)
+    assert entry.feature_signature == feature_signature(numeric)
     table = list_runs(cfg, env)
     signed = dict(zip(table["run"], table["signed_off"], strict=True))
     assert signed == {"r004": False, "r003": False, "r002": True, "r001": True}
@@ -434,32 +492,30 @@ def test_a_sign_off_covers_a_retrain_that_changes_only_hyperparameters(
     assert dict(zip(table["run"], table["signed_off"], strict=True)) == covered
 
 
-def test_a_sign_off_refuses_a_manifest_that_does_not_name_its_list(
+def test_a_sign_off_refuses_a_bundle_that_was_changed_or_is_of_another_format(
     env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
 ) -> None:
-    """A manifest whose signature is not the list's is refused; one without a signature too, by
-    `sign_off`, and `list_runs` lists that run as not signed off with why, without stopping the
-    listing; one of another hash version is refused naming the version, not as a changed
-    bundle."""
-    _train(env, cfg, _new_run(env, resolved), ["zzz"], {"feature_signature": "sig1"})
-    with pytest.raises(ValueError, match="is not the signature of bundle.json's features"):
-        sign_off(cfg, env, "r1", "looks fine")
-    _train(env, cfg, _new_run(env, resolved), FEATURES, {"feature_signature": None})
-    lacks = "lacks bundle.json's encoder or recipe, or the manifest's feature_signature"
-    with pytest.raises(ValueError, match=lacks):
-        sign_off(cfg, env, "r2", "looks fine")
+    """`sign_off` refuses, naming why, a manifest whose signature is not the list's, a changed
+    calibration number, a manifest of another format or hash rule and a missing one; `list_runs`
+    lists each such run as not signed off, with why, and goes on."""
+    changed = [{"feature_signature": "sig1"}, {}, {"hash_version": HASH_VERSION + 1},
+               {"manifest_schema_version": 1}, {}]  # fmt: skip
+    folders = [_train(env, cfg, _new_run(env, resolved), manifest=given) for given in changed]
+    bundle = folders[1] / "bundle" / "bundle.json"
+    bundle.write_text(bundle.read_text().replace('"offset": 0.0', '"offset": 0.5'))
+    (folders[4] / "bundle" / "manifest.json").unlink()
     listed = list_runs(cfg, env).set_index("run")
-    assert not listed.loc["r002", "signed_off"] and listed.loc["r002", "trained"]
-    assert lacks in listed.loc["r002", runs.UNREADABLE]
-    _train(env, cfg, _new_run(env, resolved), FEATURES, {"hash_version": HASH_VERSION + 1})
-    with pytest.raises(ValueError, match=f"computed under hash_version {HASH_VERSION + 1}"):
-        sign_off(cfg, env, "r3", "looks fine")
-    _train(env, cfg, _new_run(env, resolved), FEATURES, {"manifest_schema_version": 1})
-    with pytest.raises(ValueError, match="manifest_schema_version is 1, this version reads"):
-        sign_off(cfg, env, "r4", "looks fine")
-    (_train(env, cfg, _new_run(env, resolved)) / "bundle" / "manifest.json").unlink()
-    with pytest.raises(ValueError, match="has no manifest.json: the bundle is incomplete"):
-        sign_off(cfg, env, "r5", "looks fine")
+    assert listed["trained"].all() and not listed["signed_off"].any()
+    for run, why in (
+        ("r001", "is not the signature of bundle.json's features"),
+        ("r002", "a file changed after the bundle was written"),
+        ("r003", f"hash_version is {HASH_VERSION + 1}"),
+        ("r004", "manifest_schema_version is 1"),
+        ("r005", "manifest.json is missing"),
+    ):
+        with pytest.raises((ValueError, FileNotFoundError), match=why):
+            sign_off(cfg, env, run, "looks fine")
+        assert why in listed.loc[run, runs.UNREADABLE]
 
 
 def test_list_runs_and_show_run_name_the_registered_version(
@@ -474,7 +530,7 @@ def test_list_runs_and_show_run_name_the_registered_version(
     assert dict(zip(table["run"], table["registered"], strict=True)) == {"r002": "", "r001": "v001"}
     assert "registered: v001, entry 1 by " in show_run(cfg, env, "r1")
     assert "registered: no" in show_run(cfg, env, "r2")
-    assert runs.register_entry(cfg, env, "r1").version == "v001"
+    assert runs.register_entry(cfg, env, "r1").model_version == "v001"
     assert runs.register_entry(cfg, env, "r2") is None
     _hand_run(env, cfg, "r003", entity="entity_b")
     with pytest.raises(ValueError, match="r003 was trained on entity 'entity_b', the config is"):
@@ -493,6 +549,46 @@ def test_summary_keys_both_stages_hold_are_prefixed(
     (row,) = list_runs(cfg, env).to_dict("records")
     assert row["training_features"] == row["evaluation_features"] == 2
     assert row["family"] == "lgbm" and row["roc_auc"] == 0.81 and row["evaluated"]
+
+
+def test_scored_validations_keep_the_periods_a_run_recorded(
+    env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
+) -> None:
+    """The periods come from the run folders' `evaluation.json`: each run's own and the earlier
+    ones it recorded, here of the deleted r009; another data definition's evaluation counts
+    none."""
+    own = resolved.housekeeping["data_definition_hash"]
+    earlier = [{"run_id": "r009", "validation_period": "2025-10"}]
+    for definition, period in ((own, "2025-11"), ("e" * 64, "2025-12")):
+        folder = Path(models_dir(env, cfg, _new_run(env, resolved)), "evaluation")
+        folder.mkdir()
+        meta = {"run_id": folder.parent.name, "validation_period": period,
+                "data_definition_hash": definition, "earlier_validations": earlier}  # fmt: skip
+        (folder / "evaluation.json").write_text(json.dumps(meta))
+    assert scored_validations(env, cfg) == [
+        {"run_id": "r001", "validation_period": "2025-11"},
+        *earlier,
+    ]
+
+
+def test_earlier_decisions_are_those_of_the_runs_trained_before(
+    env: EnvironmentConfig, cfg: UseCaseConfig, resolved: UseCaseConfig
+) -> None:
+    """Of six runs, r005 reads the stored `decision` of the trained runs of its data definition
+    below it, newest first: not another data definition's (r002), one never trained (r004) nor
+    a later one (r006); a decision this version's schema would refuse is read as it stands."""
+    decisions = {"r001": {"metric": "ap"}, "r002": {"metric": "x"}, "r003": {"of": "old"},
+                 "r005": {"metric": "own"}, "r006": {"metric": "later"}}  # fmt: skip
+    for _ in range(6):
+        _new_run(env, resolved)
+    record = Path(models_dir(env, cfg, "r002"), "run.json")
+    record.write_text(json.dumps({**json.loads(record.read_text()),
+                                  "data_definition_hash": "e" * 64}))  # fmt: skip
+    for run, decision in decisions.items():
+        path = _train(env, cfg, run) / "training" / "resolved_config.yml"
+        path.write_text(yaml.safe_dump({"decision": decision}))
+    assert earlier_decisions(env, resolved, "r005") == [{"of": "old"}, {"metric": "ap"}]
+    assert earlier_decisions(env, resolved, "r001") == []
 
 
 def test_cli_lists_shows_and_signs_off(

@@ -26,7 +26,7 @@ from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Slices
-from core_modelling.dataset.frames import collect_frame
+from core_modelling.dataset.collect import collect_frame
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.evaluation.explanation.permutation import PERMUTATION_ROWS
 from core_modelling.evaluation.metrics.slices import decision_slice, slice_wording
@@ -180,14 +180,17 @@ def sampled_rows(contributions: pd.DataFrame) -> pd.DataFrame:
     return contributions.loc[contributions[SAMPLED_COLUMN].astype(bool)]
 
 
-def compute_contributions(bundle: Bundle, sample: pd.DataFrame) -> pd.DataFrame:
+def compute_contributions(
+    bundle: Bundle, sample: pd.DataFrame, threads: int | None = None
+) -> pd.DataFrame:
     """The family's own contributions on the encoder's codes of `sample` (the explanation
     sample, with its `margin`). Returns the same rows in the shape of Training's
     `explanation_sample`: the keys, the features' raw values, `<feature>__contribution` per
     feature, `base_value`; then the sample's other columns. A row's contributions and base
-    value sum to its stored margin, or it fails loud (the rows are not what was scored)."""
+    value sum to its stored margin, or it fails loud (the rows are not what was scored).
+    `threads` caps the model library's threads (None: every core)."""
     encoded, _ = encode_frame(sample, bundle.encoder)
-    values = FAMILIES[bundle.family].contributions(bundle.booster, encoded)
+    values = FAMILIES[bundle.family].contributions(bundle.booster, encoded, threads)
     names = [f"{name}{CONTRIBUTION_SUFFIX}" for name in bundle.features]
     parts = pd.DataFrame(values, index=sample.index, columns=[*names, BASE_COLUMN])
     margin = sample["margin"].to_numpy(dtype=np.float64)
@@ -269,15 +272,17 @@ def all_null_features(sample: pd.DataFrame, features: list[str]) -> list[str]:
     return [name for name in features if sample[name].isna().all()]
 
 
-def partial_dependence(bundle: Bundle, sample: pd.DataFrame, features: list[str]) -> pd.DataFrame:
+def partial_dependence(
+    bundle: Bundle, sample: pd.DataFrame, features: list[str], threads: int | None = None
+) -> pd.DataFrame:
     """Partial dependence and ICE of each of `features` on the sample's score. Each feature is
     set in turn to every point of its grid on every sample row (numeric: `GRID_POINTS` quantiles
-    of its sample values; categorical: its `GRID_POINTS` most frequent sample levels). Returns
-    long rows `feature, curve, row, point, value, level, score`: `curve` `pdp` (the mean over
-    the rows, `row` null) or `ice` (one of `ICE_ROWS` evenly spaced rows, by position);
-    `value` the numeric's grid value, `level` the categorical's level text (`PDP_COLUMNS`; no
-    row for no feature). A feature null on every sample row has no grid and fails: leave out
-    `all_null_features` first."""
+    of its sample values, the 1st to the 99th percentile; categorical: its `GRID_POINTS` most
+    frequent sample levels). Returns long rows `feature, curve, row, point, value, level,
+    score`: `curve` `pdp` (the mean over the rows, `row` null) or `ice` (one of `ICE_ROWS` evenly
+    spaced rows, by position); `value` the numeric's grid value, `level` the categorical's level
+    text (`PDP_COLUMNS`; no row for no feature). A feature null on every sample row has no grid
+    and fails: leave out `all_null_features` first. `threads` as in `compute_contributions`."""
     kinds = {entry["name"]: entry["kind"] for entry in bundle.encoder["features"]}
     unknown = [name for name in features if name not in kinds]
     if unknown:
@@ -291,7 +296,7 @@ def partial_dependence(bundle: Bundle, sample: pd.DataFrame, features: list[str]
         numeric = kinds[name] == "numeric"
         grid = _grid(frame[name], numeric, name)
         swept = pd.concat([frame.assign(**{name: value}) for value in grid], ignore_index=True)
-        scores = score_frame(bundle, swept)["score"].to_numpy().reshape(len(grid), rows)
+        scores = score_frame(bundle, swept, threads)["score"].to_numpy().reshape(len(grid), rows)
         pdp = scores.mean(axis=1)[:, None]
         tables.append(_curve_rows(name, "pdp", grid, numeric, pdp, [None]))
         tables.append(_curve_rows(name, "ice", grid, numeric, scores[:, ice], ice.tolist()))
@@ -319,12 +324,16 @@ def _curve_rows(
 
 def _grid(values: pd.Series, numeric: bool, name: str) -> list:
     """A feature's grid from its sample values, null left out: about `GRID_POINTS` quantiles of
-    a numeric, or a categorical's `GRID_POINTS` most frequent raw values (ties by value)."""
+    a numeric from its 1st to its 99th percentile (an extreme amount would crowd every other
+    point at one edge), or a categorical's `GRID_POINTS` most frequent raw values (ties by
+    value). A numeric with one value between those percentiles (a rare flag) is swept to its
+    extremes, or its effect would be a single point."""
     known = values.dropna()
     if known.empty:
         raise ValueError(f"the feature {name!r} is null on every sample row: no grid to sweep")
     if numeric:
-        points = np.linspace(0, 1, GRID_POINTS)
-        return list(np.unique(np.quantile(known.astype(float), points, method="nearest")))
+        observed, points = known.astype(float), np.linspace(0.01, 0.99, GRID_POINTS)
+        grid = np.unique(np.quantile(observed, points, method="nearest"))
+        return list(grid if grid.size > 1 else np.unique([observed.min(), observed.max()]))
     counts = known.value_counts().sort_index().sort_values(ascending=False, kind="stable")
     return list(counts.index[:GRID_POINTS])

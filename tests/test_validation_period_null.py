@@ -6,7 +6,7 @@ and no further, a source ending earlier is refused naming `time.observation_wind
 panel is prepared and passes the contract with the window's periods only; a model input saved
 from a null and a dated config records the null and serves both through every meta reader; a
 null reader whose window's last period + w is beyond the saved labels is refused naming that
-period. A held name that is no column is refused like an excluded or a kept one.
+period. A held name that is no column stops nothing, unlike an excluded or a kept one.
 """
 
 import json
@@ -123,16 +123,17 @@ def test_null_validation_panel_passes_the_contract_on_the_window(
     assert list(_eligible_rows(log)) == _window_labels(eda_only)
 
 
-def test_held_name_that_is_no_column_is_refused(
+def test_held_name_that_is_no_column_does_not_stop_the_read(
     loaded: tuple[DataFrame, dict], variant: Callable[..., UseCaseConfig]
 ) -> None:
-    """A held feature names a column of the sources, like an excluded or a kept one."""
+    """A held name comes from the last Feature Checks run: a column the sources lost since must
+    not stop the EDA rerun that renews it."""
     panel, meta = loaded
     held = variant(
         use_case=EDA_ONLY, time={"validation_period": None}, features={"held": ["no_such"]}
     )
-    with pytest.raises(ValueError, match=r"features\.held names columns .*: \['no_such'\]"):
-        prepare_panel(panel, held, meta["targets"])
+    _, log, _ = prepare_panel(panel, held, meta["targets"])
+    assert list(_eligible_rows(log)) == _window_labels(held)
 
 
 def test_model_input_from_a_null_and_a_dated_config_serves_both(

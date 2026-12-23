@@ -1,24 +1,25 @@
 """The per-task spec: every task-specific choice, by `task`, in one dict (D-050).
 
 A stage that does something differently for binary and regression looks the choice up in
-`TASK_SPECS[cfg.task]` instead of branching on the task; both tasks share one function where the
-formula is the same (the lift test). Target Factory and the dataset read the target rules, the
+`TASK_SPECS[cfg.task]` instead of branching on the task; what is the same for both is a plain
+function or constant beside it (`lift_available`, `TAIL_START`).
+Target Factory and the dataset read the target rules, the
 target column check, the target summary and occurrences and the contract checks. EDA and Feature
 Checks read most of the rest: the counts table's target bins, the group summary and the
 per-period estimate with their intervals, the rare effect, the concordance from cells and its
 SE, the support in effective clients and its name, the events warning, the headline, the level
-encoding's shrinkage, whether a lift exists, the target class and how an estimate is printed
+encoding's shrinkage, the target class and how an estimate is printed
 and named. Training reads the calibration's fits (every method the task allows, with their
 evidence and warnings), the loss its table shows per method and the few-events warning.
 Evaluation reads the metric function on score cells, the metrics that read the score's order
 only, the decision metric's key among them, the reliability's group count, the range a baseline
 column must keep to be a prediction, the metrics a stratum level cannot have, and whether the
 threshold table carries a false positive rate (the ROC's x), besides the target class; the score
-grid, the strata's step and the tail's start, the loss of each objective, and the metrics, the
+grid and the strata's step, the loss of each objective, and the metrics, the
 sentences and the margin's scale the model results report words per task. The
 modelling choices (the metrics, objectives and calibration methods each task allows, with their
-defaults) are the config schema's `TASK_CHOICES`, which each task's entry carries too: the
-schema checks and fills them at load and cannot import this module.
+defaults) are the config schema's `TASK_CHOICES`: the schema checks and fills them at load and
+cannot import this module.
 
 A target rule compares a unit's value at period t with its values in t+1 … t+w and returns the
 target at t as a Column, from the target column and the forward window that
@@ -45,12 +46,10 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import BooleanType, NumericType
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.schema import TASK_CHOICES
 from core_modelling.periods import label_by_period, period_spec
 from core_modelling.statistics.calibration import fit_beta, fit_platt, level_factor
 from core_modelling.statistics.cells import two_way_table
 from core_modelling.statistics.concordance import (
-    concordance_exact,
     concordance_from_table,
     concordance_se,
     effective_count,
@@ -89,6 +88,10 @@ AMOUNT_SUMMARY_COLUMNS = [*SUMMARY_COLUMNS, "median", "nonzero_share", "nonzero_
 # target bins: about 1,000 to 1,600 non-empty cells on a million rows.
 BINARY_SCORE_GRID = [(0.9, 100), (0.99, 90), (0.999, 90), (1.0, 100)]
 REGRESSION_SCORE_GRID = [(0.9, 25), (0.99, 25), (0.999, 25), (1.0, 25)]
+# Where the grid's tail starts: the rows above it are cut by a quantile pass of their own
+# (`evaluation/metrics/cells.py::score_edges`), since its narrowest bins are below one pass's
+# rank error
+TAIL_START = 0.99
 BINARY_STRATA_STEP = 4  # a stratum's bin: this many score bins (a regression's: 1)
 
 
@@ -318,7 +321,7 @@ def _check_amount_target(eligible: DataFrame, cfg: UseCaseConfig) -> dict:
     return {"check": "target_range", "known": stats.known, "min": stats.min, "max": stats.max}
 
 
-def _binary_target_bins(known: np.ndarray, exact: bool) -> None:
+def _binary_target_bins(known: np.ndarray) -> None:
     """None: a 0/1 target's two values are its bins (`"0"`, `"1"`)."""
     return None
 
@@ -328,11 +331,10 @@ def _binary_target_bins(known: np.ndarray, exact: bool) -> None:
 ZERO_BIN_EDGES = np.array([0.0, np.nextafter(0.0, np.inf)])
 
 
-def _regression_target_bins(known: np.ndarray, exact: bool) -> np.ndarray:
-    """The edges of `TARGET_BINS` quantile bins of the known targets (every value a bin when
-    `exact`), 0 always its own bin, so the units with a non-zero target are a sum of cells."""
-    known = np.asarray(known, dtype=float)
-    edges = quantile_edges(known, np.unique(known).size if exact else TARGET_BINS)
+def _regression_target_bins(known: np.ndarray) -> np.ndarray:
+    """The edges of `TARGET_BINS` quantile bins of the known targets, 0 always its own bin, so
+    the units with a non-zero target are a sum of cells."""
+    edges = quantile_edges(np.asarray(known, dtype=float), TARGET_BINS)
     return np.unique(np.concatenate([edges, ZERO_BIN_EDGES]))
 
 
@@ -343,15 +345,14 @@ def _known_values(target: pd.Series) -> np.ndarray:
     return target.to_numpy(dtype=float)
 
 
-def _lift_available(base: float) -> bool:
+def lift_available(base: float) -> bool:
     """A lift (a ratio to the base) exists only over a positive base rate or mean."""
     return base > 0
 
 
 def _with_lift(summary: dict[str, float], base: float) -> dict[str, float]:
-    """The summary with `lift = estimate / base` when the base allows it, else without."""
-    if _lift_available(base):
-        summary["lift"] = summary["estimate"] / base
+    """The summary with `lift = estimate / base`, NaN when the base allows none."""
+    summary["lift"] = summary["estimate"] / base if lift_available(base) else float("nan")
     return summary
 
 
@@ -484,28 +485,21 @@ def _regression_headline(target: pd.Series) -> dict[str, float]:
             "nonzero_units": values.size - zeros}  # fmt: skip
 
 
-def _binary_shrinkage_rows(min_events: int, base: float) -> float:
-    """`strata.min_events / base_rate`: the prior weighs `min_events` pseudo-events."""
+def _binary_shrinkage_rows(prior_events: int, base: float) -> float:
+    """`prior_events / base_rate`: the rows that hold the prior's pseudo-events."""
     if base <= 0:
         raise ValueError(f"shrinkage_rows: the base rate must be positive, got {base}")
-    return min_events / base
+    return prior_events / base
 
 
-def _regression_shrinkage_rows(min_events: int, base: float) -> float:
-    """`strata.min_events` rows."""
-    return float(min_events)
+def _regression_shrinkage_rows(prior_events: int, base: float) -> float:
+    """`prior_events` rows."""
+    return float(prior_events)
 
 
-def _table_concordance(cells: pd.DataFrame, exact: bool, sign: int | None) -> float:
-    """One feature's pooled cells' concordance from the two-way table; a 0/1 target has two
-    target bins, so the table stays small whatever the feature's bins (`exact` changes nothing)."""
+def _table_concordance(cells: pd.DataFrame, sign: int | None) -> float:
+    """One feature's pooled cells' concordance from the two-way table."""
     return concordance_from_table(two_way_table(cells), sign)
-
-
-def _regression_concordance(cells: pd.DataFrame, exact: bool, sign: int | None) -> float:
-    """The table's concordance, or with `exact` (`eda.bins: null`, every target value a bin)
-    Kendall's τ on the rows the cells expand to, without the dense table."""
-    return concordance_exact(cells, sign) if exact else _table_concordance(cells, exact, sign)
 
 
 def _binary_period_estimate(
@@ -594,13 +588,14 @@ def _regression_calibration_fits(
 
 TASK_SPECS = {
     "binary": {
-        **TASK_CHOICES["binary"],
         "target_rules": {"flag_goes_up": _flag_goes_up, "flag_goes_down": _flag_goes_down},
         "check_target_column": _check_flag_column,
+        "target_type": "int",
         "summarise_targets": _binary_summary,
         "summarise_occurrences": _binary_occurrences,
         "contract_checks": [_check_flag_target],
         "target_bins": _binary_target_bins,
+        "bins_target": False,  # a 0/1 target is its own bin: no quantile of it is read
         "summarise_group": _binary_group,
         "summary_columns": SUMMARY_COLUMNS,  # the columns of a group table
         "rare_effect": cohens_h,  # (minority, dominant, effective sizes) -> (effect, SE)
@@ -612,7 +607,6 @@ TASK_SPECS = {
         "support_name": BINARY_SUPPORT,
         "base_rate_views": _binary_headline,
         "shrinkage_rows": _binary_shrinkage_rows,
-        "lift_available": _lift_available,
         # Cochran's Q weighs a period by Hanley–McNeil at the window's value on the period's rows
         "period_se_at_window_value": True,
         "cells_concordance": _table_concordance,
@@ -645,25 +639,11 @@ TASK_SPECS = {
             "log_loss_skill": 1,
             "brier_skill": 1,
         },
-        # the cell metrics without a direction: the support, the target's level, and the levels
-        # whose right value is 1 or 0, so a difference between two runs never reads them
-        "undirected_metrics": (
-            "rows",
-            "events",
-            "base_rate",
-            "observed_to_expected",
-            "calibration_slope",
-            "calibration_intercept",
-        ),
         "reliability_groups": 10,  # the reliability table's score groups
         "prediction_range": (0.0, 1.0),  # a baseline column outside it predicts no rate
         "strata_absent_metrics": (),  # what a stratum level's cells cannot give
         "score_grid": BINARY_SCORE_GRID,
         "strata_step": BINARY_STRATA_STEP,
-        # Where the tail starts: the rows above it are cut by a quantile pass of their own
-        # (`evaluation/metrics/cells.py::score_edges`), since its narrowest bins are below one
-        # pass's rank error
-        "tail_start": 0.99,
         # the row loss of a run's objective, when the decision's metric names none: always log
         "objective_losses": {"log_loss": "log_loss"},
         # the metrics beside the calibration chart, and the events below which a note warns that
@@ -694,13 +674,14 @@ TASK_SPECS = {
         "log_link_scale": None,
     },
     "regression": {
-        **TASK_CHOICES["regression"],
         "target_rules": {"forward_sum": _forward_sum},
         "check_target_column": _check_amount_column,
+        "target_type": "double",
         "summarise_targets": _regression_summary,
         "summarise_occurrences": _regression_occurrences,
         "contract_checks": [_check_amount_target],
         "target_bins": _regression_target_bins,
+        "bins_target": True,
         "summarise_group": _regression_group,
         "summary_columns": AMOUNT_SUMMARY_COLUMNS,
         "rare_effect": cohens_d,
@@ -712,9 +693,8 @@ TASK_SPECS = {
         "support_name": REGRESSION_SUPPORT,
         "base_rate_views": _regression_headline,
         "shrinkage_rows": _regression_shrinkage_rows,
-        "lift_available": _lift_available,
         "period_se_at_window_value": False,  # Kendall's null SE does not depend on the value
-        "cells_concordance": _regression_concordance,
+        "cells_concordance": _table_concordance,
         "period_estimate": _regression_period_estimate,
         "target_class": _regression_class,
         "estimate_format": "{:,.2f}",  # an amount: separators, never scientific notation
@@ -732,14 +712,12 @@ TASK_SPECS = {
         "order_metrics": ("concordance",),
         "metric_keys": {"tweedie_deviance": "deviance", "poisson_deviance": "deviance"},
         "metric_directions": {"concordance": 1, "r2": 1, "rmse": -1, "mae": -1, "deviance": -1},
-        "undirected_metrics": ("rows", "events", "mean", "predicted_to_observed"),
         "reliability_groups": 20,
         "prediction_range": None,  # an amount may take any value
-        # a stratum's cells carry no target bins, so a level has no concordance
+        # a stratum's cells carry only the target's zero split, so a level has no concordance
         "strata_absent_metrics": ("concordance",),
         "score_grid": REGRESSION_SCORE_GRID,
         "strata_step": 1,
-        "tail_start": 0.99,
         "objective_losses": {"tweedie": "tweedie_deviance", "poisson": "poisson_deviance"},
         "calibration_metrics": ["predicted_to_observed"],
         "note_below_events": None,

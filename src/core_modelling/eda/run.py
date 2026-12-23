@@ -4,7 +4,7 @@ flows". It orchestrates only; every statistic lives in the modules it calls.
 The config is resolved (the audit log replayed, D-125), its column names checked against the
 saved model input's candidates, never the previous run's ledger (`config.names`), and the frames
 built: the snapshot collected, `rows` left in Spark and persisted for the counts passes of
-`dataset/counts.py`. The tables, a fresh ledger and the views are computed and the report
+`counts.py`. The tables, a fresh ledger and the views are computed and the report
 rendered before anything is written; then Feature Checks' stale folder is removed, the ledger
 saved and `eda/` written with `report.html`, so `eda.json` is the commit marker (D-136). EDA
 informs and never changes data: it drops no row and no feature and writes no audit-log entry.
@@ -19,7 +19,9 @@ from pyspark.sql import DataFrame, SparkSession
 
 from core_modelling.artifacts import (
     StageResult,
+    check_siblings,
     lap,
+    local_path,
     new_run_token,
     remove_stage,
     stage_identity,
@@ -27,15 +29,14 @@ from core_modelling.artifacts import (
 )
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.audit_log import resolve_config, show_decisions
-from core_modelling.config.names import check_known_names
+from core_modelling.config.names import check_known_names, describe_unknown
 from core_modelling.config.replay import NAME_FIX
 from core_modelling.dataset import Frames, build_frames
-from core_modelling.dataset.counts import (
+from core_modelling.eda.counts import (
     bin_edges,
     client_constant_shares,
     count_cells,
     count_lagged_cells,
-    estimate_cells,
     window_clients,
     window_levels,
 )
@@ -51,7 +52,6 @@ from core_modelling.eda.deep_dives import (
 from core_modelling.eda.population import (
     funnel_per_period,
     headline_numbers,
-    is_numeric,
     known_rows,
     reference_groups,
     sources_per_period,
@@ -67,26 +67,23 @@ from core_modelling.eda.ranking import (
     rank_features,
     select_key_features,
 )
-from core_modelling.eda.report import build_views, eda_warnings, report_sections
+from core_modelling.eda.report import build_views, report_sections
 from core_modelling.eda.slices import slice_shares, slice_tables
+from core_modelling.eda.warnings import eda_warnings
 from core_modelling.environment import EnvironmentConfig, feature_dir
 from core_modelling.ledger import COLUMNS_BY_STAGE, add_columns, create_ledger, save_ledger
 from core_modelling.periods import period_spec
 from core_modelling.reporting.html import render_report
-from core_modelling.sources import HELPER_COLUMNS, KEYS
-from core_modelling.statistics.association import association_table, pairwise_sample
+from core_modelling.statistics.association import association_table
 from core_modelling.statistics.scope import encoding_prior_rows
 from core_modelling.tasks import TASK_SPECS
 
-FRAMEWORK_COLUMNS = [*KEYS, *HELPER_COLUMNS]  # added by the framework; never a stratum
 # The stacked deep-dive tables' columns, so an empty one (no key feature of that kind) keeps its
 # schema within a task; the group tables add the task's summary columns (`_dive_columns`).
 DIVE_COLUMNS = {
     "bins": ["feature", "group"],
     "levels": ["feature", "group"],
     "quartiles": ["feature", "target_class", *BOX_COLUMNS, "skew"],
-    "per_period": ["feature", "period", "rows", "support", "concordance", "se", "insufficient",
-                   "unavailable"],
     "target_quartiles": ["feature", "group", *BOX_COLUMNS, "skew"],
 }  # fmt: skip
 
@@ -100,6 +97,7 @@ def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> 
     start = time.perf_counter()
     resolved = resolve_config(cfg, env)
     check_known_names(resolved, env, use_ledger=False)  # the ledger is what this run renews
+    check_siblings(local_path(feature_dir(env, resolved, "eda")), "eda", {})
     frames = build_frames(resolved, env, spark, "eda")
     _check_frame_names(resolved, frames)
     labels, window_dates = _compared_periods(resolved, frames.log)
@@ -110,11 +108,10 @@ def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> 
     finally:
         rows.unpersist()
     seconds["passes"], start = lap(start)
-    ranking, correlation, prior_rows, extra = _rank(counts, frames, resolved, labels)
+    ranking, correlation, prior_rows, association_seconds = _rank(counts, frames, resolved, labels)
     seconds["statistics"], start = lap(start)
-    min_events, exact = resolved.strata.min_events, resolved.eda.bins is None
     per_period = concordance_per_period(counts["cells"], ranking, resolved.task, labels["window"],
-                                        prior_rows, min_events, exact)  # fmt: skip
+                                        prior_rows, resolved.strata.min_events)  # fmt: skip
     seconds["concordance_per_period"], start = lap(start)
     meta = _stage_meta(resolved, env, frames, counts, ranking, labels)
     tables = _population_tables(frames, resolved, counts, labels, ranking)
@@ -127,7 +124,7 @@ def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> 
     tables["profile"] = value_profile(frames.snapshot, frames.meta["kinds"], ranking,
                                       counts["cells"], meta["snapshot_period"])  # fmt: skip
     keys = list_key_features(ranking).iterrows()
-    dives = [_deep_dive(key, counts, frames, resolved, per_period) for _, key in keys]
+    dives = [_deep_dive(key, counts, frames, resolved) for _, key in keys]
     tables.update(_dive_tables(dives, resolved.task))
     seconds["tables"], start = lap(start)
     ledger = _ledger(frames.meta, ranking)
@@ -135,7 +132,7 @@ def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> 
     headline = headline_numbers(frames.snapshot, tables["target_per_period"], resolved.task)
     meta["headline"] = {name: None if pd.isna(value) else value for name, value in headline.items()}
     meta["timings"] = {"seconds": seconds, "cells": len(counts["cells"]),
-                       "cells_estimate": counts["estimate"], **extra}  # fmt: skip
+                       "association_seconds": association_seconds}  # fmt: skip
     views = build_views(tables, meta, resolved, ledger, show_decisions(cfg, env))
     result = StageResult(tables=tables, ledger=ledger, log=frames.log, meta=meta, paths={},
                          views=views, frame=frames.snapshot, config=resolved)  # fmt: skip
@@ -144,41 +141,34 @@ def run_eda(cfg: UseCaseConfig, env: EnvironmentConfig, spark: SparkSession) -> 
 
 
 def _check_frame_names(resolved: UseCaseConfig, frames: Frames) -> None:
-    """Refuse, once the snapshot exists (requirement 12): a stratum that is no snapshot column or
-    is one the framework adds, a modelling tag (constant on the eligible rows), a numeric stratum
-    with more than `strata.max_levels` distinct values, and a listed key feature that is no
-    supported candidate."""
-    snapshot, kinds, strata = frames.snapshot, frames.meta["kinds"], resolved.strata
-    columns = [column for column in snapshot.columns if column not in FRAMEWORK_COLUMNS]
-    refused = [name for name in strata.variables if name not in columns]
-    if refused:
-        raise ValueError(
-            f"strata.variables names {refused}, which are not snapshot columns or are columns the "
-            f"framework adds (a lineage or unsupported column is dropped; a source column named "
-            f"like a framework column is read as 'source_<name>', e.g. 'source_{refused[0]}'); "
-            f"the snapshot's columns: {columns}. "
-            f"{NAME_FIX}"
-        )
+    """Refuse, once the snapshot exists (requirement 12): a modelling tag as a stratum (constant
+    on the eligible rows), a stratum or a listed key feature that is no supported candidate, and
+    a numeric stratum with more than `strata.max_levels` distinct values."""
+    kinds, strata = frames.meta["kinds"], resolved.strata
     tags = [name for name in strata.variables if name in frames.meta["tags"]]
     if tags:
         raise ValueError(
             f"strata.variables names the modelling tags {tags}, which are 1 on every eligible "
             "row: their two sides are compared under the report's reference groups"
         )
-    numeric = [name for name in strata.variables if is_numeric(snapshot[name], kinds.get(name))]
-    wide = {name: int(snapshot[name].nunique()) for name in numeric}
+    named = {"strata.variables": strata.variables,
+             "eda.key_features.include": resolved.eda.key_features.include}  # fmt: skip
+    for field, names in named.items():
+        unknown = [name for name in names if name not in kinds]
+        if unknown:
+            raise ValueError(
+                f"{field}: {describe_unknown(unknown, list(kinds))}: not supported candidates "
+                "(features.candidates minus the lineage and the unsupported columns). "
+                f"{NAME_FIX}"
+            )
+    numeric = [name for name in strata.variables if kinds[name] == "numeric"]
+    wide = {name: int(frames.snapshot[name].nunique()) for name in numeric}
     wide = {name: count for name, count in wide.items() if count > strata.max_levels}
     if wide:
         raise ValueError(
             f"the numeric strata {wide} have more distinct values than strata.max_levels = "
-            f"{strata.max_levels}: bin it upstream or list the levels"
-        )
-    unknown = sorted(set(resolved.eda.key_features.include) - set(kinds))
-    if unknown:
-        raise ValueError(
-            f"eda.key_features.include names {unknown}, which are not supported candidates "
-            "(features.candidates minus the lineage and the unsupported columns). "
-            f"{NAME_FIX}"
+            f"{strata.max_levels}: raise it, set the column to categorical in features.kinds (its "
+            "most frequent levels are kept), or bin it upstream"
         )
 
 
@@ -206,7 +196,6 @@ def _count_tables(
 ) -> dict:
     """The Spark side over the persisted `rows` (eda.md steps 4–6); every job collects a result
     table, never rows. The dict's keys:
-    - `estimate`: the cell estimate with `eda.bins: null`, else None;
     - `edges` (numeric → interior edges, cut on the snapshot) and `target_edges` (None: binary);
     - `levels` and `over_ceiling`: `window_levels`' two results;
     - `cells`: the counts table, pass 1's rows then the lagged pass's (none in a one-period
@@ -214,21 +203,18 @@ def _count_tables(
     - `client_constant`: one row per feature, `feature, constant_share, clients`;
     - `clients`: `window_clients`' effective sizes.
     """
-    kinds, snapshot, bins = frames.meta["kinds"], frames.snapshot, resolved.eda.bins
-    # The estimate guards exact statistics alone: with bins set the cells are bounded, and its
-    # full scan of `rows` (about a counts pass long) would feed nothing.
-    estimate = estimate_cells(rows, kinds, window) if bins is None else None
-    edges = bin_edges(snapshot, kinds, bins)
+    kinds, snapshot = frames.meta["kinds"], frames.snapshot
+    edges = bin_edges(snapshot, kinds, resolved.eda.bins)
     categoricals = [name for name, kind in kinds.items() if kind == "categorical"]
     levels, over_ceiling = window_levels(rows, categoricals, window)
     known = known_rows(snapshot)["target"].to_numpy(dtype=float)
-    target_edges = TASK_SPECS[resolved.task]["target_bins"](known, exact=bins is None)
+    target_edges = TASK_SPECS[resolved.task]["target_bins"](known)
     args = (rows, edges, levels, over_ceiling, target_edges, window, period_spec(resolved))
     parts = [count_cells(*args)]
     if len(window) > 1:  # a one-period window has no lagged value
         parts.append(count_lagged_cells(*args))
     cells = pd.concat(parts, ignore_index=True)
-    return {"estimate": estimate, "edges": edges, "levels": levels, "over_ceiling": over_ceiling,
+    return {"edges": edges, "levels": levels, "over_ceiling": over_ceiling,
             "target_edges": target_edges, "cells": cells,
             "client_constant": client_constant_shares(rows, [*edges, *levels], window),
             "clients": window_clients(rows, window)}  # fmt: skip
@@ -236,35 +222,28 @@ def _count_tables(
 
 def _rank(
     counts: dict, frames: Frames, resolved: UseCaseConfig, labels: dict
-) -> tuple[pd.DataFrame, pd.DataFrame, float, dict]:
+) -> tuple[pd.DataFrame, pd.DataFrame, float, float]:
     """Four results:
     - the ranking: one row per supported candidate in rank order, `STATISTIC_COLUMNS` plus
       `ranking_value`, `rank`, `key_feature` and `represented_by`;
     - the association table: one row per pair of candidates (`a, b, statistic, method, rows`),
       on a seeded cap of the snapshot's eligible rows;
     - the level encoding's prior rows (`encoding_prior_rows`);
-    - the timing extras: the association's seconds and the numerics' distinct null masks over
-      the rows it reads (what the exact Spearman's cost grows with, T28).
+    - the association's seconds.
     """
     kinds, snapshot, task = frames.meta["kinds"], frames.snapshot, resolved.task
-    cells, window, exact = counts["cells"], labels["window"], resolved.eda.bins is None
-    prior_rows = encoding_prior_rows(cells, task, resolved.strata.min_events, window)
+    cells, window = counts["cells"], labels["window"]
+    prior_rows = encoding_prior_rows(cells, task, window)
     levels = count_levels(snapshot, kinds)
     snapshot_period = frames.meta["snapshot_period"]
     stats = feature_statistics(
-        cells, kinds, task, snapshot_period, window, counts["clients"], prior_rows, levels, exact
+        cells, kinds, task, snapshot_period, window, counts["clients"], prior_rows, levels
     )
-    # The association's own seeded cap, drawn here once, so the null masks are counted on the
-    # rows it reads (its cap is then a no-op) and not on the whole snapshot.
-    eligible = pairwise_sample(snapshot.loc[snapshot["eligible"] == 1, list(kinds)])
     start = time.perf_counter()
-    correlation = association_table(eligible, kinds)
+    correlation = association_table(snapshot.loc[snapshot["eligible"] == 1, list(kinds)], kinds)
     seconds, _ = lap(start)
-    numerics = [name for name, kind in kinds.items() if kind == "numeric"]
-    masks = np.unique(eligible[numerics].isna().to_numpy(), axis=1).shape[1] if numerics else 0
     ranking = select_key_features(rank_features(stats), correlation, resolved.eda.key_features)
-    extra = {"association_seconds": seconds, "numeric_null_masks": int(masks)}
-    return ranking, correlation, prior_rows, extra
+    return ranking, correlation, prior_rows, seconds
 
 
 def _population_tables(
@@ -300,17 +279,12 @@ def _population_tables(
 
 
 def _deep_dive(
-    ranked: pd.Series,
-    counts: dict,
-    frames: Frames,
-    resolved: UseCaseConfig,
-    per_period: pd.DataFrame,
+    ranked: pd.Series, counts: dict, frames: Frames, resolved: UseCaseConfig
 ) -> dict[str, pd.DataFrame]:
     """One key feature's parts of the stacked deep-dive tables, by table name, from its `ranked`
     row of the ranking:
     - `levels` (one row per level) when `dive_group_count` says by level, else `bins` (one row
       per merged group), both `group_table`'s;
-    - `per_period`: its rows of `concordance_per_period`'s table;
     - `quartiles`: a numeric's box per target class;
     - `target_quartiles`: the target's box per group, for a task whose target has a
       distribution.
@@ -322,7 +296,6 @@ def _deep_dive(
     group_count = dive_group_count(kind, ranked["levels"], resolved.strata.max_levels)
     part = "levels" if group_count is None else "bins"
     dive = {part: group_table(snapshot, name, kind, edges, task, base, group_count)}
-    dive["per_period"] = per_period.loc[per_period["feature"] == name].reset_index(drop=True)
     if kind == "numeric":
         dive["quartiles"] = quartiles_by_target(snapshot, name, task)
     if TASK_SPECS[task]["target_distribution"]:

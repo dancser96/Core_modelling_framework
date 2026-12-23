@@ -232,7 +232,7 @@ def test_choosing_the_versions_refuses_before_anything_is_scored(
         ({"from_batch": outcome["scoring_batch_id"].iloc[0]}, "name neither `use_cases`"),
         ({"versions": {card: 2}}, re.escape(f"versions['{card}'] is 2: name a version as text")),
         ({"use_cases": [card, card.upper()]}, rf"names \['{card}'\] more than once, ignoring"),
-        ({"use_cases": ["cc_nothing"]}, "cc_nothing has nothing registered under .*cc_nothing"),
+        ({"use_cases": ["cc_nothing"]}, "cc_nothing has nothing registered .*register a run first"),
     ]
     for arguments, message in refused:
         with pytest.raises(ValueError, match=message):

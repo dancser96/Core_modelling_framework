@@ -220,6 +220,25 @@ def test_compare_with_training_measures_a_matched_share_outside_the_window_range
 
 
 @pytest.mark.parametrize(
+    ("trained", "training", "move"),
+    [
+        ({"2025-01": 0.0, "2025-02": 0.95, "2025-03": 0.96}, [0.95, 0.96], 0.93),
+        ({"2025-01": 0.0, "2025-02": 0.0}, [0.0, 0.0], 0.02),
+    ],
+)
+def test_a_window_period_without_a_source_does_not_widen_its_range(
+    trained: dict[str, float], training: list[float], move: float
+) -> None:
+    """The range is taken over the periods in which the source matched any row, so a fall to 2%
+    shows as a move; a source that matched none in the whole window keeps `[0, 0]`."""
+    batch = {**BATCH, "matched_share": {"accounts": 0.02}}
+    reference = {**REFERENCE, "matched_share": {"accounts": trained}}
+    rows = compare_with_training(batch, {"scoring_reference": reference})
+    (matched,) = [row for row in rows if row["measure"] == "matched_share"]
+    assert matched["training"] == training and matched["move"] == pytest.approx(move)
+
+
+@pytest.mark.parametrize(
     ("section", "name", "value", "message"),
     [
         ("features", "extra", {"null_share": 0.0, "unseen_share": None}, "only the batch"),

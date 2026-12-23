@@ -10,6 +10,7 @@ Permutation importance is `test_permutation.py`'s, the effect features `test_eff
 
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -157,6 +158,42 @@ def test_the_partial_dependence_of_an_ignored_feature_is_flat(tmp_path: Path) ->
     channel = table[table["feature"] == "channel"]
     assert channel["value"].isna().all() and set(channel["level"]) <= {"branch", "online", "phone"}
     assert table.loc[table["curve"] == "ice", "row"].nunique() == explain.ICE_ROWS
+
+
+def test_the_explanations_run_on_the_thread_count_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The contributions and every partial dependence scoring take the environment file's
+    `threads`, never every core of a shared machine."""
+    bundle, seen = _bundle(tmp_path), []
+    sample = _sample(bundle)
+    family = FAMILIES["lgbm"]
+
+    def contributions(booster: object, X: pd.DataFrame, threads: int | None) -> np.ndarray:
+        """The family's own, keeping the thread count."""
+        seen.append(threads)
+        return family.contributions(booster, X, threads)
+
+    def score(bundle: Bundle, frame: pd.DataFrame, threads: int | None) -> pd.DataFrame:
+        """The real `score_frame`, keeping the thread count."""
+        seen.append(threads)
+        return score_frame(bundle, frame, threads)
+
+    replaced = SimpleNamespace(**{**vars(family), "contributions": contributions})
+    monkeypatch.setitem(FAMILIES, "lgbm", replaced)
+    monkeypatch.setattr(explain, "score_frame", score)
+    compute_contributions(bundle, sample, 2)
+    partial_dependence(bundle, sample, ["income", "channel"], 2)
+    assert seen == [2, 2, 2]
+
+
+def test_a_numeric_grid_leaves_out_the_extremes_but_never_a_rare_flags_second_value() -> None:
+    """The grid ends at the 1st and 99th percentile; a flag set on 0.5% of the rows has one value
+    between them and keeps both of its values."""
+    amounts = pd.Series([*range(1000), 1e6])
+    grid = explain._grid(amounts, True, "amount")
+    assert (grid[0], grid[-1]) == (10.0, 990.0)
+    assert explain._grid(pd.Series([0.0] * 199 + [1.0]), True, "flag") == [0.0, 1.0]
 
 
 def test_the_partial_dependence_of_a_feature_the_bundle_lacks_is_refused(tmp_path: Path) -> None:

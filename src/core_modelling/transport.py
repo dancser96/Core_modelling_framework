@@ -11,8 +11,8 @@ writer only: a root several people write to must be on HDFS. The disk is how the
 
 Every function takes the session and plain text paths; a path goes through `spark_path`, so one
 without a scheme is the workspace's disk. An exclusive refusal raises `FileExistsError`, a
-missing file `FileNotFoundError`, anything else `OSError`; each message opens with the Java
-exception's class and message, which inside the bank names the user, the access and the folder.
+missing file `FileNotFoundError`, anything else `OSError`; an error Java raised opens with its
+class and message, which inside the bank names the user, the access and the folder.
 
 The version store and the scoring batches publish alike: a staging folder of the call's own beside
 the target, then `move_into_place`, the exclusive rename. There a taken name is a

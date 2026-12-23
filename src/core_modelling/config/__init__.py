@@ -1,8 +1,8 @@
 """The config spine: load a use-case YAML into a validated `UseCaseConfig`.
 
-Load = read YAML → `migrate` → refuse what only a replay writes → `apply_level_defaults` →
-validate, which fills the nulls the task decides (`schema.TASK_CHOICES`). The audit log's
-replay (`replay.py`) runs later, in `resolve_config` (`audit_log.py`), on the loaded config.
+Load = read YAML → `migrate` → refuse what only a replay writes → validate, which fills the
+nulls the task decides (`schema.TASK_CHOICES`). The audit log's replay (`replay.py`) runs later, in
+`resolve_config` (`audit_log.py`), on the loaded config.
 """
 
 from pathlib import Path
@@ -10,7 +10,6 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from core_modelling.config.levels import apply_level_defaults
 from core_modelling.config.migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS, migrate
 from core_modelling.config.schema import UseCaseConfig
 
@@ -39,7 +38,7 @@ def _refuse_replay_fields(raw: dict, path: str | Path) -> None:
 
 
 def load_config(path: str | Path) -> UseCaseConfig:
-    """Read, migrate, level-resolve and validate one use-case config file; a YAML or schema error
+    """Read, migrate and validate one use-case config file; a YAML or schema error
     names the file."""
     try:
         raw = yaml.safe_load(Path(path).read_text())
@@ -50,6 +49,6 @@ def load_config(path: str | Path) -> UseCaseConfig:
     raw = migrate(raw, MIGRATIONS, CURRENT_SCHEMA_VERSION, "config")
     _refuse_replay_fields(raw, path)
     try:
-        return UseCaseConfig.model_validate(apply_level_defaults(raw))
+        return UseCaseConfig.model_validate(raw)
     except ValidationError as exc:
         raise ValueError(f"config {path}: {exc}") from exc

@@ -16,6 +16,8 @@ and what `numpy.digitize(values, edges)` returns. A singleton bin for `v` is `[v
 `next = np.nextafter(v, np.inf)`, so the edges alone say which bins are singletons.
 """
 
+from decimal import Decimal
+
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -65,7 +67,7 @@ def bin_labels(edges: np.ndarray) -> list[str]:
     """One label per bin, `len(edges) + 1` of them in bin order: `< e_1`, `[e_i, e_{i+1})` and
     `≥ e_m`; a singleton reads `= v` and the bin above it `(v, e)` or `> v` (`range_label`)."""
     edges = np.asarray(edges, dtype=float)
-    closes, text = _edge_text(edges)  # formatted once: `eda.bins: null` can mean many edges
+    closes, text = _edge_text(edges)  # formatted once, not per bin
     return [_range_text(closes, text, i, i) for i in range(edges.size + 1)]
 
 
@@ -207,15 +209,18 @@ def psi(expected_shares: np.ndarray, actual_shares: np.ndarray) -> float:
 
 
 # EDA's snapshot tables and the model's encoder both name a level by this text, and the encoder
-# stores it (its `schema_version` 1), so changing the rule changes every code's meaning: bump
-# the encoder's version with it.
+# stores it, so changing the rule changes every code's meaning: from release 1.0 bump the
+# encoder's `schema_version` with it.
 def level_text(value: object) -> str:
     """A categorical value's level text, as Spark's cast to string gives it for a boolean and an
-    integer: a boolean lower case, an integral float without `.0` (pandas holds an integer
-    column with nulls as floats), anything else its `str`."""
+    integer: a boolean lower case, an integral float or decimal without its decimals (pandas
+    holds an integer column with nulls as floats; `3.00` and `3` are one level), anything else its
+    `str`. `eda/counts._level` is the same rule in Spark."""
     if isinstance(value, bool | np.bool_):
         return str(value).lower()
     if isinstance(value, float | np.floating) and float(value).is_integer():
+        return str(int(value))
+    if isinstance(value, Decimal) and value == int(value):
         return str(int(value))
     return str(value)
 

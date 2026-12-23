@@ -4,8 +4,7 @@ The unit's standard way to build, ship and maintain models. It is a versioned Py
 driven by one config file per use case, and you use it through guided notebooks, a CLI and a
 Python API. It replaces the bespoke project of two to four months per use case: a registered
 candidate takes days to a few weeks of DS effort, and production follows through the
-change-request calendar. Package: `core_modelling`. The framework is domain-agnostic, and the
-repo name `retail.core_modelling` may change.
+change-request calendar. It is domain-agnostic: retail, SME and corporate are configuration.
 
 Why it exists, and what it changes: [project context](docs/context/project.md).
 
@@ -39,7 +38,7 @@ Which doc covers which stage: [stage map](docs/README.md#2-stages--components).
 - **Guided notebooks**, one per stage, for interactive work and for learning how things work.
   `init` starts a use case in a folder of its own, with the config template and the notebooks:
   ```bash
-  python -m core_modelling init <folder> --config <use_case>
+  python -m core_modelling init <folder> --config <use_case> --entity <entity>
   ```
 - **The CLI**, for the same steps without a notebook:
   ```bash
@@ -59,7 +58,8 @@ the interfaces: [run modes](docs/components/run_modes.md).
 ## What keeps it trustworthy
 
 - **One config and its decision audit log per use case.** The config holds the intent; every
-  later decision is an entry ([config](docs/components/config.md#decision-audit-log-d-125)).
+  later decision is an entry ([config](docs/components/config.md),
+  [audit log](docs/components/audit_log.md)).
 - **Identities.** Hashes tie every artifact and score to its config, data definition and code
   version ([identities](docs/guides/identities.md)).
 - **Honest splits.** Train and test are split by client, and the model is judged out of time on
@@ -77,34 +77,34 @@ the interfaces: [run modes](docs/components/run_modes.md).
 
 - **The data-analysis report:** the EDA and Feature Checks reports, with the feature ledger.
 - **The model results report:** metrics per period and segment against the declared baselines.
-- **The model card:** the model's facts as JSON, a tables-only HTML and a one-page card.
+- **The model card:** the model's facts as JSON and as one printable page.
 - **A registered version:** an immutable, hashed version of the use case under the shared root.
 - **The scores table:** scoring batches in long format, each traceable to its version and config.
 
 ## Start here
 
-- New machine: [Windows 11 / WSL2](docs/guides/setup_windows_wsl2.md) or
-  [macOS](docs/guides/setup_macos.md).
-- A first use case inside the bank: [getting started](docs/guides/getting_started.md).
-- Reading order for the docs: [docs guide](docs/README.md); vocabulary:
-  [glossary](docs/glossary.md).
+**Using it inside the bank**
+- Your first use case: [getting started](docs/guides/getting_started.md). Moving a zip in:
+  [the move into the bank](docs/guides/bank_move.md).
+- How something behaves, and why: the questions and answers on
+  [EDA and Feature Checks](docs/guides/eda_fc_faq.md),
+  [Training and Evaluation](docs/guides/modelling_faq.md) and
+  [the environment, `register` and inference](docs/guides/bank_build_faq.md).
+- What each hash covers and what a change reruns: [identities](docs/guides/identities.md).
+- What a term means: [glossary](docs/glossary.md).
 
-For contributors:
+**Building it**
+- New machine: [macOS](docs/guides/setup_macos.md) or
+  [Windows 11 / WSL2](docs/guides/setup_windows_wsl2.md), then:
+  ```bash
+  python3.11 -m venv .venv && source .venv/bin/activate
+  pip install -r requirements-dev.txt
+  pytest
+  ```
 - Rules for code and docs: [CLAUDE.md](CLAUDE.md). They apply to humans too.
-- What's next and what's undecided: [roadmap](docs/roadmap.md). Why things are the way they
-  are: [decisions](docs/decisions.md).
+- Which doc owns what, in reading order: [docs guide](docs/README.md).
+- Where things stand: [UPDATES](docs/UPDATES.md). What is next and undecided:
+  [roadmap](docs/roadmap.md). Why things are the way they are: [decisions](docs/decisions.md).
 - How we work with Claude Code: [workflow](docs/guides/claude_code_workflow.md) and
   [skills & agents](docs/guides/skills_and_agents.md).
-- For the sync with the Lead DS: [sync page](worknotes/sync.md).
-
-## Quick start (after machine setup)
-```bash
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-pytest
-```
-
-## Status
-
-Where things stand: [UPDATES](docs/UPDATES.md). The crunch implementation is in
-`legacy/propensity_crunch/` (reference only).
+- For the sync with the Lead DS (outside only, not in the zip): [sync page](worknotes/sync.md).

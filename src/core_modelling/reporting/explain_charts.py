@@ -24,12 +24,12 @@ from core_modelling.reporting.charts import NULL_LABEL, apply_theme
 from core_modelling.reporting.formats import plain_number
 from core_modelling.reporting.model_charts import part_colour
 from core_modelling.reporting.theme import THEME
-from core_modelling.statistics.intervals import t_interval
 from core_modelling.statistics.score_cells import PARTS
 
 ROW_CAP = 1500  # rows the beeswarm and the dependence scatter draw per feature (requirement 5)
 SEED = 0  # the dependence scatter's sample and jitter
 SWARM_HEIGHT = 0.42  # half the height of a beeswarm row, in rows
+SWARM_BINS = 100  # x bins whose points stack in a beeswarm row
 MARKER_SIZE = 5
 # A hover number in d3's decimal notation (`r`, never an exponent) to four significant digits with
 # thousands separators and no trailing zeros: `plain_number`'s digits up to 9,999, where it keeps
@@ -37,21 +37,22 @@ MARKER_SIZE = 5
 HOVER_FORMAT = ",.4~r"
 BAR_TEXT_SIZE = 9  # the numbers on the effect charts' bars: one size, never scaled per bar
 EFFECT_AXIS_TITLE_SIZE = 10  # the effect charts' x titles: below the panel titles' size (14)
-MIN_GROUP_ROWS = 20  # sample rows below which a group's mean contribution is greyed
-# The importance bars' parts when `compare` is given, coloured as the model charts colour theirs
-PART_NAMES = (PARTS[0], "train, out of fold")
-PART_ORDER = [*PARTS, PART_NAMES[1]]
+BAR_FEATURES = 15  # the features `importance_bar` draws; the rest share one bar
+WATERFALL_FEATURES = 9  # the contributions a waterfall draws; the rest share one bar
+# Training's sample, a part of its own beside the model charts' and coloured after them
+TRAIN_PART = "train, out of fold"
+PART_ORDER = [*PARTS, TRAIN_PART]
 # `importance_losses`' two kinds: the column, its legend label and the part whose colour it takes
 LOSS_KINDS = {"shuffled": ("shuffled (test)", PARTS[0]),
-              "dropped": ("dropped and refitted (train, out of fold)", PART_NAMES[1])}  # fmt: skip
+              "dropped": ("dropped and refitted (train, out of fold)", TRAIN_PART)}  # fmt: skip
 LIFT_COLUMNS = ["group", "lift", "lift_low", "lift_high", "support", "insufficient"]
-# `effect_chart`'s mean-contribution columns, by `group_means`' names for them
+# `effect_chart`'s mean-contribution columns, by `effects.group_means`' names for them
 MEAN_COLUMNS = {"mean_contribution": "estimate", "mean_low": "low", "mean_high": "high",
                 "sample_rows": "support", "sample_insufficient": "insufficient"}  # fmt: skip
 
 
 def _check_contributions(
-    contributions: pd.DataFrame | pd.Series, *others: pd.DataFrame | pd.Series | None
+    contributions: pd.DataFrame | pd.Series, *others: pd.DataFrame | pd.Series
 ) -> None:
     """Fail unless the contributions hold a value and no null, and every other frame or series
     carries their labels (the index, and the columns of a frame), in order."""
@@ -60,15 +61,13 @@ def _check_contributions(
     if contributions.isna().to_numpy().any():
         raise ValueError("explanation charts: a contribution is null; a model's never is")
     for other in others:
-        if other is None:
-            continue
         same = other.index.equals(contributions.index)
         if isinstance(other, pd.DataFrame):
             same = same and other.columns.equals(contributions.columns)
         if not same:
             raise ValueError(
-                "explanation charts: the values (or colour) must carry the contributions' row "
-                "and feature labels, in the same order"
+                "explanation charts: the values must carry the contributions' row and feature "
+                "labels, in the same order"
             )
 
 
@@ -171,37 +170,38 @@ def _hover_values(by: pd.Series) -> tuple[np.ndarray, str]:
 
 
 def importance_bar(
-    contributions: pd.DataFrame, compare: pd.DataFrame | None = None, top: int = 15
+    contributions: pd.DataFrame, compare: pd.DataFrame | None = None, part: str = PARTS[0]
 ) -> go.Figure:
     """Each feature's share of the mean absolute contribution (its mean |contribution| over every
-    row, divided by the sum across the frame's features), the `top` largest first and the rest's
-    share in one bar; `compare` (train out of fold beside test, the same features) as a second
-    bar per feature, its shares from its own frame so the two compare, in the main frame's
-    order. Receives one row per sampled row and one column per feature."""
+    row, divided by the sum across the frame's features), the `BAR_FEATURES` largest first and
+    the rest's share in one bar, in the colour of the `part` the rows come from (`PART_ORDER`);
+    `compare` (train out of fold beside test, the same features) as a second bar per feature,
+    its shares from its own frame so the two compare, in the main frame's order. Receives one
+    row per sampled row and one column per feature."""
     _check_contributions(contributions)
-    parts = [(contributions, "the contributions hold")]
+    parts = [(contributions, part, "the contributions hold")]
     if compare is not None:
         _check_contributions(compare)
         if set(compare.columns) != set(contributions.columns):
             raise ValueError("importance_bar: compare must hold the same features")
-        parts.append((compare, "compare holds"))
+        parts.append((compare, TRAIN_PART, "compare holds"))
     ranked = _ranked(contributions)
-    shown, others = list(ranked[:top]), list(ranked[top:])
+    shown, others = list(ranked[:BAR_FEATURES]), list(ranked[BAR_FEATURES:])
     labels = shown + ([f"Sum of {len(others)} other features"] if others else [])
     fig, highest = go.Figure(), 0.0
-    for (frame, which), name in zip(parts, PART_NAMES[: len(parts)], strict=True):
+    for frame, name, which in parts:
         mean = frame.abs().mean()
         if mean.sum() == 0:  # the shares would be 0 / 0
             raise ValueError(f"importance_bar: {which} only zero contributions")
         share = mean / mean.sum()
-        part = f" ({name})" if compare is not None else ""  # a lone sample is not named
+        suffix = f" ({name})" if compare is not None else ""  # a lone sample is not named
         heights = [*share[shown]] + ([share[others].sum()] if others else [])
         highest = max(highest, *heights)
         fig.add_trace(go.Bar(
-            x=heights, y=labels, orientation="h", name=name if part else None,
+            x=heights, y=labels, orientation="h", name=name if suffix else None,
             marker_color=part_colour(name, PART_ORDER),
             text=[f"{h:.1%}" for h in heights], textposition="outside", cliponaxis=False,
-            hovertemplate=f"%{{y}}: %{{x:.1%}}{part}<extra></extra>",
+            hovertemplate=f"%{{y}}: %{{x:.1%}}{suffix}<extra></extra>",
         ))  # fmt: skip
     height = 26 * len(labels) * len(parts) + 140
     x_title = "Share of the mean |contribution| to the margin"
@@ -213,7 +213,7 @@ def importance_bar(
 
 
 def importance_losses(table: pd.DataFrame, title: str, unit: str) -> go.Figure:
-    """Per unit (a feature or a family of features, named `unit` on the y axis), the rise of
+    """Per unit (a feature or a redundancy cluster, named `unit` on the y axis), the rise of
     the loss when it is shuffled (on test) and when it is dropped and the model refitted
     (train, out of fold), each a share of its own base loss with ± one standard deviation,
     around a zero line. Receives one row per unit in the order drawn from the top: `name` and
@@ -247,10 +247,10 @@ def importance_losses(table: pd.DataFrame, title: str, unit: str) -> go.Figure:
     return fig
 
 
-def _swarm_offsets(x: np.ndarray, rng: np.random.Generator, bins: int = 100) -> np.ndarray:
-    """Vertical offsets in (-1, 1) for one beeswarm row: points sharing one of `bins` x bins
-    stack alternately above and below the row's centre, in random order within the bin."""
-    place = np.round(bins * (x - x.min()) / (x.max() - x.min() + 1e-8)).astype(int)
+def _swarm_offsets(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Vertical offsets in (-1, 1) for one beeswarm row: points sharing one of `SWARM_BINS`
+    x bins stack alternately above and below the row's centre, in random order within the bin."""
+    place = np.round(SWARM_BINS * (x - x.min()) / (x.max() - x.min() + 1e-8)).astype(int)
     order = np.lexsort((rng.random(len(x)), place))  # by bin, random within the bin
     starts = np.r_[0, np.flatnonzero(np.diff(place[order])) + 1]
     layer = np.arange(len(x)) - np.repeat(starts, np.diff(np.r_[starts, len(x)]))
@@ -296,14 +296,12 @@ def beeswarm(
     return fig
 
 
-def _waterfall_steps(
-    contributions: pd.Series, values: pd.Series, shown: int
-) -> tuple[np.ndarray, list[str]]:
+def _waterfall_steps(contributions: pd.Series, values: pd.Series) -> tuple[np.ndarray, list[str]]:
     """The waterfall's steps from the bottom up, with their labels: the rest summed as `n other
-    features` first (when any), then the `shown` largest contributions by size, smallest first,
-    each labelled `feature = value`."""
+    features` first (when any), then the `WATERFALL_FEATURES` largest contributions by size,
+    smallest first, each labelled `feature = value`."""
     order = contributions.abs().sort_values(ascending=False, kind="stable").index
-    largest, rest = list(order[:shown])[::-1], list(order[shown:])
+    largest, rest = list(order[:WATERFALL_FEATURES])[::-1], list(order[WATERFALL_FEATURES:])
     steps = [float(contributions[feature]) for feature in largest]
     labels = [f"{feature} = {_format_value(values[feature])}" for feature in largest]
     if rest:
@@ -330,12 +328,10 @@ def _waterfall_extent(
     return start, end, low - pad, high + pad
 
 
-def waterfall_width(
-    contributions: pd.Series, base: float, values: pd.Series, shown: int = 9
-) -> float:
+def waterfall_width(contributions: pd.Series, base: float, values: pd.Series) -> float:
     """The length of the x range `waterfall` needs for one row; the largest of several rows is
     the `width` that gives them one scale."""
-    steps, _ = _waterfall_steps(contributions, values, shown)
+    steps, _ = _waterfall_steps(contributions, values)
     _, _, low, high = _waterfall_extent(steps, base)
     return float(high - low)
 
@@ -344,16 +340,15 @@ def waterfall(
     contributions: pd.Series,
     base: float,
     values: pd.Series,
-    shown: int = 9,
     width: float | None = None,
 ) -> go.Figure:
-    """One row's walk from the base value to its margin: the `shown` largest contributions and
-    the rest as one bar, each starting where the one below ends. Receives one row: a
-    contribution and a raw value per feature, both indexed by feature. The x range is the one
-    the bars need, or, with `width` (at least `waterfall_width`), that length placed around
+    """One row's walk from the base value to its margin: the `WATERFALL_FEATURES` largest
+    contributions and the rest as one bar, each starting where the one below ends. Receives one
+    row: a contribution and a raw value per feature, both indexed by feature. The x range is the
+    one the bars need, or, with `width` (at least `waterfall_width`), that length placed around
     them, so several waterfalls share one scale."""
     _check_contributions(contributions, values)
-    steps, labels = _waterfall_steps(contributions, values, shown)
+    steps, labels = _waterfall_steps(contributions, values)
     start, end, low, high = _waterfall_extent(steps, base)
     y = np.arange(len(steps))
     if width is not None:
@@ -403,11 +398,12 @@ def _value_positions(values: pd.Series) -> tuple[np.ndarray, list[str] | None]:
     return np.where(codes < 0, np.nan, codes), list(counts.index)
 
 
-def _scatter(contributions: pd.Series, values: pd.Series, colour: pd.Series | None) -> go.Figure:
-    """`dependence`'s scatter: the contribution against the value for at most
-    `ROW_CAP` seeded rows, a level jittered around its position, a missing value in a `null`
-    strip on the left (drawn only when a sampled value is missing); coloured by `colour` when
-    given."""
+def dependence(contributions: pd.Series, values: pd.Series) -> go.Figure:
+    """A feature's contribution against its raw value, for at most `ROW_CAP` seeded rows: a level
+    jittered around its position, a missing value in a `null` strip on the left (drawn only when
+    a sampled value is missing). Receives one row per sampled row, both series on the same
+    index."""
+    _check_contributions(contributions, values)
     name, rng = str(values.name), np.random.default_rng(SEED)
     rows = _sample_rows(len(contributions), ROW_CAP, SEED)
     positions, levels = _value_positions(values)
@@ -419,13 +415,10 @@ def _scatter(contributions: pd.Series, values: pd.Series, colour: pd.Series | No
     known = f"{name} = %{{x:{HOVER_FORMAT}}}<br>" if levels is None else ""  # a level: its tick
     hovers = {"x": f"{known}contribution %{{y:.3f}}",
               "x2": f"{name} = {NULL_LABEL}<br>contribution %{{y:.3f}}"}  # fmt: skip
-    scale_title = "" if colour is None else str(colour.name)
-    fig, scale = go.Figure(), False
+    fig = go.Figure()
     for axis, mask in (("x", ~missing), ("x2", missing)):
-        part = None if colour is None else colour.iloc[rows[mask]]
         where = x[mask] if axis == "x" else strip[mask]
-        scale |= _add_points(fig, where, y[mask], part, hovers[axis], scale_title, not scale,
-                             {"xaxis": axis})  # fmt: skip
+        _add_points(fig, where, y[mask], None, hovers[axis], "", False, {"xaxis": axis})
     axis = {"showgrid": False, "ticks": "outside"}
     if levels is not None:
         axis |= {"tickvals": list(range(len(levels))), "ticktext": levels,
@@ -442,34 +435,14 @@ def _scatter(contributions: pd.Series, values: pd.Series, colour: pd.Series | No
                                   "showgrid": False})  # fmt: skip
     fig.add_shape(type="line", xref="paper", x0=left, x1=1, yref="y", y0=0, y1=0,
                   line={"color": THEME["muted"], "dash": "dot", "width": 1})  # fmt: skip
-    title = f"Dependence: {name}" + ("" if colour is None else f", coloured by {colour.name}")
-    apply_theme(fig, title, "", "", 460)
+    apply_theme(fig, f"Dependence: {name}", "", "", 460)
     fig.update_layout(xaxis_title_text=name, yaxis_title_text="Contribution to the margin")
     return fig
 
 
-def group_means(contributions: pd.Series, groups: pd.Series, order: list[str]) -> pd.DataFrame:
-    """The mean contribution per group with its 95% t interval, one row per group of `order`
-    (a group without a sampled row keeps its row, empty): `group, estimate, low, high, support`
-    (the sampled rows) and `insufficient` below `MIN_GROUP_ROWS`. Receives one row per sampled
-    row, `groups` holding each row's group label."""
-    by = contributions.groupby(groups.to_numpy())
-    table = pd.DataFrame({"estimate": by.mean(), "sd": by.std(), "support": by.size()})
-    table = table.reindex(order).rename_axis("group").reset_index()
-    table["support"] = table["support"].fillna(0)
-    table[["low", "high"]] = np.nan
-    known = table["support"] >= 2
-    if known.any():
-        low, high = t_interval(table.loc[known, "estimate"], table.loc[known, "sd"],
-                               table.loc[known, "support"])  # fmt: skip
-        table.loc[known, "low"], table.loc[known, "high"] = low, high
-    table["insufficient"] = table["support"] < MIN_GROUP_ROWS
-    return table
-
-
 def effect_chart(table: pd.DataFrame, events_noun: str) -> go.Figure:
     """One feature's mean contribution per group with its interval (a group under
-    `MIN_GROUP_ROWS` sample rows greyed) beside EDA's lift by the same groups, two panels.
+    `effects.MIN_GROUP_ROWS` sample rows greyed) beside EDA's lift by the same groups, two panels.
     Receives one row per group in group order: `feature`, `MEAN_COLUMNS` and `LIFT_COLUMNS`,
     the lift's interval in lift units (Evaluation's effects table, one feature's rows). The
     numbers on the bars are `BAR_TEXT_SIZE` and named on the x axes: the left's the group's
@@ -500,16 +473,6 @@ def effect_chart(table: pd.DataFrame, events_noun: str) -> go.Figure:
     return fig
 
 
-def dependence(
-    contributions: pd.Series, values: pd.Series, colour: pd.Series | None = None
-) -> go.Figure:
-    """A feature's contribution against its raw value: a scatter of at most `ROW_CAP` seeded
-    rows, coloured by a second feature's values `colour` when given. Receives one row per
-    sampled row, the series on the same index."""
-    _check_contributions(contributions, values, colour)
-    return _scatter(contributions, values, colour)
-
-
 def _pdp_and_ice(table: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
     """One feature's partial dependence rows in grid order and its ICE scores as an array of
     one row per ICE row and one column per grid point; fails unless the table holds one
@@ -524,12 +487,23 @@ def _pdp_and_ice(table: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
     return pdp, ice.reindex(columns=pdp["point"]).to_numpy(dtype=float)
 
 
+def _score_range(pdp: np.ndarray, ice: np.ndarray) -> list[float]:
+    """The y range of the partial dependence chart: the mean line and the ICE scores' 5th to 95th
+    percentile, padded, so the few most extreme rows run off it instead of flattening the mean;
+    from 0 when the pad alone would go below it."""
+    span = charts.axis_range(np.r_[pdp, np.percentile(ice, [5, 95])], None, from_zero=False)
+    if min(pdp.min(), ice.min()) >= 0:
+        span[0] = max(span[0], 0.0)
+    return span
+
+
 def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure:
     """Partial dependence over the ICE lines of one feature: the mean score over the sample at
     each grid point as one line, each ICE row's scores as a thin muted line beneath it; a
     categorical (its `level` set) as points per level in grid order. `y_format` is the score's
-    d3 format (the task's `axis_format`). Receives `partial_dependence`'s long rows of one
-    feature: `feature, curve, row, point, value, level, score`."""
+    d3 format (the task's `axis_format`); the y axis is `_score_range`'s. Receives
+    `partial_dependence`'s long rows of one feature: `feature, curve, row, point, value, level,
+    score`."""
     pdp, ice = _pdp_and_ice(table)
     name, categorical = str(pdp["feature"].iloc[0]), bool(pdp["level"].notna().any())
     grid = pdp["level"].astype(str) if categorical else pdp["value"].astype(float)
@@ -551,10 +525,9 @@ def pdp_ice_chart(table: pd.DataFrame, y_format: str | None = None) -> go.Figure
         marker={"color": THEME["accent"], "size": 10 if categorical else 6},
         hovertemplate=f"mean {hover}",
     ))  # fmt: skip
-    scores = np.r_[ice.ravel(), pdp["score"].to_numpy(dtype=float)]
     apply_theme(fig, f"Partial dependence and ICE: {name}", name, "Score", 420)
-    fig.update_yaxes(range=charts.axis_range(scores, None, from_zero=False), tickformat=y_format,
-                     showgrid=False, ticks="outside")  # fmt: skip
+    fig.update_yaxes(range=_score_range(pdp["score"].to_numpy(dtype=float), ice),
+                     tickformat=y_format, showgrid=False, ticks="outside")  # fmt: skip
     axis = {"type": "category", "categoryorder": "array", "categoryarray": list(grid)}
     fig.update_xaxes(showgrid=False, ticks="outside", **(axis if categorical else {}))
     return fig

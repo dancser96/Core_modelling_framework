@@ -1,12 +1,13 @@
 """The finding table as plain data (docs/components/feature_checks.md "The finding table").
 
-Every finding a step can raise, by its full name `<step>.<finding>` (the name the audit log's
-`flag` entries, the `keep` entries' `findings` and the ledger's `flags` and `notes` carry), in the
-steps' run order: its kind, a flag ("should not enter a model as it is": it holds the feature out
+Every finding a step can raise, by its full name `<step>.<finding>` (the name `feature_checks.json`,
+the `keep` entries' `findings` and the ledger's `flags` and `notes` carry), in the steps' run
+order: its kind, a flag ("should not enter a model as it is": it holds the feature out
 of training until a person keeps or excludes it, D-134) or a note ("look at this": it never
 affects training), its one-line text and its `measure`, the name of the statistic its `value`
 holds (the held features' `flag_values` key). The text names no threshold, since a threshold is
-a config leaf the run states in the findings' `threshold` column; it is a `flag` entry's reason.
+a config leaf the run states in the findings' `threshold` column. `COLUMN_FACTS` are the flags
+that leave little to decide.
 A step's findings are rows of `FINDING_COLUMNS`: `finding` the full name, `value` the feature's
 statistic, `threshold` the parameter it was compared with, `detail` what the row adds to the
 text ('' when nothing), such as a rare value's bin or a pair's partners. The row builders a step
@@ -20,6 +21,9 @@ import pandas as pd
 FINDING_COLUMNS = ["feature", "step", "finding", "kind", "value", "threshold", "text", "detail"]
 UNAVAILABLE_COLUMNS = ["feature", "finding", "reason"]
 STEP_ORDER = ["quality", "leakage", "time_alignment", "stability", "redundancy"]
+# The flags that state a plain fact about a column; every other one is a suspicion to look into.
+COLUMN_FACTS = {"quality.all_null", "quality.constant", "quality.high_missing",
+                "quality.near_constant"}  # fmt: skip
 REDUNDANT = "Near-duplicates; the cluster table shows which carries the signal."
 
 FINDINGS: dict[str, dict[str, str]] = {

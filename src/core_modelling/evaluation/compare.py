@@ -37,7 +37,12 @@ from core_modelling.config.audit_log import read_resolved_config
 from core_modelling.config.identities import data_definition_hash, short
 from core_modelling.config.schema import split_budget
 from core_modelling.environment import EnvironmentConfig, models_dir, spark_path
-from core_modelling.evaluation.metrics.cells import score_cells, score_edges, scorer_loss
+from core_modelling.evaluation.metrics.cells import (
+    score_cells,
+    score_edges,
+    scorer_loss,
+    target_edges,
+)
 from core_modelling.evaluation.metrics.scores import SCORES_FOLDER
 from core_modelling.evaluation.metrics.tables import (
     SUPPORT,
@@ -85,7 +90,8 @@ def compare_runs(
     (`SIDE_COLUMNS` and `use`, `REPORTED_ONLY`: the validation part and its test-split clients,
     with no difference), `features` and `importance` (`_feature_changes`) and `budgets`
     (`_budgets`). Each run's cells carry the row loss of its own objective (`scorer_loss`).
-    Spark runs one aggregate for the rows, then a quantile sketch and one aggregate per run;
+    Spark runs one aggregate for the rows, one quantile sketch of a regression's target, then a
+    quantile sketch of the score and one aggregate per run;
     nothing is collected but counts and cells.
     """
     records = _check_runs(cfg, env, run_a, run_b)
@@ -134,7 +140,7 @@ def _check_runs(
     named = dict(zip(RUNS, (run_a, run_b), strict=True))
     records = {role: read_run(env, cfg, run) for role, run in named.items()}
     for record in records.values():  # first: an older run's files fail this version's reads
-        check_trained_by(record, "compared")
+        check_trained_by(record["run_id"], record["framework_version"], "compared")
     runs = {role: record["run_id"] for role, record in records.items()}
     other = [runs[role] for role in RUNS if records[role]["entity"] != cfg.entity]
     if other:
@@ -241,18 +247,19 @@ def _run_cells(
     shared: DataFrame, cfg: UseCaseConfig, losses: dict[str, str | None], same: bool
 ) -> dict[str, dict]:
     """Each role's cells per part (`tables.part_cells`) on the shared rows, as Evaluation sums
-    them: the run's own bins (`score_edges` of `score_<role>`), then its `split` cells with its
-    own row loss (`losses`). With `same` (every shared row scored alike, one loss), `b` takes
-    `a`'s cells and Spark runs for `a` alone."""
+    them: the run's own score bins (`score_edges` of `score_<role>`) and one set of target bins
+    (`target_edges`), then its `split` cells with its own row loss (`losses`). With `same` (every
+    shared row scored alike, one loss), `b` takes `a`'s cells and Spark runs for `a` alone."""
     cells: dict[str, dict] = {}
+    target = target_edges(shared, cfg)
     for role in RUNS:
         if role == "b" and same:
             cells[role] = cells["a"]
             continue
         column = f"score_{role}"
-        edges = score_edges(shared, cfg, column)
+        edges = score_edges(shared, cfg, target, column)
         split = score_cells(shared, cfg, ["split"], edges, loss=losses[role], column=column)
-        cells[role] = part_cells({"all": pool_cells(split, "split"), "split": split})
+        cells[role] = part_cells({"all": pool_cells(split), "split": split})
     return cells
 
 
@@ -457,11 +464,10 @@ def _budgets(
     folder as `open_run_folder` read it and the config it was trained with (`trained`).
 
     One row per run and family, in the run's order: `run`, `family`, `chosen` (the family the
-    run kept), `budget_trials` (`split_budget` of the run's resolved config), `budget_seconds`
-    (`training.time_budget_s`, each family's; null without one), `trials` and `seconds` (what
-    the search spent, `training.json`'s `search`), then `test_<metric>` per headline metric
-    (`headline_names`, as the cells name them): the run's value in `metrics`, the test part's
-    side-by-side table.
+    run kept), `budget_trials` (`split_budget` of the run's resolved config), `trials` and
+    `seconds` (what the search spent, `training.json`'s `search`), then `test_<metric>` per
+    headline metric (`headline_names`, as the cells name them): the run's value in `metrics`,
+    the test part's side-by-side table.
     """
     values = metrics.set_index("metric")
     headline = [metric_key(cfg, name) for name in headline_names(cfg)]
@@ -473,7 +479,6 @@ def _budgets(
             "run": read.run["run_id"], "family": search["family"],
             "chosen": search["family"] == training["best"]["family"],
             "budget_trials": search["family"].map(split_budget(resolved)),
-            "budget_seconds": resolved.training.time_budget_s,
             "trials": search["trials"], "seconds": search["seconds"],
             **{f"test_{name}": values.loc[name, f"value_{role}"] for name in headline},
         }))  # fmt: skip

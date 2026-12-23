@@ -6,9 +6,9 @@ The window tables read the frames' log, the D-088 population counts and the cell
 tables read the collected snapshot. Every label statistic uses the snapshot's eligible rows with
 a known target (`known_rows`, §4.4); the reference groups are label-free and use every snapshot
 row. `summarise_groups` is shared by every group table, here and in `deep_dives.py`, with
-`dataset.counts.cap_levels`, which caps a column's levels as the counts table names them.
-`is_numeric` and `reference_sides` are public because `run.py` and `explore.py` judge a column
-and cut a tag's sides the same way.
+`statistics.levels.cap_levels`, which caps a column's levels as the counts table names them.
+`is_numeric` and `reference_sides` are public because `explore.py` judges a column and cuts a
+tag's sides the same way.
 
 `reference_groups` returns one long table, per modelling tag, with three sections, each side
 being the rows the tag excludes (`tag = 0`) against the modelling population (`eligible = 1`):
@@ -27,10 +27,10 @@ import numpy as np
 import pandas as pd
 
 from core_modelling.config.schema import Strata
-from core_modelling.dataset.counts import cap_levels
 from core_modelling.reporting.formats import COUNT, SHARE, plain_number
 from core_modelling.statistics.cells import level_share_difference, population_cells
 from core_modelling.statistics.distributions import standardised_difference
+from core_modelling.statistics.levels import cap_levels
 from core_modelling.tasks import TASK_SPECS
 
 STRATA_KEYS = ["variable", "level", "feature", "feature_group"]
@@ -201,8 +201,9 @@ def target_per_period(
             "target_per_period: the cells' labelled rows per period differ from the population "
             "counts' known targets; both must come from the same frames"
         )
-    names = {"known_target": "rows", "positive_rows": "positive_rows", "positive_events": "support"}
-    counts = labelled[list(names)].astype(float).rename(columns=names)
+    counts = labelled[["known_target", "positive_rows"]].astype(float)
+    counts = counts.rename(columns={"known_target": "rows"})
+    counts["support"] = counts["positive_rows"]  # within a period a unit has one row
     table = counts.join(sums[["sum_y", "sum_y2"]])
     table.loc["all"] = table.sum()
     table.loc["all", "support"] = clients["event_clients"]

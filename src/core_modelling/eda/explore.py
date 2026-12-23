@@ -23,7 +23,8 @@ import plotly.graph_objects as go
 from pandas.io.formats.style import Styler
 
 from core_modelling.artifacts import StageResult
-from core_modelling.dataset.counts import LEVEL_CAP, NEW, NULL_BIN, OTHER, bin_edges, cap_levels
+from core_modelling.eda.charts import boxes, group_chart, strata_chart
+from core_modelling.eda.counts import bin_edges
 from core_modelling.eda.deep_dives import (
     MIN_BIN_SUPPORT,
     box_table,
@@ -38,12 +39,12 @@ from core_modelling.eda.population import (
     reference_sides,
     summarise_groups,
 )
-from core_modelling.eda.report import boxes, group_chart, strata_chart
 from core_modelling.reporting import charts
 from core_modelling.reporting.formats import column_formats, format_of
 from core_modelling.reporting.html import style_table
 from core_modelling.statistics.cells import group_of_bins, pool_periods, zero_target_bins
 from core_modelling.statistics.distributions import quantile_edges, range_label
+from core_modelling.statistics.levels import LEVEL_CAP, NEW, NULL_BIN, OTHER, cap_levels
 from core_modelling.tasks import TASK_SPECS
 
 PIVOT_BINS = 10  # the quantile bins of a numeric pivot dimension

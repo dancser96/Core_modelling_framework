@@ -3,18 +3,19 @@
 `STAGES` maps a stage name to the function that runs it over the list of configs; `run` loads
 every config and the environment, refuses a config of another entity than the environment
 file's, opens the Spark session and runs the asked stages. Target Factory prints its summary per
-use case and saves the model input, one table for every config given, when the configs name one
-(D-131). EDA and then
-Feature Checks run per config and return the paths they wrote (`eda/`, `feature_checks/`, each with
-its report); each resolves the config itself (the audit log replayed, D-125), and Feature Checks
-reads EDA's artifacts, so it runs after EDA. Training trains one numbered run per config and returns
+use case and saves each model input the configs name, one table for the configs that share it
+(D-131); a default run keeps a saved table that serves them all. EDA and then Feature Checks run
+per config and return the paths they wrote (`eda/`, `feature_checks/`, each with its report); each
+resolves the config itself (the audit log replayed, D-125), and Feature Checks reads EDA's
+artifacts, so it runs after EDA. Training trains one numbered run per config and returns
 the paths of its `training/` folder; at `autonomous` it first runs whichever of EDA and Feature
 Checks has not run on the config's data definition (D-132). Evaluation evaluates per config the
 latest trained run of its data definition, or the run named (`run=`, with Evaluation alone and one
-config), and returns the paths of its `evaluation/` folder. The later stages arrive with M2.4.
+config), and returns the paths of its `evaluation/` folder. Registration and inference are not
+stages of `run`: they are the `register` and `infer` commands.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from core_modelling import ledger
 from core_modelling.config import UseCaseConfig, load_config
 from core_modelling.config.audit_log import resolve_config
 from core_modelling.dataset import save_model_input
+from core_modelling.dataset.model_input import find_saved_model_input
 from core_modelling.eda import run_eda
 from core_modelling.environment import (
     EnvironmentConfig,
@@ -36,36 +38,49 @@ from core_modelling.feature_checks import run_feature_checks
 from core_modelling.target_factory import run_target_factory
 from core_modelling.training import run_training
 
-Stage = Callable[[list[UseCaseConfig], EnvironmentConfig, SparkSession], dict]
+Stage = Callable[..., dict]  # (cfgs, env, spark), and the stage's own option in `run`
+
+
+def _announce_each(stage: str, cfgs: list[UseCaseConfig]) -> Iterator[UseCaseConfig]:
+    """The configs one by one, each named right before its stage runs, so the last line printed
+    names the one that failed."""
+    for cfg in cfgs:
+        print(f"run {stage} for {cfg.use_case} ({cfg.entity})")
+        yield cfg
 
 
 def _run_target_factory_stage(
-    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
+    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession, rebuild: bool
 ) -> dict:
-    """Every config's target summary (by use case), then the one model input saved when the
-    configs name one."""
+    """Every config's target summary (by use case), then the model inputs' paths by name, each
+    saved for the configs that share it; a config without one is skipped. Without `rebuild` a
+    saved table that every config sharing it accepts is kept."""
     # The target source is read twice on purpose: the summary first, so a refused target is
     # reported before anything is written, then once more inside the save.
-    out = {"summary": {cfg.use_case: run_target_factory(cfg, env, spark) for cfg in cfgs}}
-    if any(cfg.data.model_input is not None for cfg in cfgs):
-        out["model_input"] = save_model_input(cfgs, env, spark)
-    return out
-
-
-def _run_eda_stage(cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession) -> dict:
-    """Every config's EDA, by use case: the paths it wrote. The result itself is not kept, so
-    one config's snapshot is freed before the next is collected."""
-    return {cfg.use_case: run_eda(cfg, env, spark).paths for cfg in cfgs}
-
-
-def _run_feature_checks_stage(
-    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
-) -> dict:
-    """Every config's Feature Checks, by use case: the paths it wrote."""
-    return {cfg.use_case: run_feature_checks(cfg, env, spark).paths for cfg in cfgs}
+    announced = _announce_each("target_factory", cfgs)
+    summary = {cfg.use_case: run_target_factory(cfg, env, spark) for cfg in announced}
+    groups: dict[str, list[UseCaseConfig]] = {}
+    for cfg in cfgs:
+        if cfg.data.model_input is not None:
+            groups.setdefault(cfg.data.model_input, []).append(cfg)
+    paths = {}
+    for name, group in groups.items():
+        print(f"model input {name} for {', '.join(cfg.use_case for cfg in group)}")
+        kept = None if rebuild else find_saved_model_input(group, env, spark)
+        paths[name] = kept or save_model_input(group, env, spark)
+    return {"summary": summary, "model_input": paths}
 
 
 ANALYSIS_RUNNERS = {"eda": run_eda, "feature_checks": run_feature_checks}
+
+
+def _run_analysis_stage(
+    stage: str, cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
+) -> dict:
+    """Every config's EDA or Feature Checks (`stage`), by use case: the paths it wrote. The
+    result itself is not kept, so one config's snapshot is freed before the next is collected."""
+    run_stage = ANALYSIS_RUNNERS[stage]
+    return {cfg.use_case: run_stage(cfg, env, spark).paths for cfg in _announce_each(stage, cfgs)}
 
 
 def _run_training_stage(
@@ -76,7 +91,7 @@ def _run_training_stage(
     missing is looked up again after each, since an EDA run removes Feature Checks' folder. At
     `assisted`, and for stale artifacts at both levels, `run_training` refuses."""
     out = {}
-    for cfg in cfgs:
+    for cfg in _announce_each("training", cfgs):
         resolved = resolve_config(cfg, env)
         if resolved.automation_level == "autonomous":
             for stage in ledger.STAGES:
@@ -95,19 +110,38 @@ def _run_evaluation_stage(
 ) -> dict:
     """Every config's Evaluation, by use case: the paths it wrote. `run` names the run to
     evaluate (given with one config only), else each config's latest trained run is."""
-    return {cfg.use_case: run_evaluation(cfg, env, spark, run).paths for cfg in cfgs}
+    announced = _announce_each("evaluation", cfgs)
+    return {cfg.use_case: run_evaluation(cfg, env, spark, run).paths for cfg in announced}
 
 
 STAGES: dict[str, Stage] = {
     "target_factory": _run_target_factory_stage,
-    "eda": _run_eda_stage,
-    "feature_checks": _run_feature_checks_stage,
+    "eda": partial(_run_analysis_stage, "eda"),
+    "feature_checks": partial(_run_analysis_stage, "feature_checks"),
     "training": _run_training_stage,
     "evaluation": _run_evaluation_stage,
 }  # the run order
 # What `run` runs when no stage is named: the stages built today. Frozen from 1.0, so a stage
 # built later runs only when named and an unchanged `run <config>` keeps doing the same
 DEFAULT_STAGES = ("target_factory", "eda", "feature_checks", "training", "evaluation")
+
+
+def _check_validation_period(
+    cfgs: list[UseCaseConfig], env: EnvironmentConfig, stages: list[str]
+) -> None:
+    """Training and Evaluation need a validation period: an EDA-only config is refused before
+    any stage runs, unless its audit log has set one."""
+    if not {"training", "evaluation"} & set(stages):
+        return
+    without = [cfg for cfg in cfgs if cfg.time.validation_period is None]
+    names = [
+        cfg.use_case for cfg in without if resolve_config(cfg, env).time.validation_period is None
+    ]
+    if names:
+        raise ValueError(
+            f"time.validation_period is null in the configs of {names}: Training and Evaluation "
+            "need it; set it, or name the stages: --stages target_factory eda feature_checks"
+        )
 
 
 def run(
@@ -122,8 +156,11 @@ def run(
     one config only, and refused before anything runs otherwise.
 
     The asked stages run in `STAGES` order, whatever order they are given in, so
-    `stages=["feature_checks", "eda"]` refreshes EDA before Feature Checks reads it.
+    `stages=["feature_checks", "eda"]` refreshes EDA before Feature Checks reads it. Target
+    Factory named in `stages` rebuilds the model input; by default a saved one that serves the
+    configs is kept.
     """
+    rebuild = bool(stages)
     asked = list(stages or DEFAULT_STAGES)
     unknown = [stage for stage in asked if stage not in STAGES]
     if unknown:
@@ -141,10 +178,7 @@ def run(
     env = load_environment(env_path)
     for cfg in cfgs:  # before the Spark session: a config of another entity is refused at once
         check_entity(cfg, env)
+    _check_validation_period(cfgs, env, stages)
     spark = get_spark_session(env)
-    out: dict[str, dict] = {}
-    for stage in stages:
-        print(f"run {stage} for {env.entity}")
-        runner = STAGES[stage] if run is None else partial(STAGES[stage], run=run)
-        out[stage] = runner(cfgs, env, spark)
-    return out
+    options = {"target_factory": {"rebuild": rebuild}, "evaluation": {"run": run}}
+    return {stage: STAGES[stage](cfgs, env, spark, **options.get(stage, {})) for stage in stages}

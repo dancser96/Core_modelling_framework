@@ -2,18 +2,19 @@
 prepared on read by every use case's own config (D-131).
 
 `save_model_input` writes the panel of `panel.load_panel` (the keys, every feature column, one
-`target_<use_case>` column per config) to the path the environment file maps for
-`data.model_input`, partitioned by `period`, with the sidecar `_model_input.json`: the join
-definition, per use case its target's spec hash, lineage, windows (the validation period null
-for an EDA-only config), null share and the target source's last period, the columns and the
-join log. Everything config-driven after the join (eligibility, the candidates, the contract,
-the split) is derived on read by `panel.prepare_panel`, so a changed eligibility, window, split
-or candidate list never forces a rebuild. The folder is rewritten whole on every save, so no
-period of an earlier definition stays behind, and a failed sidecar write leaves a table without
-one, refused on read; a save lacking a use case the saved sidecar lists is refused, so no
-target leaves a shared table by accident, and a read or a save of a table another entity's
-config saved is refused (D-034). The sidecar's name starts with `_` so Spark's
-listing skips it, never with `_metadata`, which Spark reads as a parquet summary (T21).
+`target_<use_case>` column per config) to the path the environment file maps for `data.model_input`,
+partitioned by `period`, with the sidecar `_model_input.json`: the join definition, per use case its
+target's spec hash, lineage, windows (the validation period null for an EDA-only config),
+null-in-window counts per period and how far its labels reach, the columns and the join log.
+Everything config-driven after the join (eligibility, the candidates, the contract, the split) is
+derived on read by `panel.prepare_panel`, so a changed eligibility, window, split or candidate list
+never forces a rebuild. The folder is rewritten whole on every save, so no period of an earlier
+definition stays behind, and a failed sidecar write leaves a table without one, refused on read and
+on the next save; a save lacking a use case the saved sidecar lists is refused, so no target leaves
+a shared table by accident, and so are a save over a newer framework's table and a read or a save of
+a table another entity's config saved (D-034).
+The sidecar's name starts with `_` so Spark's listing skips it, never with `_metadata`, which
+Spark reads as a parquet summary (T21).
 Reading checks the sidecar first (`read_model_input_metadata`) and refuses a mismatch naming
 `save_model_input`: the rebuild is the migration until release 1.0. Saving is the moment the
 configs freeze (D-125). The path may carry a scheme (`hdfs://`, `file://`): Spark reads and
@@ -50,13 +51,14 @@ from core_modelling.target_factory import last_labelled_period
 
 # Bumped when a key a reader needs, a column's meaning or the split's draw changes: an older
 # table is refused by name, not by chance. An optional log key whose absence means what every
-# older table holds (`nan_as_null`) does not move it. 4: each join entry lists its source's non-key
+# older table holds (`nan_as_null`) does not move it. 5: the null-in-window counts per
+# period, not the saver's share (12-22). 4: each join entry lists its source's non-key
 # columns, `columns` (11-06). 3: the table is the sources joined plus one `target_<use_case>`
 # column per use case; eligibility, candidates, contract and split are derived on read,
 # `period` is the unit, the sidecar holds the join definition and `targets` (10-28).
 # 2: eligibility entries carry `kind`, labels in every month with a complete window, the draw
 # in [0, 1) (10-28).
-MODEL_INPUT_SCHEMA_VERSION = 4
+MODEL_INPUT_SCHEMA_VERSION = 5
 METADATA_FILE = "_model_input.json"  # never `_metadata…`: Spark reads that as a parquet summary
 
 
@@ -106,7 +108,7 @@ def save_model_input(
     metadata = {
         "schema_version": MODEL_INPUT_SCHEMA_VERSION,
         "framework_version": __version__,
-        "built_at": utc_now(),
+        "written_at": utc_now(),
         "entity": cfgs[0].entity,
         "model_input": cfgs[0].data.model_input,
         "use_cases": [cfg.use_case for cfg in cfgs],
@@ -121,14 +123,28 @@ def save_model_input(
 
 
 def _check_overwrite(path: str, cfgs: list[UseCaseConfig], spark: SparkSession) -> None:
-    """A save over a saved table is refused before anything is written when the table holds
-    another entity (D-034: two entities' data never mix) or a use case the configs lack: the
-    folder is rewritten whole, so a use case saved alone would silently remove another's target
-    from a shared table. The sidecar is read through the transport."""
+    """A save is refused before anything is written, since the folder is rewritten whole, when
+    the folder holds files but no sidecar (another dataset, or a save that failed), or a table
+    of a newer schema, of another entity (D-034: two entities' data never mix) or with a use
+    case the configs lack, whose target a shared table would silently lose. The sidecar is read
+    through the transport."""
     file = f"{path}/{METADATA_FILE}"
     if not transport.exists(spark, file):
+        if transport.list_names(spark, path):
+            raise ValueError(
+                f"{path} is not empty and has no {METADATA_FILE}: another dataset, or a save that "
+                f"failed. Correct the path of {cfgs[0].data.model_input} in the environment file, "
+                "or remove the folder when it is a failed save"
+            )
         return
-    metadata = json.loads(transport.read_bytes(spark, file))
+    metadata = _read_metadata(spark, file)
+    if metadata.get("schema_version", 0) > MODEL_INPUT_SCHEMA_VERSION:
+        raise ValueError(
+            f"model input at {path} has schema_version {metadata['schema_version']} (written by "
+            f"framework {metadata.get('framework_version')}), newer than this version's "
+            f"{MODEL_INPUT_SCHEMA_VERSION}: raise the use case's framework pin, or map "
+            f"{cfgs[0].data.model_input} to another path in the environment file"
+        )
     if "use_cases" not in metadata:  # an older schema: the rebuild is the migration until 1.0
         raise ValueError(
             f"{file} lists no use_cases (an older model input): remove the folder, then save "
@@ -143,6 +159,17 @@ def _check_overwrite(path: str, cfgs: list[UseCaseConfig], spark: SparkSession) 
             "Factory notebook's CONFIGS, or `run a.yml b.yml --stages target_factory`), or "
             "remove the folder first when a use case really leaves it"
         )
+
+
+def _read_metadata(spark: SparkSession, file: str) -> dict:
+    """The sidecar `file` through the transport; one that is not valid JSON fails naming it."""
+    try:
+        return json.loads(transport.read_bytes(spark, file))
+    except ValueError as err:  # JSONDecodeError and UnicodeDecodeError both are
+        raise ValueError(
+            f"{file} is not valid JSON ({err}): remove the folder, then save the model input again "
+            "with every config that shares it"
+        ) from err
 
 
 def _check_same_entity(path: str, metadata: dict, cfg: UseCaseConfig) -> None:
@@ -173,7 +200,7 @@ def read_model_input_metadata(
             f"no model input at {path}: save it with save_model_input (the Target Factory "
             "notebook, or `run --stages target_factory`)"
         )
-    metadata = json.loads(transport.read_bytes(spark, f"{path}/{METADATA_FILE}"))
+    metadata = _read_metadata(spark, f"{path}/{METADATA_FILE}")
     if metadata.get("schema_version") != MODEL_INPUT_SCHEMA_VERSION:
         # A model input is shared by several use cases: name the writer, so an older pin does
         # not rebuild over a newer table (D-125).
@@ -193,6 +220,23 @@ def read_model_input_metadata(
     _check_target(metadata, cfg, path)
     _check_periods(metadata, cfg, path)
     return metadata
+
+
+def find_saved_model_input(
+    cfgs: list[UseCaseConfig], env: EnvironmentConfig, spark: SparkSession
+) -> str | None:
+    """The path of the saved model input the configs share when every one of them accepts it
+    (`read_model_input_metadata`), else None with the first refusal printed. Catching it hides
+    nothing: the caller saves next, and what a save cannot repair `save_model_input` refuses."""
+    try:
+        for cfg in cfgs:
+            read_model_input_metadata(cfg, env, spark)
+    except ValueError as refusal:
+        print(f"no saved model input to keep: {refusal}")
+        return None
+    path = _model_input_path(cfgs[0], env)
+    print(f"model input kept: {path}; `--stages target_factory` rebuilds it")
+    return path
 
 
 def _check_join_definition(metadata: dict, cfg: UseCaseConfig, path: str) -> None:
@@ -226,17 +270,20 @@ def _check_target(metadata: dict, cfg: UseCaseConfig, path: str) -> None:
 
 
 def _check_labels_reach(target: dict, cfg: UseCaseConfig, path: str) -> None:
-    """The target source the table was built from ends at or after the last labelled period
-    + w (`last_labelled_period`: the validation period, or the window's last in an EDA-only
-    config), so its labels are known; the refusal names the field used."""
-    spec, w = period_spec(cfg), cfg.time.target_window
+    """The labels of the target source the table was built from reach the last labelled period
+    (`last_labelled_period`: the validation period, or the window's last in an EDA-only config):
+    a built target's source ends w periods later or more, an upstream target has its last known
+    label there or later; the refusal names the field used."""
+    spec, upstream = period_spec(cfg), target["upstream"]
+    w = 0 if upstream else cfg.time.target_window
     last, field = last_labelled_period(cfg)
     target_last = date.fromisoformat(target["target_last"])
     if spec.index(last) + w > spec.index(target_last):
         known_until = spec.from_index(spec.index(target_last) - w)
         needed = spec.from_index(spec.index(last) + w)
         raise ValueError(
-            f"model input at {path}: the target source of {cfg.use_case!r} ends at "
+            f"model input at {path}: the target source of {cfg.use_case!r} "
+            f"{'has its last known label in' if upstream else 'ends at'} "
             f"{spec.label(target_last)}, so labels are known up to {spec.label(known_until)}; "
             f"{field} {spec.label(last)} needs it to reach {spec.label(needed)}; "
             "rebuild it with save_model_input"
@@ -288,7 +335,8 @@ def read_model_input(
     # The partition column comes back as a date only while Spark's partition type inference is
     # on (its default); cast, so a session without it gives the same frames.
     panel = saved.withColumn("period", F.col("period").cast("date")).select(metadata["columns"])
-    print(f"model input read: {metadata['model_input']} for {metadata['use_cases']}, built "
-          f"{metadata['built_at']} by core_modelling {metadata['framework_version']}")  # fmt: skip
+    print(f"model input read: {metadata['model_input']} for {metadata['use_cases']}, "
+          f"written {metadata['written_at']} by core_modelling "
+          f"{metadata['framework_version']}")  # fmt: skip
     panel, log, meta = prepare_panel(panel, cfg, metadata["targets"])
     return panel, [*metadata["log"], *log], meta

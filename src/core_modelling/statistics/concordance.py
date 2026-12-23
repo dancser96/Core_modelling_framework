@@ -6,9 +6,8 @@ respect to the target, rescaled to [0.5, 1] after the direction is taken out; fo
 it is the AUC of the binned feature. `concordance_from_table` reads it from a two-way table
 (`cells.two_way_table`): exact on the binned data, within 0.0001 of the raw AUC at 100 bins and
 about 0.01 from the raw rows' value against a 20-bin regression target (T32).
-`concordance_exact` is the `eda.bins: null` regression path, without the dense table. The SEs
-follow D-082, a window's support counted in effective clients (`effective_count`), since the
-same client is labelled in every period, mostly with the same label (T33); `cochran_q` tests
+The SEs follow D-082, a window's support counted in effective clients (`effective_count`), since
+the same client is labelled in every period, mostly with the same label (T33); `cochran_q` tests
 whether per-period values differ.
 
 A categorical has no order: `encode_levels` scores its levels by their shrunk target mean, and
@@ -237,26 +236,6 @@ def ranking_value(plain: float, best_order: float, se: float) -> float:
     return best_order if is_non_monotone(plain, best_order, se) else plain
 
 
-def concordance_exact(cells: pd.DataFrame, sign: int | None = None) -> float:
-    """The concordance of pooled cells whose bins are the values (`eda.bins: null`), from
-    Kendall's τ-b on the expanded rows and the tie counts: equal to `concordance_from_table` on
-    the same cells, without the dense table. `sign` as in `concordance_from_table`."""
-    values = _labelled_values(cells)
-    by_target = values.groupby("target_bin")[["n", "sum_y"]].transform("sum")
-    target_mean = (by_target["sum_y"] / by_target["n"]).to_numpy()  # orders the target bins
-    n = values["n"].to_numpy(dtype=np.int64)
-    untied_target = _untied_pairs(values.groupby("target_bin")["n"].sum())
-    if untied_target == 0:
-        raise ValueError("concordance_exact: needs labelled rows in at least two target bins")
-    untied_feature = _untied_pairs(values.groupby("bin_order")["n"].sum())
-    if untied_feature == 0:  # one feature bin: no pair is ordered, D = 0
-        return _rescale(0.0, sign)
-    x = np.repeat(values["bin_order"].to_numpy(), n)
-    y = np.repeat(target_mean, n)
-    tau_b = stats.kendalltau(x, y).statistic
-    return _rescale(tau_b * math.sqrt(untied_feature / untied_target), sign)
-
-
 def _labelled_values(cells: pd.DataFrame) -> pd.DataFrame:
     """The labelled non-null cells: what a concordance and an encoding are fitted on."""
     return cells.loc[~cells["is_null"] & cells["target_bin"].notna()]
@@ -306,12 +285,6 @@ def _rescale(d: float, sign: int | None) -> float:
     if sign not in (1, -1):
         raise ValueError(f"concordance: sign must be +1, -1 or None, got {sign}")
     return (1 + sign * d) / 2
-
-
-def _untied_pairs(counts: pd.Series) -> float:
-    """The pairs of rows in different groups, from the rows per group."""
-    counts = counts.to_numpy(dtype=float)
-    return (counts.sum() ** 2 - (counts**2).sum()) / 2
 
 
 def _shrunk(n: pd.Series, sum_y: pd.Series, k_rows: float, base: float) -> pd.Series:

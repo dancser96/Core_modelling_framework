@@ -1,30 +1,20 @@
-"""What Evaluation compares the model with (evaluation.md → Baselines; D-009, D-141 (e)).
+"""What Evaluation compares the model with (evaluation.md → Baselines; D-141 (e)).
 
-`decision.baselines` names the forms. Two rank nothing and are one rate each: the
-`population_base_rate` (the unsampled train split's rate, the `base` the skill scores are
-measured against) and a `historic_predicted_rate` number. The others are scored like the
-model, from one score column each, `baseline_<form>` (`baseline_columns`), which `add_baselines`
-adds to the evaluation rows before scoring, so the scores table stores them: the
-`single_feature`, a `previous_model` column and a `historic_predicted_rate` column. A null in
-any of them scores lowest, `NULL_SCORE`, so it ranks like the single feature's null.
+`resolve_baselines` turns `decision.baselines` into one list of `ResolvedBaseline`, which every
+function here and `run.py` read. Two forms are one rate each and rank nothing; the others are
+scored like the model, from one score column each (`ranking_baselines`), which `add_baselines`
+adds to the evaluation rows before scoring. The single feature is chosen from the run's per-run
+ledger alone (`choose_single_feature`), so no test row is read (§4.4). A column baseline with
+nulls is judged on the rows where it is known (`known_rows`), beside the model on those same
+rows (`SAME_ROWS`). `baseline_loss` decides up front, before any number (D-035), which row loss
+a baseline's cells carry and which compared metrics it cannot fill, and why; nothing passes or
+fails (D-032).
 
-The single feature is chosen from the run's per-run ledger alone (`choose_single_feature`): the
-highest train concordance among the numerics and the ordered categoricals, used in train's
-direction, so nothing is computed on train and no test row is read (§4.4). `carried_columns`
-names what the evaluation frames must carry for the baselines. `baseline_loss` decides up
-front, from the form and a column's facts (`describe_baseline_columns`, one Spark aggregate),
-which row loss a baseline's cells carry and which compared metrics it cannot fill, and why;
-the caller and `compare_baselines` both read it. `compare_baselines` sets the model beside each
-baseline at the decision's metric and the order metrics, on test and on validation; a cell a
-baseline cannot fill reads "not available: reason", decided before any number (D-035), and a
-value the part's rows leave undefined reads `UNDEFINED`, so a blank cell never stands for one.
-Nothing passes or fails: the person who approves a promotion judges (D-032).
-
-`choice`, as `carried_columns`, `baseline_columns` and `add_baselines` read it, holds `features`
-(the bundle's, `load_bundle(…).features`) and `single_feature` (`choose_single_feature` on the
-run's `read_run_ledger`, the `ledger` of `read_analysis_copy` and `run.json`'s
-`training_settings["features.order"]`; None when no feature qualifies).
+`choice`, as `add_baselines` reads it, holds the bundle's `features` and the `single_feature`
+(`choose_single_feature`'s, None when no feature qualifies).
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -33,8 +23,8 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, NumericType, StructField, StructType
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.schema import DEVIANCE_METRICS
-from core_modelling.evaluation.metrics.cells import scorer_loss
+from core_modelling.config.schema import DEVIANCE_METRICS, column_baselines
+from core_modelling.evaluation.metrics.cells import loss_unavailable, scorer_loss
 from core_modelling.evaluation.metrics.scores import BASELINE_PREFIX
 from core_modelling.evaluation.metrics.tables import pooled_metrics
 from core_modelling.model.encoder import CLIP, ENCODER_SCHEMA_VERSION, encode_frame
@@ -44,10 +34,10 @@ from core_modelling.statistics.score_cells import PARTS
 from core_modelling.tasks import TASK_SPECS
 
 NULL_SCORE = -2 * CLIP  # a null's baseline score: below every value, clipped to ±CLIP
-COLUMN_FORMS = ("previous_model", "historic_predicted_rate")  # forms whose argument may be a column
-FACTS = ("null_share", "min", "max")  # what `describe_baseline_columns` gives per column
+SAME_ROWS = "model on {form} rows"  # the model's row on the rows a column baseline is known on
 MEAN_PREDICTION = "mean_prediction"  # the comparison's level row: a mean score, or a rate
-COMPARISON_COLUMNS = ["scorer", "part", "metric", "value", "low", "high", "unavailable"]
+COMPARISON_COLUMNS = ["scorer", "part", "metric", "value", "low", "high", "unavailable",
+                      "share_left_out"]  # fmt: skip
 RATE_ONLY = "not available: one rate for every row ranks nothing; it is compared on its rate"
 RAW_FEATURE = "not available: a raw feature's values are no prediction"
 NOT_CHOSEN = "not available: no numeric or ordered categorical feature has a train concordance"
@@ -55,18 +45,62 @@ UNDEFINED = "not available: undefined on this part's rows"  # a NaN no reason wa
 POSITION_COLUMN = "ordered_position"  # an ordered single feature's position, joined then dropped
 
 
+@dataclass
+class ResolvedBaseline:
+    """One entry of `decision.baselines`: `source` is the column its score reads (None for a rate,
+    and for a single feature when none was chosen), `rate` a rate form's one number."""
+
+    form: str
+    source: str | None
+    rate: float | None
+
+    @property
+    def score_column(self) -> str:
+        """The score column `add_baselines` adds for it."""
+        return f"{BASELINE_PREFIX}{self.form}"
+
+
+def resolve_baselines(
+    cfg: UseCaseConfig, single: dict | None, base: float
+) -> list[ResolvedBaseline]:
+    """`decision.baselines` in config order. `single` is `choose_single_feature`'s, `base` the
+    unsampled train split's rate, the `population_base_rate`'s."""
+    columns = column_baselines(cfg)
+    if single is not None:
+        columns["single_feature"] = single["feature"]
+    baselines = []
+    for entry in cfg.decision.baselines:
+        named = {entry: None} if isinstance(entry, str) else entry.model_dump()
+        ((form, given),) = named.items()
+        rate = base if form == "population_base_rate" else given
+        source = columns.get(form)
+        baselines.append(ResolvedBaseline(form, source, rate if source is None else None))
+    return baselines
+
+
+def ranking_baselines(baselines: list[ResolvedBaseline]) -> list[ResolvedBaseline]:
+    """The baselines scored from a column, in the scores table's column order: the single feature,
+    then the column baselines."""
+    ranking = [baseline for baseline in baselines if baseline.source is not None]
+    return sorted(ranking, key=lambda baseline: baseline.form != "single_feature")
+
+
+def carried_columns(baselines: list[ResolvedBaseline], features: list[str]) -> list[str]:
+    """What `build_frames(…, "evaluation", carry=…)` must carry for the baselines: the source
+    columns that are none of the bundle's `features`, each once."""
+    columns = dict.fromkeys(baseline.source for baseline in ranking_baselines(baselines))
+    return [name for name in columns if name not in features]
+
+
 def choose_single_feature(
     run_ledger: pd.DataFrame, analysis_ledger: pd.DataFrame, order: dict[str, list[str]]
 ) -> dict | None:
     """The single-feature baseline, from the ledgers alone: the per-run ledger's feature with
-    the highest `train_concordance` (the direction taken out) among the numerics and the
-    ordered categoricals, the ledger's first on a tie; None when none has a train concordance.
+    the highest `train_concordance` among the numerics and the categoricals `order` (the run's
+    `features.order`) names, the ledger's first on a tie; None when none has one.
 
-    The kind is the feature ledger's (`numeric`, `categorical`); a categorical is ordered when
-    `order` (the run's `features.order`) names it. An unordered categorical has no order to
-    score by and is never chosen. Returns `feature`, `kind` (`numeric` or `ordered`), `sign`
-    (train's raw direction, ±1), `levels` (the declared order, lowest first; None for a numeric)
-    and `train_concordance`.
+    Returns `feature`, `kind` (`numeric` or `ordered`), `sign` (train's raw direction, ±1),
+    `levels` (the declared order, lowest first; None for a numeric) and `train_concordance`.
     """
     kinds = analysis_ledger.set_index("feature")["kind"]
     missing = sorted(set(run_ledger["feature"]) - set(kinds.index))
@@ -93,10 +127,9 @@ def choose_single_feature(
 def single_feature_warnings(
     cfg: UseCaseConfig, single: dict | None, run_ledger: pd.DataFrame
 ) -> list[dict]:
-    """Evaluation's warnings on the single-feature baseline (`single`, `choose_single_feature`'s):
-    configured but not chosen, or chosen with nulls on train, since it was chosen on the train
-    rows where it is known while its nulls score lowest on every row. The share is the per-run
-    ledger's `null_share` (the encoder's, on the train frame). Each is a `build_warning` record."""
+    """The `build_warning` records on the single-feature baseline (`single`,
+    `choose_single_feature`'s): configured but not chosen, or chosen with nulls on train (the
+    per-run ledger's `null_share`), where it was not judged though its nulls score lowest."""
     configured = "single_feature" in cfg.decision.baselines
     if configured and single is None:
         return [build_warning(
@@ -124,43 +157,26 @@ def single_feature_warnings(
     )]  # fmt: skip
 
 
-def _forms(cfg: UseCaseConfig) -> dict[str, str | float | None]:
-    """`decision.baselines` by form (each named once, checked at load), with its argument: a
-    column or a number; None for `population_base_rate` and `single_feature`."""
-    forms: dict[str, str | float | None] = {}
-    for entry in cfg.decision.baselines:
-        dumped = {entry: None} if isinstance(entry, str) else entry.model_dump()
-        forms.update(dumped)
-    return forms
-
-
-def _column_forms(cfg: UseCaseConfig) -> dict[str, str]:
-    """The column baselines, form → column: a `previous_model`, a `historic_predicted_rate`
-    given as a column."""
-    forms = _forms(cfg).items()
-    return {form: arg for form, arg in forms if form in COLUMN_FORMS and isinstance(arg, str)}
-
-
-def _source_columns(cfg: UseCaseConfig, choice: dict) -> dict[str, str]:
-    """Each ranking baseline's form → the column its score reads: the chosen single feature
-    (none when no feature qualified), then the column baselines."""
-    columns = {}
-    if "single_feature" in _forms(cfg) and choice["single_feature"] is not None:
-        columns["single_feature"] = choice["single_feature"]["feature"]
-    return {**columns, **_column_forms(cfg)}
-
-
-def baseline_columns(cfg: UseCaseConfig, choice: dict) -> dict[str, str]:
-    """The score columns `add_baselines` adds, form → `baseline_<form>`: what `score_parts`
-    keeps and each baseline's `score_cells(…, column=…)`."""
-    return {form: f"{BASELINE_PREFIX}{form}" for form in _source_columns(cfg, choice)}
-
-
-def carried_columns(cfg: UseCaseConfig, choice: dict) -> list[str]:
-    """What `build_frames(…, "evaluation", carry=…)` must carry for the baselines: each ranking
-    baseline's source column that the bundle's features lack, each once."""
-    columns = dict.fromkeys(_source_columns(cfg, choice).values())
-    return [name for name in columns if name not in choice["features"]]
+def column_baseline_warnings(cfg: UseCaseConfig, comparison: pd.DataFrame) -> list[dict]:
+    """A `build_warning` record per column baseline with nulls (`share_left_out` in the comparison,
+    `compare_baselines`' table), naming its null share per part."""
+    shares = comparison.drop_duplicates(["scorer", "part"]).set_index(["scorer", "part"])
+    notes = []
+    for form, column in column_baselines(cfg).items():
+        by_part = {part: float(shares.loc[(form, part), "share_left_out"]) for part in PARTS}
+        if not any(by_part.values()):
+            continue
+        listed = " and ".join(f"{share:.1%} of {part} rows" for part, share in by_part.items())
+        notes.append(build_warning(
+            "column_baseline_has_nulls",
+            f"the {form} baseline {column} is null on {listed}",
+            "it is judged only on the rows where it is known, which may be easier or harder than "
+            "the rest, so its values are not comparable with the model's on every row",
+            f"compare it with the row `{SAME_ROWS.format(form=form)}` of the baselines view, the "
+            "model on the same rows, and point the nulls upstream if they should not occur",
+            baseline=form, column=column, null_share=by_part,
+        ))  # fmt: skip
+    return notes
 
 
 def _known(column: Column) -> Column:
@@ -169,13 +185,12 @@ def _known(column: Column) -> Column:
     return F.nanvl(number, F.lit(None).cast("double"))
 
 
-def describe_baseline_columns(rows: DataFrame, cfg: UseCaseConfig) -> dict[str, dict[str, float]]:
-    """Each column baseline's facts by form (`FACTS`), from one Spark aggregate over the
-    evaluation rows before `add_baselines` replaces the columns: `null_share` (the rows null or
-    NaN in it) and the `min` and `max` of its known values (NaN when it has none). A column the
-    rows lack or that is not numeric fails loud before Spark runs; without a column baseline,
-    nothing runs."""
-    columns = _column_forms(cfg)
+def describe_baseline_columns(rows: DataFrame, cfg: UseCaseConfig) -> dict[str, dict]:
+    """Each column baseline's facts by form, from one Spark aggregate per part over the
+    evaluation rows before `add_baselines` replaces the columns: `null_share` by part (null or
+    NaN), and the `min` and `max` of its known values over both parts (NaN when it has none). A
+    part without rows, or a column the rows lack or that is not numeric, fails loud."""
+    columns = column_baselines(cfg)
     if not columns:
         return {}
     wrong = [n for n in columns.values() if n not in rows.columns
@@ -186,58 +201,75 @@ def describe_baseline_columns(rows: DataFrame, cfg: UseCaseConfig) -> dict[str, 
             "them (`carried_columns`) and give them as numbers"
         )
     aggregates = []
-    for name in columns.values():
+    for form, name in columns.items():
         value = _known(F.col(name))
-        aggregates += [F.avg(value.isNull().cast("double")), F.min(value), F.max(value)]
-    found = rows.agg(*aggregates).first()
-    if found[0] is None:
-        raise ValueError("describe_baseline_columns: the evaluation rows are empty")
-    numbers = [NAN if value is None else float(value) for value in found]
+        aggregates += [F.avg(value.isNull().cast("double")).alias(f"{form}_null_share"),
+                       F.min(value).alias(f"{form}_min"),
+                       F.max(value).alias(f"{form}_max")]  # fmt: skip
+    found = rows.groupBy("part").agg(*aggregates).toPandas().set_index("part").astype(float)
+    empty = [part for part in PARTS if part not in found.index]
+    if empty:
+        raise ValueError(f"describe_baseline_columns: the parts {empty} have no evaluation row")
     return {
-        form: dict(zip(FACTS, numbers[i * len(FACTS) : (i + 1) * len(FACTS)], strict=True))
-        for i, form in enumerate(columns)
-    }
+        form: {"null_share": {part: float(found.loc[part, f"{form}_null_share"]) for part in PARTS},
+               "min": float(found[f"{form}_min"].min()), "max": float(found[f"{form}_max"].max())}
+        for form in columns
+    }  # fmt: skip
 
 
-def add_baselines(rows: DataFrame, cfg: UseCaseConfig, choice: dict) -> DataFrame:
+def known_parts(facts: dict | None) -> tuple[str, ...]:
+    """The parts a scorer has a known value in, from a column baseline's `facts`
+    (`describe_baseline_columns`); every part without facts (the model, the single feature)."""
+    return PARTS if facts is None else tuple(p for p in PARTS if facts["null_share"][p] < 1)
+
+
+def has_nulls(facts: dict | None) -> bool:
+    """Whether a column baseline is null on some row, so that it and the model need the same rows
+    picked for them (`known_rows`)."""
+    return facts is not None and any(share > 0 for share in facts["null_share"].values())
+
+
+def known_rows(scores: DataFrame, column: str) -> DataFrame:
+    """The scored rows a column baseline is known on: its score `column` above `NULL_SCORE`, where
+    `add_baselines` put its nulls."""
+    return scores.where(F.col(column) > NULL_SCORE)
+
+
+def add_baselines(
+    rows: DataFrame, cfg: UseCaseConfig, baselines: list[ResolvedBaseline], choice: dict
+) -> DataFrame:
     """The evaluation rows, the same rows and columns, with one score column per ranking
-    baseline (`baseline_columns`): the single feature as `_single_feature_score` gives it (an
-    ordered categorical's position joined by `_with_positions`), a column baseline's values as
+    baseline: the single feature's (`_single_feature_score`), or a column baseline's values as
     doubles, a null or NaN at `NULL_SCORE`. Rows already holding a column of those names or
-    `POSITION_COLUMN` (a feature, stratum or carried column) are refused. The carried columns
-    are dropped once read, unless a stratum: `score_parts` refuses any column that is no key,
-    stratum, baseline or feature of the bundle."""
-    added = baseline_columns(cfg, choice)
-    clashing = sorted({*added.values(), POSITION_COLUMN} & set(rows.columns))
+    `POSITION_COLUMN` are refused. The carried columns are dropped once read, unless a stratum:
+    `score_parts` refuses any column it does not expect."""
+    ranking, single = ranking_baselines(baselines), choice["single_feature"]
+    added = {baseline.score_column for baseline in ranking}
+    clashing = sorted({*added, POSITION_COLUMN} & set(rows.columns))
     if clashing:
         raise ValueError(
             f"the evaluation rows hold {clashing}, the names of the baseline score columns or "
             "of the position joined for them; rename that feature, stratum or column upstream"
         )
-    single = choice["single_feature"]
-    joined = rows
-    if "single_feature" in added and single["kind"] == "ordered":
-        joined = _with_positions(rows, single["feature"], single["levels"])
-    scores = {
-        added[form]: (
-            _single_feature_score(single)
-            if form == "single_feature"
-            else F.coalesce(_known(F.col(column)), F.lit(NULL_SCORE))
-        )
-        for form, column in _source_columns(cfg, choice).items()
-    }
-    dropped = [name for name in carried_columns(cfg, choice) if name not in cfg.strata.variables]
-    named = [score.alias(name) for name, score in scores.items()]
-    return joined.select(*rows.columns, *named).drop(*dropped)
+    joined, scores = rows, []
+    for baseline in ranking:
+        if baseline.form != "single_feature":
+            score = F.coalesce(_known(F.col(baseline.source)), F.lit(NULL_SCORE))
+        else:
+            score = _single_feature_score(single)
+            if single["kind"] == "ordered":
+                joined = _with_positions(rows, single["feature"], single["levels"])
+        scores.append(score.alias(baseline.score_column))
+    carried = carried_columns(baselines, choice["features"])
+    dropped = [name for name in carried if name not in cfg.strata.variables]
+    return joined.select(*rows.columns, *scores).drop(*dropped)
 
 
 def _with_positions(rows: DataFrame, feature: str, levels: list[str]) -> DataFrame:
     """`rows` with `POSITION_COLUMN`: the ordered categorical `feature`'s position in `levels`
-    as the encoder codes it (`encode_frame`: the value's level text, so a level held as the
-    double 3.0 is `3`), null for a null or an undeclared level. Each distinct value is coded
-    once on the driver, as Arrow hands it to pandas, and joined back on the value by a
-    broadcast join, so nothing runs Python on Spark's workers; the values are distinct keys, so
-    no row is repeated, and a null never matches one, so it stays null."""
+    as the encoder codes it, null for a null or an undeclared level. Each distinct value is coded
+    once on the driver (`encode_frame`) and joined back by a broadcast join, so nothing runs
+    Python on Spark's workers and no row is repeated."""
     entry = {"name": feature, "kind": "ordered", "levels": list(levels)}
     encoder = {"schema_version": ENCODER_SCHEMA_VERSION, "unordered": "codes", "features": [entry]}
     values = rows.select(feature).where(F.col(feature).isNotNull()).distinct().toPandas()
@@ -249,10 +281,9 @@ def _with_positions(rows: DataFrame, feature: str, levels: list[str]) -> DataFra
 
 
 def _single_feature_score(choice: dict) -> Column:
-    """The single feature as a score in train's direction: `sign ·` a numeric's value clipped
-    to ±`CLIP` as the encoder clips it, or an ordered categorical's position in its declared
-    order (`POSITION_COLUMN`, which `_with_positions` adds). A null, a NaN and an undeclared
-    level take `NULL_SCORE`, below every value."""
+    """The single feature as a score in train's direction: `sign ·` a numeric's value clipped to
+    ±`CLIP` as the encoder clips it, or an ordered categorical's `POSITION_COLUMN`. A null, a NaN
+    and an undeclared level take `NULL_SCORE`, below every value."""
     column = F.col(choice["feature"])
     if choice["kind"] == "ordered":
         value = _known(F.col(POSITION_COLUMN))
@@ -271,103 +302,88 @@ def _labels(cfg: UseCaseConfig) -> list[str]:
 
 
 def baseline_loss(
-    form: str, cfg: UseCaseConfig, facts: dict[str, float] | None, objective: str
+    baseline: ResolvedBaseline, cfg: UseCaseConfig, facts: dict | None, objective: str
 ) -> tuple[str | None, dict[str, str]]:
-    """The row loss the cells of baseline `form` carry, for `score_cells(…, loss=…)` and
-    `metric_rows(…, loss=…)`, and each compared metric (`_labels`) it cannot fill with its
-    reason, decided up front from the form and, for a column baseline, its `facts`
-    (`describe_baseline_columns`); `objective` is the run's (`scorer_loss`).
+    """The row loss the baseline's cells carry (for `score_cells` and `metric_rows`), and each
+    compared metric (`_labels`) it cannot fill with its reason, decided up front from the form
+    and a column baseline's `facts` (`describe_baseline_columns`, by form; None for the others).
+    `objective` is the run's (`scorer_loss`).
 
-    A rate fills only `mean_prediction`; the single feature only the order metrics (no loss); a
-    column with nulls ranks (a null lowest) but fills no other metric (no loss); a column
-    outside the task's `prediction_range` is no prediction (no loss, only the order metrics);
-    a deviance needs a positive prediction (no loss, the deviance not filled); else the
-    model's loss (`scorer_loss`) and every metric.
-    """
+    A rate fills only `mean_prediction`; the single feature only the order metrics. A column
+    fills every metric with the model's loss, unless the run's objective cannot give the
+    decision's metric, the column leaves the task's `prediction_range` (only the order metrics),
+    or a deviance meets a prediction that is not positive."""
     labels = _labels(cfg)
     level = [label for label in labels if label not in TASK_SPECS[cfg.task]["order_metrics"]]
-    column = _column_forms(cfg).get(form)
-    if form == "single_feature":
-        return None, dict.fromkeys(level, RAW_FEATURE)
-    if column is None:
+    if baseline.rate is not None:
         return None, {label: RATE_ONLY for label in labels if label != MEAN_PREDICTION}
-    if facts is None:
-        raise ValueError(f"baseline_loss: the column baseline {form!r} needs its facts")
-    loss, share = scorer_loss(cfg, objective), facts["null_share"]
-    low, high = facts["min"], facts["max"]
+    if baseline.source is None:
+        return None, dict.fromkeys(labels, NOT_CHOSEN)
+    if baseline.form == "single_feature":
+        return None, dict.fromkeys(level, RAW_FEATURE)
+    loss, low, high = scorer_loss(cfg, objective), facts["min"], facts["max"]
     bounds = TASK_SPECS[cfg.task]["prediction_range"]
-    if share > 0:
-        return None, dict.fromkeys(level, f"not available: `{column}` has nulls ({share:.1%})")
+    if not known_parts(facts):  # nothing to judge: every cell reads that it is null throughout
+        return None, {}
     if bounds is not None and not bounds[0] <= low <= high <= bounds[1]:
-        reason = (f"not available: `{column}` runs from {low:g} to {high:g}, outside "
+        reason = (f"not available: `{baseline.source}` runs from {low:g} to {high:g}, outside "
                   f"[{bounds[0]:g}, {bounds[1]:g}]: no prediction of this task")  # fmt: skip
         return None, dict.fromkeys(level, reason)
     if loss in DEVIANCE_METRICS and not low > 0:  # a deviance needs a prediction > 0
-        reason = f"not available: a deviance needs a positive prediction; `{column}` is {low:g}"
+        reason = ("not available: a deviance needs a positive prediction; "
+                  f"`{baseline.source}` is {low:g}")  # fmt: skip
         return None, {label: reason for label in labels if label == loss}
-    return loss, {}
+    return loss, _model_reasons(cfg, objective)
+
+
+def _model_reasons(cfg: UseCaseConfig, objective: str) -> dict[str, str]:
+    """The compared metric the model cannot fill, with its reason: the decision's, when the run's
+    `objective` cannot give it (`loss_unavailable`); empty when it can."""
+    reason = loss_unavailable(cfg, objective)
+    return {} if reason is None else {cfg.decision.metric: f"not available: {reason}"}
 
 
 def compare_baselines(
-    metrics: dict[str, pd.DataFrame | None],
+    metrics: dict[str, pd.DataFrame],
     cfg: UseCaseConfig,
-    base: float,
-    facts: dict[str, dict[str, float]],
+    baselines: list[ResolvedBaseline],
+    facts: dict[str, dict],
     objective: str,
 ) -> pd.DataFrame:
-    """The model beside each baseline of `decision.baselines`, on test and on validation, from
-    each scorer's pooled metric rows; no pass or fail.
+    """The model beside each baseline, on test and on validation; no pass or fail.
 
-    `metrics` holds each scorer's metric rows (`metric_rows`, as `metric_tables` gives the
-    model's): `model`, and each ranking baseline by its form (`single_feature`,
-    `previous_model`, `historic_predicted_rate` with a column); `single_feature` is None when
-    `choose_single_feature` found none. `base` is the
-    unsampled train split's rate, the `population_base_rate`'s; `facts` the column baselines'
-    (`describe_baseline_columns`); `objective` the run's. Returns one row per scorer, part and
-    metric (`COMPARISON_COLUMNS`): the scorers `model`, the forms in config order and `observed`
-    (the part's observed rate or mean, beside the mean predictions); the metrics `_labels`. A
-    cell a form cannot fill is NaN with its reason (`baseline_loss`, or `NOT_CHOSEN`); a value
-    that is not finite with no reason declared reads `UNDEFINED`: a cell is available only with
-    no reason and a finite value.
+    `metrics` holds the `metric_rows` of `model`, of each ranking baseline by its form (none for
+    a column null on every row) and, for a column baseline with nulls, the model's on its known
+    rows as `SAME_ROWS`, shown right after it; `facts` the column baselines'
+    (`describe_baseline_columns`); `objective` the run's.
+
+    Returns one row per scorer, part and metric (`COMPARISON_COLUMNS`): the scorers `model`, the
+    forms in config order and `observed` (the part's observed rate or mean); the metrics
+    `_labels`; `share_left_out` the share of the part's rows a column baseline is null on. A cell
+    a scorer cannot fill is NaN with its reason in `unavailable`, `UNDEFINED` when none was
+    declared: a cell is available only with no reason and a finite value.
     """
-    forms = _forms(cfg)
-    _check_scorers(metrics, forms)
     labels = _labels(cfg)
     keys = {**TASK_SPECS[cfg.task]["metric_keys"], MEAN_PREDICTION: "mean_score"}
     model = _pooled(metrics["model"])
-    rows = _comparison_rows("model", model, labels, {}, None, keys)
-    for form, argument in forms.items():
-        table = metrics.get(form)
-        _, reasons = baseline_loss(form, cfg, facts.get(form), objective)
-        if form == "single_feature" and table is None:
-            reasons = dict.fromkeys(labels, NOT_CHOSEN)
-        rate = base if form == "population_base_rate" else argument
-        rate = None if isinstance(rate, str) else rate  # a column ranks, it is no rate
-        pooled = None if table is None else _pooled(table)
-        rows += _comparison_rows(form, pooled, labels, reasons, rate, keys)
+    model_reasons = _model_reasons(cfg, objective)
+    rows = _comparison_rows("model", model, labels, model_reasons, None, keys)
+    for baseline in baselines:
+        form, own = baseline.form, facts.get(baseline.form)
+        _, reasons = baseline_loss(baseline, cfg, own, objective)
+        pooled = _pooled(metrics[form]) if form in metrics else None
+        rows += _comparison_rows(form, pooled, labels, reasons, baseline.rate, keys, own)
+        if has_nulls(own) and known_parts(own):
+            same_rows = SAME_ROWS.format(form=form)
+            rows += _comparison_rows(same_rows, _pooled(metrics[same_rows]), labels,
+                                     model_reasons, None, keys, own)  # fmt: skip
     for part in PARTS:
         value, low, high = model.loc[(part, "mean_target")]
         rows.append(dict(zip(COMPARISON_COLUMNS, ["observed", part, MEAN_PREDICTION, value, low,
-                                                  high, ""], strict=True)))  # fmt: skip
+                                                  high, "", 0.0], strict=True)))  # fmt: skip
     table = pd.DataFrame(rows, columns=COMPARISON_COLUMNS)
     undefined = table["unavailable"].eq("") & ~np.isfinite(table["value"].to_numpy(dtype=float))
     return table.assign(unavailable=table["unavailable"].mask(undefined, UNDEFINED))
-
-
-def _check_scorers(metrics: dict[str, pd.DataFrame | None], forms: dict) -> None:
-    """Fail loud unless `metrics` holds the model's table and exactly the ranking forms' (a
-    column form's never None): a rate form has no table, and a missing one is never read as
-    "not chosen"."""
-    ranking = {"single_feature"} & set(forms)
-    ranking |= {form for form in COLUMN_FORMS if isinstance(forms.get(form), str)}
-    expected = {"model", *ranking}
-    unset = [form for form in COLUMN_FORMS if form in metrics and metrics[form] is None]
-    if set(metrics) != expected or metrics.get("model") is None or unset:
-        raise ValueError(
-            f"compare_baselines: metrics holds {sorted(metrics)}; it needs a table for `model` "
-            f"and each ranking baseline {sorted(ranking)} (single_feature None when none was "
-            "chosen)"
-        )
 
 
 def _pooled(table: pd.DataFrame) -> pd.DataFrame:
@@ -385,19 +401,23 @@ def _comparison_rows(
     reasons: dict[str, str],
     rate: float | None,
     keys: dict[str, str],
+    facts: dict | None = None,
 ) -> list[dict]:
-    """One scorer's rows per part and metric label: NaN with the label's reason when `reasons`
-    gives one, else `rate` (a rate form's, no interval) or the value and interval of `table`
-    under the label's key in the cell metrics (`keys`, else the label itself)."""
+    """One scorer's rows per part and metric label: NaN with its reason on a part where the
+    column baseline is null throughout (`facts`) or for a label `reasons` names, else `rate` (a
+    rate form's, no interval) or the value and interval of `table` under the label's key in the
+    cell metrics (`keys`, else the label itself)."""
     rows = []
     for part in PARTS:
+        left_out = 0.0 if facts is None else facts["null_share"][part]
+        absent = "" if part in known_parts(facts) else f"not available: null on every {part} row"
         for label in labels:
-            why = reasons.get(label, "")
+            why = absent or reasons.get(label, "")
             value, low, high = NAN, NAN, NAN
             if not why and rate is not None:
                 value = float(rate)
             elif not why:
                 value, low, high = table.loc[(part, keys.get(label, label))]
-            rows.append(dict(zip(COMPARISON_COLUMNS, [scorer, part, label, value, low, high, why],
-                                 strict=True)))  # fmt: skip
+            rows.append(dict(zip(COMPARISON_COLUMNS, [scorer, part, label, value, low, high, why,
+                                                      left_out], strict=True)))  # fmt: skip
     return rows

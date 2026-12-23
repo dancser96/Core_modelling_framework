@@ -165,6 +165,15 @@ def stats_by_task(
     return {"binary": stats, "regression": regression.set_index("feature")}
 
 
+def test_the_support_rule_moves_no_train_statistic(
+    data: tuple, stats: pd.DataFrame, variant: Callable[..., UseCaseConfig]
+) -> None:
+    """`strata.min_events` greys charts only: another value leaves every train statistic,
+    the cross-fitted level encoding's included, as it was."""
+    other = train_statistics(*data, variant(strata={"min_events": 1000}))
+    pd.testing.assert_frame_equal(other.set_index("feature"), stats)
+
+
 def test_a_strong_numerics_concordance_agrees_with_the_auc(
     data: tuple, stats: pd.DataFrame
 ) -> None:

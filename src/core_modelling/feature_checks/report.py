@@ -2,16 +2,15 @@
 (docs/components/feature_checks.md "The report", docs/components/reporting.md "The Feature
 Checks report").
 
-`build_views` turns the stored tables, EDA's concordance per window period, the meta, the
-resolved config after the run's entries, the ledger with its derived decisions, the held
-features and the audit log into the Stylers,
-figures and HTML blocks the report embeds and notebook 03 displays; `report_sections` arranges
-them as summary → core → extended → appendix. A flag holds a feature out of training until a
-person keeps or excludes it, a note never affects training (D-134): the report states both and
-never suggests a verb for a flag, and for near-duplicates it names the trade-off and leaves the
-choice to a person. A step left out of the `feature_checks` mapping reads "Not run"; what cannot
-be shown is decided before drawing and reads "Not available: <reason>" (D-035). Concordance axes
-stay plain, around 0.5.
+`build_views` turns the stored tables, EDA's concordance per window period, the meta, the config
+resolved on this run's findings, the ledger with its derived decisions, the held features and the
+audit log into the Stylers, figures and HTML blocks the report embeds and notebook 03 displays;
+`report_sections` arranges them as summary → core → extended → appendix. A flag holds a feature
+out of training until a person keeps or excludes it, a note never affects training (D-134): the
+report states both and never suggests a verb for a flag, and for near-duplicates it names the
+trade-off and leaves the choice to a person. A step `feature_checks` sets to null reads
+"Not run"; what cannot be shown is decided before drawing and reads "Not available: <reason>"
+(D-035). Concordance axes stay plain, around 0.5.
 
 `StageResult.views`, by key; a dict maps each subsection's name to its list of blocks:
 - `choices` (Styler): what was chosen, its value and the alternatives (D-032): the level, the
@@ -20,8 +19,9 @@ stay plain, around 0.5.
 - `headline` (HTML): EDA's headline numbers.
 - `warnings` (HTML): the numbered warnings, always the all-client one (D-030).
 - `raised` (Styler): per finding of the steps that ran, its kind and count, a flag's features.
-- `held` (list): the held features with the statistic behind each open flag (Styler, the
-  hold-out sentence its caption) or a line saying none.
+- `held` (list): the hold-out sentence, then the held features with the statistic behind each open
+  flag in two groups (Stylers): those to look at, and those whose open flags are all
+  `COLUMN_FACTS`; or a line saying none.
 - `steps` (dict step → list): per step in run order, its raised findings' texts (Styler), its
   findings table with the ledger's statistics beside it (or a line: not run, no finding), then
   what it could not test; redundancy shows one row per cluster before its feature table.
@@ -29,12 +29,10 @@ stay plain, around 0.5.
   values (Styler), then the two calls per finding to copy (a code block whose header comment
   says where CONFIG and ENVIRONMENT come from); a line when no flag is open.
 - `ledger` (Styler): every candidate with its derived decision and Feature Checks' columns.
-- `per_period` (list): a line saying the concordance per window period is in EDA's report,
-  then the PSI against the snapshot per compared period, every candidate (Styler).
 - `stability_chart` (Figure, or "Not available"): the concordance per window period of the
   features `concordance_unstable` raised, from EDA's `concordance_per_period`, greyed below
   `strata.min_events` (still tested).
-- `resolved_config` (HTML), `decisions`, `entries_written`, `timings` (Stylers): the appendix.
+- `resolved_config` (HTML), `decisions`, `timings` (Stylers): the appendix.
 """
 
 import numpy as np
@@ -44,14 +42,12 @@ from pandas.io.formats.style import Styler
 
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.eda.population import headline_formats
-from core_modelling.feature_checks.findings import FINDINGS, STEP_ORDER
+from core_modelling.feature_checks.findings import COLUMN_FACTS, FINDINGS, STEP_ORDER
 from core_modelling.reporting import blocks, charts
 from core_modelling.reporting.formats import (
     COUNT,
     column_formats,
     finding_number,
-    format_of,
-    plain_number,
 )
 from core_modelling.reporting.html import paragraph, preformatted, style_table
 from core_modelling.tasks import TASK_SPECS
@@ -92,12 +88,7 @@ ALL_CLIENTS = (
     "Feature Checks reads every eligible client of the observation window: people's feature "
     "decisions here have seen the labels of the clients that later form the test split."
 )
-WRITTEN = (
-    "The entries this run wrote: changed flag sets, then the run entry. A run whose report failed "
-    "to render leaves its entries written and the previous folder in place; the next run then "
-    "lists only its run entry, and the flags the failed run wrote show in the audit log above"
-)
-NOT_RUN = "Not run: the step is left out of the feature_checks mapping."
+NOT_RUN = "Not run: the step is set to null in feature_checks."
 NOTES_LISTED = "see Findings per step"  # notes run to dozens of features: kept off the summary
 
 
@@ -130,7 +121,6 @@ def build_views(
         "steps": {step: _step_views(step, tables, ledger, meta, task) for step in STEP_ORDER},
         "proposed_decisions": _review_views(tables["proposed_decisions"]),
         "ledger": _ledger_view(ledger, task),
-        "per_period": _per_period_views(tables["per_period"], meta, resolved),
         "stability_chart": _stability_chart(concordance_per_period, findings),
         **_appendix_views(meta, resolved, decisions),
     }
@@ -170,14 +160,14 @@ def _how_to_read(resolved: UseCaseConfig) -> list[str]:
 
 
 def _warnings(meta: dict) -> list[str]:
-    """The warnings: the skipped steps, whose earlier flags stay as the audit log has them, and
-    always the all-client warning (D-030)."""
+    """The warnings: the skipped steps, which hold no feature, and always the all-client warning
+    (D-030)."""
     skipped = meta["steps_skipped"]
     items = []
     if skipped:
         items.append(
-            f"The steps {', '.join(skipped)} were not run: they wrote no flag entry, so their "
-            "earlier flags stay open or closed as the audit log has them."
+            f"The steps {', '.join(skipped)} were not run: they raised no finding, so they hold no "
+            "feature out of training, not even one an earlier run flagged."
         )
     return [*items, ALL_CLIENTS]
 
@@ -208,24 +198,33 @@ def _summary_views(meta: dict, resolved: UseCaseConfig, held: pd.DataFrame) -> d
 
 def _values_text(values: dict) -> str:
     """A held feature's `flag_values` as dict-like text, `{'concordance_window': 0.9532}`."""
-    shown = (f"'{measure}': " + ("'not raised'" if value is None else finding_number(value))
-             for measure, value in values.items())  # fmt: skip
+    shown = (f"'{measure}': {finding_number(value)}" for measure, value in values.items())
     return "{" + ", ".join(shown) + "}"
 
 
 def _held_views(held: pd.DataFrame, task: str) -> list:
-    """The held features with their open flags and the statistic behind each, the hold-out
-    sentence their caption, or a line saying none is held."""
+    """The hold-out sentence, then the held features with their open flags and the statistic
+    behind each: first the ones to look at, then the ones whose open flags are all
+    `COLUMN_FACTS` (an empty group is left out); or a line saying none is held."""
     if held.empty:
         return [paragraph("No feature is held: no flag is open.")]
     table = held.assign(findings=held["findings"].map(_listed),
                         flag_values=held["flag_values"].map(_values_text))  # fmt: skip
-    caption = (
+    intro = (
         f"Held features: {len(held)}, each with its open flags and window statistics; "
-        f"flag_values: per open flag, the statistic that raised it; not raised: open from an "
-        f"earlier run. {HELD}"
+        f"flag_values: per open flag, the statistic that raised it. {HELD}"
     )
-    return [style_table(table, column_formats(table, task), caption=caption)]
+    facts = held["findings"].map(COLUMN_FACTS.issuperset)
+    groups = {
+        "Look at these: {} features with a flag to look into in the data": table[~facts],
+        "Nothing to decide unless you disagree: {} features flagged only as empty, constant or "
+        "nearly so": table[facts],
+    }
+    return [paragraph(intro)] + [
+        style_table(rows, column_formats(rows, task), caption=caption.format(len(rows)))
+        for caption, rows in groups.items()
+        if not rows.empty
+    ]
 
 
 def _step_views(
@@ -291,7 +290,7 @@ def _redundancy_views(
     by finding, cluster and value (descending), the cluster's columns joined beside each."""
     views: list = []
     if clusters.empty:
-        views.append(paragraph("No cluster: no pair reached a redundancy threshold."))
+        views.append(paragraph("No cluster: no pair reached correlation_max."))
     else:
         summary = _cluster_summary(clusters)
         caption = (
@@ -333,19 +332,21 @@ def _untested_view(untested: pd.DataFrame) -> Styler:
 
 def _review_views(proposed: pd.DataFrame) -> list:
     """The proposed decisions: one row per open flag finding with its threshold and each feature
-    beside this run's value, then the two calls per finding to copy, verb left to the person; a
-    line when no flag is open."""
+    beside this run's value, marked when it is in another row too, then the two calls per finding
+    to copy, verb left to the person; a line when no flag is open."""
     if proposed.empty:
         return [paragraph("No flag is open: nothing to decide.")]
+    rows_of = proposed["features"].explode().value_counts()
     features = [
-        "\n".join(f"{name}: {'not raised' if value is None else finding_number(value)}"
+        "\n".join(f"{name}: {finding_number(value)}" + (" (in another row too)"
+                                                       if rows_of[name] > 1 else "")
                   for name, value in zip(row.features, row.values, strict=True))
         for row in proposed.itertuples()
     ]  # fmt: skip
     table = proposed[["finding", "threshold"]].assign(features=features)
     caption = (
-        "One row per open flag, each feature with this run's value ('not raised': open from an "
-        "earlier run); a keep settles only the finding it names"
+        "One row per open flag, each feature with this run's value; a keep settles only the "
+        "finding it names"
     )
     styler = style_table(table, {"threshold": finding_number}, caption=caption)
     calls = "\n\n".join(
@@ -354,8 +355,9 @@ def _review_views(proposed: pd.DataFrame) -> list:
     header = (
         "# The calls to copy: each takes any subset of the finding's features. Put each feature in "
         "the call\n# you choose (keep some, exclude others, leave the rest held), delete what you "
-        "do not use and write\n# the reason; CONFIG and ENVIRONMENT are notebook 03's setup "
-        "cell's."
+        "do not use and write\n# the reason. Exclude a feature once, then drop it from the other "
+        "calls: they are refused while they\n# name it. CONFIG and ENVIRONMENT are notebook 03's "
+        "setup cell's."
     )
     return [styler.set_properties(subset=["features"], **{"white-space": "pre-line"}),
             preformatted(f"{header}\n\n{calls}")]  # fmt: skip
@@ -369,37 +371,10 @@ def _ledger_view(ledger: pd.DataFrame, task: str) -> Styler:
         table[column] = table[column].map(_listed)
     caption = (
         "The ledger with the derived decisions: held (an open flag holds it out of training), "
-        "kept and excluded (the entries in force), auto_excluded (lineage or unsupported), pass; "
-        "every column is in ledger.parquet"
+        "kept and excluded (the entries in force), auto_excluded (lineage, unsupported or a "
+        "declared baseline), pass; every column is in ledger.parquet"
     )
     return style_table(table, column_formats(table, task), caption=caption)
-
-
-def _per_period_views(per_period: pd.DataFrame, meta: dict, resolved: UseCaseConfig) -> list:
-    """A line pointing to EDA's report for the concordance per window period, then every
-    candidate's PSI against the snapshot per compared period as a feature × period table."""
-    periods = [label for labels in meta["compared_periods"].values() for label in labels]
-    psi = per_period.pivot(index="feature", columns="period", values="psi").reindex(
-        columns=periods, index=pd.unique(per_period["feature"])
-    )
-    stability = resolved.feature_checks.stability
-    fires = (
-        "the stability step did not run, so no psi note fires"
-        if stability is None
-        else f"a psi_window or psi_latest note fires at feature_checks.stability.psi_note_min = "
-        f"{plain_number(stability.psi_note_min)}, its _large flag at psi_max = "
-        f"{plain_number(stability.psi_max)}"
-    )
-    psi_caption = (
-        f"PSI of each compared period against the snapshot {meta['snapshot_period']}, label-free; "
-        f"{fires}; never the validation period"
-    )
-    return [
-        paragraph("Every candidate's concordance per window period is in EDA's report."),
-        style_table(
-            psi, dict.fromkeys(psi.columns, format_of("psi", resolved.task)), caption=psi_caption
-        ),
-    ]
 
 
 def _stability_chart(
@@ -421,12 +396,8 @@ def _stability_chart(
 
 
 def _appendix_views(meta: dict, resolved: UseCaseConfig, decisions: pd.DataFrame) -> dict:
-    """The resolved config, the audit log, the entries this run wrote and the timings."""
-    written = pd.DataFrame(meta["entries_written"], columns=["seq", "op", "finding"])
-    return {
-        "entries_written": style_table(written, caption=WRITTEN),
-        **blocks.appendix(resolved, decisions, meta["timings"]["seconds"], "Seconds per phase"),
-    }
+    """The resolved config, the audit log and the timings."""
+    return blocks.appendix(resolved, decisions, meta["timings"]["seconds"], "Seconds per phase")
 
 
 def _step_sections(views: dict) -> list[tuple[str, list]]:
@@ -447,11 +418,10 @@ def report_sections(views: dict) -> list[tuple[str, list]]:
             ("Ledger with decisions", [views["ledger"]]),
         ]),
         ("Extended", [
-            ("Per period", [*views["per_period"], views["stability_chart"]]),
+            ("Per period", [views["stability_chart"]]),
         ]),
         ("Appendix", [
             ("Resolved config", [views["resolved_config"]]),
-            ("Decisions", [views["decisions"]]), ("Entries written", [views["entries_written"]]),
-            ("Timings", [views["timings"]]),
+            ("Decisions", [views["decisions"]]), ("Timings", [views["timings"]]),
         ]),
     ]  # fmt: skip

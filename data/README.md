@@ -24,10 +24,11 @@ holds one entity's versions and scores, so a second entity on the same laptop ro
 
 | Path under `roots.shared` | Holds |
 |---|---|
-| `<use_case>/06_models/v003/` | A **registered version**, numbered per use case and never reused: the bundle and its documentation. No file in it names a run except `decisions.json`, the audit log copied whole (D-142 (c); `docs/components/lifecycle.md`) |
+| `<use_case>/06_models/v003/` | A **registered version**, numbered per use case and never reused: the bundle and its documentation, the audit log copied whole (`decisions.json`) included (`docs/components/lifecycle.md`) |
 | `<use_case>/07_model_output/period=<date>/scoring_batch_id=<id>/` | One **scoring batch**: the scores' parquet files and the batch's record `_batch.json`; one use case's folder reads as one table partitioned by both (`docs/components/inference.md`) |
 
-No folder or table under `roots.shared` is named by a run number, and no file there names a run except a version's `decisions.json` (D-142 (c)); `roots.production` is reserved for M3.
+No folder or table under `roots.shared` is named by a run number, and no file there names a run
+except a version's `decisions.json` (D-142 (c)). `roots.production` is reserved for M3.
 
 The inputs are the environment file's `sources`, mapped by logical name wherever they physically
 are. On a laptop they sit beside the use-case folders:

@@ -1,19 +1,14 @@
-"""The model card's page (reporting.md "The model card"): the card's facts as tables only.
+"""The one-page model card (reporting.md "The one-page card"): the card's facts as tables and
+text.
 
-`render_card` takes the card dict alone (`evaluation/records/card.py` builds it), so it renders
-a card read back from `model_card.json`. Per section a table of its single facts and one table
-per list of records, through the shared renderer without plotly.js: a small page with no
-script. `render_card_page` is the one-page card (reporting.md "The one-page card"): seven
-blocks of tables and text from the same record, in a page of its own sized for one A4 sheet,
-so `register` renders both again from a version's copy. This module owns the card's
-`schema_version` and section order, which the builder imports (the lower module), and both
-renderers refuse a card of another version; the one-page card also refuses a card of this
-version written before its slices and its considerations' sentences (`check_page_keys`).
+`render_card_page` takes the card dict alone (`evaluation/records/card.py` builds it), so it
+renders a card read back from `model_card.json`, which holds every fact: seven blocks in a page
+sized for one A4 sheet, with no script, and `register` renders it again from a version's copy.
+This module owns the card's `schema_version` and section order, which the builder imports (the
+lower module), and the renderer refuses a card of another version.
 """
 
 import itertools
-import json
-import math
 from html import escape
 
 import pandas as pd
@@ -21,8 +16,9 @@ from pandas.io.formats.style import Styler
 
 from core_modelling.config.identities import short
 from core_modelling.reporting.formats import COUNT, SHARE, plain_number
-from core_modelling.reporting.html import paragraph, render_report, style_table, table_html
+from core_modelling.reporting.html import paragraph, style_table, table_html
 from core_modelling.reporting.theme import THEME
+from core_modelling.statistics.metrics import train_out_of_fold
 from core_modelling.statistics.score_cells import PARTS
 from core_modelling.tasks import TASK_SPECS
 
@@ -46,45 +42,27 @@ PAGE_WARNINGS = 5  # the considerations the page lists; the card holds every one
 PAGE_SLICES = 4  # the configured slices the page lists; the card holds every one
 TRAIN_OUT_OF_FOLD = "train (out-of-fold)"  # the page's train column: Training's out-of-fold value
 NOT_AVAILABLE = "not available"
-SAMPLED_RATE = "at train's sampled rate, unlike test"  # why a declared metric has no train value
-UNDEFINED_OUT_OF_FOLD = "undefined out of fold"  # Training's number is None
 NOT_REGISTERED = "not registered"  # the version and registration of a card in a run folder
 # A run folder's card: its sign-off and lifecycle are empty by design (D-142 (d))
 ON_REGISTERED_COPY = "The sign-off and the lifecycle are filled on the registered copy."
 NOT_SET = "not set"  # a product or activity the config leaves empty
-# What the audit log does to a signed final feature after the sign-off, by the item's `state`
-LATER_DECISION = {"excluded": "excludes {feature}", "held": "holds {feature} on an open flag"}
 
 
-def render_card(card: dict) -> str:
-    """The card as one small self-contained page, tables only: per section in `CARD_SECTIONS`
-    order a table of its single facts (a nested key dotted) and one table per list of records;
-    the schema version opens the details, and a filled sign-off's `later_decisions` follow it as
-    lines (`_later_decision_lines`); an empty sign-off or lifecycle (a run folder's card) reads
-    `ON_REGISTERED_COPY`. The title (`_title`) names no run. A card of another `schema_version`
-    is refused."""
-    _check_version(card)
-    sign_off = dict(card["sign_off"])
-    later = sign_off.pop("later_decisions") if sign_off else []
-    contents = {**card, "details": {"schema_version": card["schema_version"], **card["details"]},
-                "sign_off": sign_off}  # fmt: skip
-    blocks = {name: _section_blocks(contents[name]) for name in CARD_SECTIONS}
-    blocks["sign_off"] += _later_decision_lines(later)
-    for name in ("sign_off", "lifecycle"):
-        if not card[name]:
-            blocks[name] = [paragraph(ON_REGISTERED_COPY)]
-    sections = [(name.replace("_", " ").capitalize(), blocks[name]) for name in CARD_SECTIONS]
-    return render_report(_title(card["details"]), sections, plotly=False)
+def describe_later_decision(item: dict) -> str:
+    """One of a registered sign-off's `later_decisions` in words: the final feature and the
+    audit-log entry that excludes it, or the findings Feature Checks holds it on and the
+    `include` that let them hold it again, if one did."""
+    if item["state"] == "excluded":
+        return f"{item['feature']} is excluded by audit-log entry {item['entry']}"
+    again = "" if item["entry"] is None else f" (included by audit-log entry {item['entry']})"
+    return f"{item['feature']} is held by Feature Checks on {', '.join(item['findings'])}{again}"
 
 
 def _later_decision_lines(later: list[dict]) -> list[str]:
-    """One line per final feature the audit log excluded or held between training and the
-    sign-off (the registered sign-off's `later_decisions`: `feature`, `state`, `entry`); none
-    when empty. `register` refuses a decision later than the sign-off, so the signer saw each."""
-    return [paragraph(f"At this sign-off the audit log "
-                      f"{LATER_DECISION[item['state']].format(feature=item['feature'])} "
-                      f"(entry {item['entry']}); the model keeps it as trained.")
-            for item in later]  # fmt: skip
+    """One line per final feature excluded or held between training and the sign-off; none when
+    empty. `register` refuses a decision later than the sign-off, so the signer saw each."""
+    return [paragraph(f"At this sign-off, {describe_later_decision(item)}; the model keeps it as "
+                      "trained.") for item in later]  # fmt: skip
 
 
 def _check_version(card: dict) -> None:
@@ -104,70 +82,17 @@ def _title(details: dict) -> str:
             f"{details['dates']['trained_at'][:10]}")  # fmt: skip
 
 
-def _section_blocks(content: dict | list) -> list:
-    """One section's tables: a list of records is one table; a dict gives its single facts in
-    one table, then each list of records in its own, captioned by its key; empty gives `none`."""
-    if not content:
-        return ["<p>none</p>"]
-    if isinstance(content, list):
-        return [_records_table(content, None)]
-    facts, lists = _flatten(content, "")
-    blocks = [_facts_table(facts)] if facts else []
-    return blocks + [_records_table(records, key) for key, records in lists.items()]
-
-
-def _flatten(content: dict, prefix: str) -> tuple[dict, dict[str, list[dict]]]:
-    """A section's single facts by dotted key (a nested dict opened, an empty one kept as a
-    value) and its lists of records by key."""
-    facts, lists = {}, {}
-    for key, value in content.items():
-        name = f"{prefix}{key}"
-        if isinstance(value, dict) and value:
-            inner_facts, inner_lists = _flatten(value, f"{name}.")
-            facts |= inner_facts
-            lists |= inner_lists
-        elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
-            lists[name] = value
-        else:
-            facts[name] = value
-    return facts, lists
-
-
-def _cell(value: object) -> str:
-    """One value as a table cell reads it: blank for None and NaN (a key a record lacks, a null
-    number once in a frame), an integer as it is (a seed is no quantity), a float through
-    `plain_number`, a list or mapping as compact JSON."""
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return ""
-    if isinstance(value, bool | int | str):
-        return str(value)
-    if isinstance(value, float):
-        return plain_number(value)
-    return json.dumps(value)
-
-
-def _facts_table(facts: dict) -> Styler:
-    """Single facts as a two-column table (fact, value)."""
-    frame = pd.DataFrame({"fact": list(facts), "value": [_cell(v) for v in facts.values()]})
-    return style_table(frame)
-
-
-def _records_table(records: list[dict], caption: str | None) -> Styler:
-    """A list of records as a table, a column per key in first-seen order."""
-    return style_table(pd.DataFrame(records).astype(object).map(_cell), caption=caption)
-
-
 def render_card_page(card: dict) -> str:
     """The one-page card: the seven blocks of `PAGE_HEADINGS` as tables and text for one A4
     sheet printed from the browser, no chart and no script, from the card's record alone;
     `NOT_REGISTERED` for the version and the registration and `ON_REGISTERED_COPY` for the
     sign-off where the lifecycle and the sign-off are empty. A card of another
-    `schema_version`, or one written before the page's keys, is refused."""
+    `schema_version` is refused."""
     _check_version(card)
-    check_page_keys(card)
     details, intended_use, performance = card["details"], card["intended_use"], card["performance"]
     keep_fraction = card["data"]["sampling"].get("keep_fraction")
-    train = train_out_of_fold(card["training"]["train_metrics"], details["task"], keep_fraction)
+    order_metric = TASK_SPECS[details["task"]]["order_metrics"][0]
+    train = train_out_of_fold(card["training"]["train_metrics"], order_metric, keep_fraction)
     blocks = {
         "header": [_page_header(details, card["lifecycle"])],
         "predicts": _page_predicts(intended_use),
@@ -181,17 +106,6 @@ def render_card_page(card: dict) -> str:
         "footer": [_page_footer(details)],
     }
     return _page(_title(details), blocks)
-
-
-def check_page_keys(card: dict) -> None:
-    """Refuse a card written before `performance.slices` and the considerations' `text`, which
-    the page reads, naming the fix."""
-    missing = [] if "slices" in card["performance"] else ["performance.slices"]
-    if not all("text" in item for item in card["considerations"]):
-        missing.append("considerations' text")
-    if missing:
-        raise ValueError(f"the model card lacks {' and '.join(missing)}: it was written by an "
-                         "older framework version; run Evaluation again")  # fmt: skip
 
 
 def _page(title: str, blocks: dict[str, list]) -> str:
@@ -304,26 +218,6 @@ def _page_performance(performance: dict, decision: dict, train: dict[str, float 
     return style_table(table.rename_axis("scorer").reset_index(), caption=caption)
 
 
-def train_out_of_fold(
-    train: dict, task: str, keep_fraction: float | None
-) -> dict[str, float | str]:
-    """Training's out-of-fold number per metric it holds, by the metric's name, from its
-    `train_metrics` (the card's `training.train_metrics`): the task's first order metric's
-    out-of-fold concordance (the same measure: the AUC for a binary target, the concordance for
-    an amount) and the declared metric's out-of-fold value. In place of a number, the reason
-    there is none like test's: `SAMPLED_RATE` for the declared metric when the train split was
-    sampled (`keep_fraction` below 1), `UNDEFINED_OUT_OF_FOLD` where Training's number is None.
-    Never an in-sample number. The one-page card and the report's baselines table both read it.
-    """
-    order = TASK_SPECS[task]["order_metrics"][0]
-    sampled = keep_fraction is not None and keep_fraction < 1
-    values = {order: train["out_of_fold_concordance"]}
-    values[train["metric"]] = (SAMPLED_RATE if sampled and train["metric"] != order
-                               else train["out_of_fold"])  # fmt: skip
-    return {metric: UNDEFINED_OUT_OF_FOLD if value is None else value
-            for metric, value in values.items()}  # fmt: skip
-
-
 def _train_cells(headline: list[str], train: dict[str, float | str]) -> dict[str, str]:
     """The model's train cell per headline metric, from `train_out_of_fold`'s `train`: its
     number, or `not available` for a headline metric with a reason in its place or none."""
@@ -363,11 +257,11 @@ def _page_slices(slices: list[dict], task: str) -> list:
             cells.setdefault(row["slice"], {})[f"{names[measure]} on {row['part']}"] = cell
     columns = [f"{names[measure]} on {part}" for measure in formats for part in PARTS]
     table = pd.DataFrame.from_dict(cells, orient="index").reindex(columns=columns)
-    caption = "Configured slices, pooled over each part's periods; intervals in the model card"
+    caption = "Configured slices, pooled over each part's periods; intervals in model_card.json"
     shown = style_table(table.head(PAGE_SLICES).rename_axis("slice").reset_index(), caption=caption)
     if len(table) <= PAGE_SLICES:
         return [shown]
-    return [shown, paragraph(f"{len(table) - PAGE_SLICES} more in the model card.")]
+    return [shown, paragraph(f"{len(table) - PAGE_SLICES} more in model_card.json.")]
 
 
 def _page_features(features: dict) -> list:
@@ -392,7 +286,8 @@ def _page_to_know(considerations: list[dict], sign_off: dict) -> list:
     blocks = [style_table(pd.DataFrame(shown), caption="Warnings") if shown
               else paragraph("No warnings.")]  # fmt: skip
     if len(considerations) > PAGE_WARNINGS:
-        blocks.append(paragraph(f"{len(considerations) - PAGE_WARNINGS} more in the model card."))
+        more = len(considerations) - PAGE_WARNINGS
+        blocks.append(paragraph(f"{more} more in model_card.json."))
     if not sign_off:
         return [*blocks, paragraph(ON_REGISTERED_COPY)]
     signed = (f"Signed off by {sign_off['signed_by']} on {sign_off['signed_at'][:10]} "

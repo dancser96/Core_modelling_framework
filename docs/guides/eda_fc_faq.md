@@ -1,11 +1,12 @@
 # EDA and Feature Checks: questions and answers
 
-**What this is:** short answers to the questions that came up while EDA and Feature Checks were
-designed, reviewed and tried (M2.2, closed 2026-11-11). Each answer names the doc or the function
-that owns the detail; when the two disagree, the owner is right.
+**What this is:** short answers to the questions a data scientist or a reviewer asks about EDA and
+Feature Checks. Each names the doc or the function that owns the detail; when the two disagree,
+the owner is right.
 
 **Related:** [eda](../components/eda.md) · [feature checks](../components/feature_checks.md) ·
 [dataset](../components/dataset.md) (the counts table) · [feature ledger](../components/feature_ledger.md) ·
+[audit log](../components/audit_log.md) ·
 [config](../components/config.md) · [environment](../components/environment.md) ·
 `notebooks/review/00_eda_fc_helper.ipynb` (where each number comes from, step by step)
 
@@ -24,12 +25,15 @@ candidates. Key features, thresholds and other EDA or Feature Checks settings ar
 folder stays and the stage is rerun in it. A changed filter is new data, so the folder is new.
 
 **What happens to my decisions when the folder changes?**
-The new folder starts with an empty decision audit log: decisions belong to one data definition.
-The old folder stays on disk and nothing reads it.
+The new folder starts with an empty audit log: decisions belong to one data definition. After EDA
+and Feature Checks have run on the new one, `decide <config> --copy-from <definition>`
+(`copy_decisions`) carries the `exclude` and `keep` decisions over from the old folder; settings,
+reverts and sign-offs are never copied. Nothing else reads the old folder
+([audit log](../components/audit_log.md)).
 
 **When must a stage be rerun?**
 - An EDA setting changed: rerun EDA. The stored Feature Checks is then refused as stale, so rerun
-  it too. Any EDA rerun clears Feature Checks' output.
+  it too. Any EDA rerun removes the stored Feature Checks result.
 - A source was pointed at another path or table in the environment file: that is other data under
   the same folder. The next stage refuses, names the source and both locations, and asks for a
   rerun (after Target Factory when the config reads a model input built from the moved source).
@@ -47,10 +51,13 @@ No. A notebook or the CLI loads the file it is given. To try settings, copy the 
 Because it is not per use case. It is a source in the environment file with a logical name, and
 several use cases may share one table: both examples read `retail_acquisition_input`.
 
-**Can a `revert` undo the flags Feature Checks wrote?**
-Yes, on purpose: a revert is a person's explicit act. Training opens with the held, excluded
-and kept features in force and warns when fewer are held than Feature Checks' run held
-([training](../components/training.md), requirement 1).
+**Can a `revert` release a feature Feature Checks holds?**
+No. Feature Checks writes no audit-log entry: a feature is held by the findings its latest run
+stored, and a `revert` undoes people's entries only. Three things release it: a `keep` that settles
+the finding, an `exclude`, which takes it out for good, or a Feature Checks run that no longer
+raises the finding, because the column was fixed upstream or a threshold moved. Reverting a `keep`
+holds the feature again ([feature checks](../components/feature_checks.md) → Flags act: the
+hold-out).
 
 ## The counts table
 
@@ -131,8 +138,9 @@ even at the bank's size.
 **What does a flag do, and how does it differ from a note?**
 A flag says "this should not enter a model as it is": it holds the feature out of training at
 both automation levels until a person keeps or excludes it. A note says "look at this" and never
-affects training. A `keep` names the findings it settles, so a later, different flag holds the
-feature again; an `exclude` removes the feature whatever its flags.
+affects training. A `keep` names the findings it settles, so a different finding raised later holds
+the feature again, while the same finding with new values does not; an `exclude` removes the feature
+whatever its flags.
 
 **A feature with little support was flagged. Why was the check not skipped?**
 No check skips for low support. Each finding states its support and whether the value is more
@@ -151,9 +159,10 @@ range relative to the feature's signal keeps a large population's tiny wobble fr
 
 **Which periods do the drift findings compare?**
 `psi_window`: the window's first period against its last. `psi_latest`: the window's last period
-against the latest period. `concordance_unstable`: every window period. Periods after the window
-are compared without labels, because their target windows reach into the validation period's;
-the validation period itself is never read.
+against the latest period. Each is a note from a PSI of 0.10 and, as `psi_window_large` or
+`psi_latest_large`, a flag from 0.25. `concordance_unstable` reads every window period. Periods after
+the window are compared without labels, because their target windows reach into the validation
+period's; the validation period itself is never read.
 
 **Why 20 events for a bin but `strata.min_events` for a stratum or a period?**
 A 95% interval's half-width is about 1.96/√k of the rate: ±44% at 20 events, ±28% at 50. The

@@ -25,9 +25,10 @@ from core_modelling.artifacts import StageResult
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import KeyFeatures
 from core_modelling.dataset import Frames, build_frames
-from core_modelling.dataset.counts import (
+from core_modelling.dataset.panel import _check_named_features
+from core_modelling.eda.capture import capture_curve, capture_table
+from core_modelling.eda.counts import (
     bin_edges,
-    cap_levels,
     count_cells,
     window_clients,
     window_levels,
@@ -77,15 +78,16 @@ from core_modelling.eda.slices import (
     slice_shares,
     slice_tables,
 )
+from core_modelling.eda.warnings import eda_warnings
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.ledger import COLUMNS_BY_STAGE
 from core_modelling.periods import PERIODS
 from core_modelling.reporting.formats import finding_number, plain_number
 from core_modelling.reporting.theme import THEME
-from core_modelling.statistics.capture import capture_curve, capture_table
 from core_modelling.statistics.cells import pool_periods
 from core_modelling.statistics.distributions import bin_labels, merge_bins, quantile_edges
 from core_modelling.statistics.intervals import wilson_interval
+from core_modelling.statistics.levels import cap_levels
 from core_modelling.statistics.scope import encoding_prior_rows, scope_statistics
 from core_modelling.tasks import TASK_SPECS
 
@@ -118,22 +120,18 @@ def cells(eda_frames: Frames, in_memory: UseCaseConfig) -> pd.DataFrame:
 @pytest.fixture(scope="module")
 def ranking(eda_frames: Frames, in_memory: UseCaseConfig, cells: pd.DataFrame) -> pd.DataFrame:
     """The ranked statistics of the three features."""
-    return rank_features(_statistics(eda_frames, in_memory, cells, exact=False))
+    return rank_features(_statistics(eda_frames, in_memory, cells))
 
 
-def _statistics(
-    frames: Frames, cfg: UseCaseConfig, cells: pd.DataFrame, exact: bool
-) -> pd.DataFrame:
+def _statistics(frames: Frames, cfg: UseCaseConfig, cells: pd.DataFrame) -> pd.DataFrame:
     """`feature_statistics` of `FEATURES` on the frames' snapshot and window."""
     window = [MONTH.label(p) for p in _window(cfg)]
     kinds = {name: frames.meta["kinds"][name] for name in FEATURES}
-    prior_rows = encoding_prior_rows(cells, cfg.task, cfg.strata.min_events, window)
+    prior_rows = encoding_prior_rows(cells, cfg.task, window)
     clients = window_clients(frames.rows, _window(cfg))
     levels = count_levels(frames.snapshot, kinds)
     snapshot = frames.meta["snapshot_period"]
-    return feature_statistics(
-        cells, kinds, cfg.task, snapshot, window, clients, prior_rows, levels, exact
-    )
+    return feature_statistics(cells, kinds, cfg.task, snapshot, window, clients, prior_rows, levels)
 
 
 def test_the_ranking_holds_the_ledger_columns_ranked_by_value(
@@ -244,7 +242,7 @@ def test_unavailable_statistics_are_decided_up_front_and_a_flip_reads_below_half
                "non_event_effective": 100.0, "rows": 200.0, "effective": 200.0}  # fmt: skip
     levels = dict.fromkeys(kinds, 2)
     stats = feature_statistics(
-        cells, kinds, "binary", periods[1], periods, clients, 10.0, levels, False
+        cells, kinds, "binary", periods[1], periods, clients, 10.0, levels
     ).set_index("feature")
     reasons = {"no_events": "no events among the non-null rows",
                "one_value": "a single target value among the non-null rows",
@@ -256,10 +254,10 @@ def test_unavailable_statistics_are_decided_up_front_and_a_flip_reads_below_half
         assert np.isnan(stats.loc[name, ["concordance", "concordance_se"]].astype(float)).all()
     assert stats.loc["flips", "unavailable"] == "" and stats.loc["flips", "direction"] == "-"
     args = ("numeric", "binary", periods, 10.0, 1)
-    down = per_period_concordance(cells, "flips", *args, -1, False)
-    up = per_period_concordance(cells, "flips", *args, 1, False)
+    down = per_period_concordance(cells, "flips", *args, -1)
+    up = per_period_concordance(cells, "flips", *args, 1)
     current = cells.loc[cells["feature"] == "flips"]
-    signed = scope_statistics(current, "numeric", [periods[0]], "binary", periods, 10.0, False,
+    signed = scope_statistics(current, "numeric", [periods[0]], "binary", periods, 10.0,
                               None)["signed"]  # fmt: skip
     assert down["concordance"].iloc[0] == pytest.approx(1 - signed) and signed < 0.5
     assert (down["concordance"] > 0.5).all() and (up["concordance"] < 0.5).all()
@@ -269,7 +267,7 @@ def test_unavailable_statistics_are_decided_up_front_and_a_flip_reads_below_half
     signs = ["raw_sign", "raw_sign_window"]
     assert (stats.loc["flips", signs] == -1).all()
     assert (stats.loc[list(reasons), signs] == 0).all().all()
-    gone = per_period_concordance(cells, "no_events", *args, 0, False)
+    gone = per_period_concordance(cells, "no_events", *args, 0)
     assert gone["concordance"].isna().all() and gone["unavailable"].str.startswith("not").all()
 
 
@@ -293,7 +291,6 @@ def test_a_u_shaped_numeric_reaches_its_window_value_only_in_best_order() -> Non
     kinds = {"u_numeric": "numeric", "u_code": "categorical"}
     stats = feature_statistics(
         cells, kinds, "binary", PERIODS_TWO[1], PERIODS_TWO, CLIENTS, 10.0, dict.fromkeys(kinds, 5),
-        False,
     ).set_index("feature")  # fmt: skip
     numeric = stats.loc["u_numeric"]
     assert numeric["concordance_window"] == pytest.approx(0.5, abs=0.01)
@@ -315,12 +312,12 @@ def test_concordance_per_period_reads_every_ranked_feature_in_its_window_directi
                        _hand_cells("u_code", _u_shaped_rows(40))])  # fmt: skip
     ranking = pd.DataFrame({"feature": ["u_code", "rising"], "kind": ["categorical", "numeric"],
                             "raw_sign_window": [1, 1]})  # fmt: skip
-    table = concordance_per_period(cells, ranking, "binary", PERIODS_TWO, 10.0, 200, False)
+    table = concordance_per_period(cells, ranking, "binary", PERIODS_TWO, 10.0, 200)
     assert table.columns.tolist() == ["feature", "period", "rows", "support", "concordance", "se",
                                       "insufficient", "unavailable"]  # fmt: skip
     assert table["feature"].tolist() == ["u_code", "u_code", "rising", "rising"]
     alone = per_period_concordance(cells, "rising", "numeric", "binary", PERIODS_TWO, 10.0, 200,
-                                   1, False)  # fmt: skip
+                                   1)  # fmt: skip
     pd.testing.assert_frame_equal(table.iloc[2:].reset_index(drop=True), alone)
     assert (table["concordance"] > 0.5).all()
     assert table["insufficient"].tolist() == [False, False, True, True]  # 220 and 160 events
@@ -455,11 +452,28 @@ def test_the_other_tables_build_on_the_unit_preset(
     boxes = quartiles_by_target(snapshot, "age", in_memory.task)
     assert boxes["target_class"].tolist() == ["0", "1"]
     assert ((boxes["q1"] <= boxes["median"]) & (boxes["median"] <= boxes["q3"])).all()
-    prior_rows = encoding_prior_rows(cells, in_memory.task, in_memory.strata.min_events, window)
+    prior_rows = encoding_prior_rows(cells, in_memory.task, window)
     for feature, kind in kinds.items():
-        args = (in_memory.task, window, prior_rows, in_memory.strata.min_events, 1, False)
+        args = (in_memory.task, window, prior_rows, in_memory.strata.min_events, 1)
         periods = per_period_concordance(cells, feature, kind, *args)
         assert periods["period"].tolist() == window and periods["se"].notna().all()
+
+
+@pytest.mark.parametrize("target", [[-30.0, 10.0], [-10.0, 10.0]])
+def test_the_group_tables_take_a_target_whose_mean_is_not_positive(
+    target: list[float], variant: Callable[..., UseCaseConfig]
+) -> None:
+    """A net amount with a negative or zero mean: the strata and group tables are built, the
+    estimates kept and the lift NaN."""
+    snapshot = pd.DataFrame(
+        {"eligible": 1, "target": target * 50, "segment": ["a", "b"] * 50}
+    )  # fmt: skip
+    strata = variant(strata={"variables": ["segment"]}).strata
+    base = snapshot["target"].mean()
+    groups = group_table(snapshot, "segment", "categorical", None, "regression", base, None)
+    for table in (strata_tables(snapshot, strata, "regression"), groups):
+        assert table["lift"].isna().all()
+        assert sorted(table["estimate"].dropna()) == target
 
 
 def test_pivot_target_with_a_backticked_filter_and_columns(
@@ -541,8 +555,8 @@ def test_a_regression_target_runs_through_the_same_tables(
     cfg = variant(**REGRESSION)
     frames = build_frames(cfg, unit_env, spark, "eda")
     known = known_rows(frames.snapshot)["target"]
-    cells = _cells(frames, cfg, TASK_SPECS["regression"]["target_bins"](known, False))
-    stats = _statistics(frames, cfg, cells, exact=False)
+    cells = _cells(frames, cfg, TASK_SPECS["regression"]["target_bins"](known))
+    stats = _statistics(frames, cfg, cells)
     assert (stats["unavailable"] == "").all() and stats["concordance"].between(0.5, 1).all()
     assert stats["concordance_se"].notna().all()
     edges = bin_edges(frames.snapshot, {"age": "numeric"}, cfg.eda.bins)["age"]
@@ -559,6 +573,41 @@ def test_a_regression_target_runs_through_the_same_tables(
     assert (known_periods["estimate"] < known_periods["high"]).all()
 
 
+def test_a_join_that_left_periods_unmatched_or_labels_unchecked_is_a_warning(
+    in_memory: UseCaseConfig,
+) -> None:
+    """Each source's unmatched periods and the own upstream target's tail note are one warning
+    each; another use case's target on a shared model input gives none."""
+    tables = {
+        "population": pd.DataFrame({"period": ["2025-08"], "positive_rows": [5_000]}),
+        "target_per_period": pd.DataFrame(
+            {"period": ["all"], "support": 9_000, "positive_rows": 9_000, "insufficient": False}
+        ),
+        "strata": pd.DataFrame({"feature": [], "insufficient": []}, dtype=object),
+    }
+    tail = "upstream target 'y' of 'labels': the source ends at 2025-11"
+    log = [
+        {"step": "join", "source": "mart", "unmatched_periods": ["2025-07", "2025-08"]},
+        {"step": "join", "source": "labels", "use_case": in_memory.use_case, "upstream_tail": tail},
+        {"step": "join", "source": "labels", "use_case": "another", "upstream_tail": "not ours"},
+    ]
+    unmatched, upstream, _ = eda_warnings(tables, log, in_memory, "2025-08")
+    assert unmatched.startswith("The source mart has rows in 2025-07, 2025-08 but none matched")
+    assert upstream == f"The {tail}."
+
+
+def test_a_held_column_the_sources_lost_does_not_stop_eda(in_memory: UseCaseConfig) -> None:
+    """A held name comes from the last Feature Checks run, which an EDA rerun renews; a name a
+    person excluded still has to exist."""
+    panel = pd.DataFrame(columns=["unit_id", "period", "age"])
+    cfg = in_memory.model_copy(deep=True)
+    cfg.features.held = ["gone"]
+    _check_named_features(panel, cfg)
+    cfg.features.excluded = ["gone"]
+    with pytest.raises(ValueError, match=r"features.excluded names .*\['gone'\]"):
+        _check_named_features(panel, cfg)
+
+
 def test_a_concordance_row_without_any_period_reads_not_available() -> None:
     """When no window period has a concordance, the row says why instead of an empty chart, beside
     a numeric's boxes by target class when it has them."""
@@ -572,12 +621,13 @@ def test_a_concordance_row_without_any_period_reads_not_available() -> None:
          "q3": 3.0, "lower_whisker": 0.5, "upper_whisker": 4.0, "skew": 0.1}
     )  # fmt: skip
     alone = _concordance_row(
-        "x", {"per_period": periods, "quartiles": quartiles.iloc[:0]}, "binary"
+        "x", {"concordance_per_period": periods, "quartiles": quartiles.iloc[:0]}, "binary"
     )
     assert alone == [
         "<p>Not available: x&#x27;s concordance per period (no events among the non-null rows).</p>"
     ]
-    boxes, text = _concordance_row("x", {"per_period": periods, "quartiles": quartiles}, "binary")
+    tables = {"concordance_per_period": periods, "quartiles": quartiles}
+    boxes, text = _concordance_row("x", tables, "binary")
     assert len(boxes.data) == 2 and text == alone[0]
 
 
@@ -684,7 +734,7 @@ def test_a_null_categorical_on_a_panel_captures_its_share() -> None:
     captured = []
     for _ in range(20):
         cells = _slice_cells("c", _null_code_rows(rng, 2_000, periods))
-        prior_rows = encoding_prior_rows(cells, "binary", 50, periods)
+        prior_rows = encoding_prior_rows(cells, "binary", periods)
         ordered = ordered_categorical_bins(cells, periods[-1], periods, prior_rows)
         captured.append(capture_table(ordered, shares, 0.03, "binary", "")["capture"])
     np.testing.assert_allclose(np.mean(captured, axis=0), [0.05, 0.1], atol=0.025)
@@ -705,7 +755,7 @@ def test_slice_tables_order_categoricals_by_client_fold_and_take_the_decision_on
              (p, 2, 1, 5, 1), (p, 2, 0, 5, 1), (p, -1, 0, 40, 1)]  # fmt: skip
     numeric = _slice_cells("x", [(p, 0, 0, 325), (p, 1, 1, 125)])
     cells = pd.concat([_slice_cells("c", level), numeric])
-    prior_rows = encoding_prior_rows(cells, "binary", 50, [p])  # the run's, as `run_eda` hands it
+    prior_rows = encoding_prior_rows(cells, "binary", [p])  # the run's, as `run_eda` hands it
     order = ordered_categorical_bins(cells.loc[cells["feature"] == "c"], p, [p], prior_rows)
     by_fold = order.groupby("fold")["bin"].agg(list).to_dict()
     assert by_fold == {0: ["v0", "v1"], 1: ["v1", "v2", "v0", "null"]}
@@ -738,6 +788,7 @@ def test_a_regression_capture_needs_a_target_never_negative(
     kept; one whose mean is not positive has neither capture nor lift. The estimate stays."""
     p = "2025-08"
     resolved = variant(task="regression",
+                       data={"target": {"rule": "forward_sum", "column": "spend_cc_vol"}},
                        evaluation={"slices": {"top_pct": [0.5, 1.0], "top_n": []}})  # fmt: skip
     nan = [np.nan, np.nan]
     cases = {"": ((0.0, 10.0), 5.0, [1.0, 1.0], [2.0, 1.0], [10.0, 5.0]),
@@ -822,11 +873,12 @@ def test_the_slices_view_states_the_decision_and_draws_the_diagonal_as_a_referen
 ) -> None:
     """A top_n decision's paragraph gives its share of the labelled rows, the perfect and a
     random list and says the view is no baseline; the caption names the skipped count; the
-    `random` line is dashed and muted; without a key feature the view says not available."""
+    `random` line is dashed and muted; without a key feature, or without a slice, the view says
+    not available with that reason."""
     resolved = variant(decision={"type": "top_n", "n": 100},
                        evaluation={"slices": {"top_pct": [0.1], "top_n": [5_000]}})  # fmt: skip
     population = pd.DataFrame(
-        {"period": ["2025-08"], "known_target": [1_000], "positive_events": [50]}
+        {"period": ["2025-08"], "known_target": [1_000], "positive_rows": [50]}
     )
     slices = pd.DataFrame(
         {"feature": "x", "slice": ["decision n = 100", "top 10%"], "share": 0.1, "rows": 100.0,
@@ -836,7 +888,8 @@ def test_the_slices_view_states_the_decision_and_draws_the_diagonal_as_a_referen
     curve = pd.DataFrame({"feature": ["x", "x", "random", "random"], "share": [0.5, 1.0] * 2,
                           "capture": [0.9, 1.0, 0.5, 1.0]})  # fmt: skip
     tables = {"population": population, "slices": slices, "capture_curve": curve}
-    meta = {"snapshot_period": "2025-08", "snapshot_base": 0.05}
+    shares = slice_shares(resolved, 1_000)
+    meta = {"snapshot_period": "2025-08", "snapshot_base": 0.05, "slices": shares}
     views = _slices_views(tables, meta, resolved)
     text, (table, chart) = views["decision_note"], views["slices"]
     assert (
@@ -854,4 +907,8 @@ def test_the_slices_view_states_the_decision_and_draws_the_diagonal_as_a_referen
     empty = {**tables, "slices": slices.iloc[:0], "capture_curve": curve.iloc[:0]}
     assert _slices_views(empty, meta, resolved)["slices"] == [
         "<p>Not available: no key feature.</p>"
+    ]
+    assert _slices_views(empty, {**meta, "slices": {}}, resolved)["slices"] == [
+        "<p>Not available: no slice configured, or every count is above the labelled snapshot "
+        "rows.</p>"
     ]

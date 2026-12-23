@@ -54,7 +54,6 @@ def feature_statistics(
     clients: dict[str, float],
     prior_rows: float,
     levels: dict[str, int],
-    exact: bool,
 ) -> pd.DataFrame:
     """One row per feature of `kinds` (`STATISTIC_COLUMNS`): the ledger's EDA columns except
     `rank`, `key_feature` and `represented_by`, plus `kind`, `concordance_best_order_window`
@@ -65,14 +64,14 @@ def feature_statistics(
     `unavailable` ('' or the "not available: …" reason).
 
     `clients` is `counts.window_clients`' dict, `prior_rows` from `encoding_prior_rows`,
-    `levels` from `count_levels`, `exact` true when `eda.bins` is null.
+    `levels` from `count_levels`.
     """
     current = cells.loc[~cells["lagged"]]
     by_feature = dict(tuple(current.groupby("feature")))
     missing = sorted(set(kinds) - set(by_feature))
     if missing:
         raise ValueError(f"feature_statistics: the cells hold no current rows for {missing}")
-    args = (task, window_periods, prior_rows, exact)
+    args = (task, window_periods, prior_rows)
     records = []
     for name, kind in kinds.items():
         snapshot = scope_statistics(by_feature[name], kind, [snapshot_period], *args, clients=None)

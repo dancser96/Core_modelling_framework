@@ -90,6 +90,17 @@ def test_an_unknown_name_is_refused_with_its_closest_known_name(tmp_path: Path, 
         check_names(cfg, KNOWN)
 
 
+def test_a_baseline_the_candidate_patterns_leave_out_is_known(tmp_path: Path) -> None:
+    """A baseline column is never a feature, so excluding it from the candidates (or including
+    only others) is no unknown name; a misspelt one the patterns still match stays refused."""
+    decision = {"baselines": [{"previous_model": "old_score"}]}
+    for patterns in ({"include": ["*"], "exclude": ["old_*"]}, {"include": ["b*", "s*"]}):
+        cfg = _config(tmp_path, {"decision": decision, "features": {"candidates": patterns}})
+        check_names(cfg, KNOWN)
+    with pytest.raises(ValueError, match="decision.baselines: 'old_score'"):
+        check_names(_config(tmp_path, {"decision": decision}), KNOWN)
+
+
 def test_known_names_pass(tmp_path: Path) -> None:
     """The example's own names (its strata) are candidates, so nothing is refused."""
     check_names(_config(tmp_path, {}), KNOWN)

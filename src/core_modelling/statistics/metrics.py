@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from core_modelling.config.schema import Slices
 
 NAN = float("nan")
+SAMPLED_RATE = "at train's sampled rate, unlike test"  # why a declared metric has no train value
+UNDEFINED_OUT_OF_FOLD = "undefined out of fold"  # Training's number is None
 NEWTON_STEPS = 50  # the calibration line's iterations: a fit not converged by then has no maximum
 STEP_TOLERANCE = 1e-10  # Newton's step on the coefficients at which the fit has converged
 SLICE_COUNTS = ["rows", "target", "part_rows", "part_target"]  # what adds up over periods
@@ -426,3 +428,23 @@ def distribution_table(
             "class": name, "rows": rows, "share": share, "ratio": share / bin_share,
         }))  # fmt: skip
     return pd.concat(frames, ignore_index=True)
+
+
+def train_out_of_fold(
+    train: dict, order_metric: str, keep_fraction: float | None
+) -> dict[str, float | str]:
+    """Training's out-of-fold number per metric it holds, by the metric's name, from its
+    `train_metrics` (the card's `training.train_metrics`): `order_metric`'s (the task's first
+    order metric)
+    out-of-fold concordance (the same measure: the AUC for a binary target, the concordance for
+    an amount) and the declared metric's out-of-fold value. In place of a number, the reason
+    there is none like test's: `SAMPLED_RATE` for the declared metric when the train split was
+    sampled (`keep_fraction` below 1), `UNDEFINED_OUT_OF_FOLD` where Training's number is None.
+    Never an in-sample number. The one-page card and the report's baselines table both read it.
+    """
+    sampled = keep_fraction is not None and keep_fraction < 1
+    values = {order_metric: train["out_of_fold_concordance"]}
+    values[train["metric"]] = (SAMPLED_RATE if sampled and train["metric"] != order_metric
+                               else train["out_of_fold"])  # fmt: skip
+    return {metric: UNDEFINED_OUT_OF_FOLD if value is None else value
+            for metric, value in values.items()}  # fmt: skip

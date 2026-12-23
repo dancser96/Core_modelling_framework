@@ -17,16 +17,17 @@ false, and the references a condition may not make (§4.9; the keys, the target,
 filter's tag).
 """
 
+import json
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
 import pytest
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, Row, SparkSession
 from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
-from core_modelling.config.schema import Eligibility
+from core_modelling.config.schema import Eligibility, PreviousModel
 from core_modelling.dataset.eligibility import (
     _check_plain_sql,
     apply_eligibility,
@@ -34,16 +35,25 @@ from core_modelling.dataset.eligibility import (
     modelling_tags,
     resolve_candidates,
 )
-from core_modelling.dataset.model_input import METADATA_FILE, read_model_input, save_model_input
+from core_modelling.dataset.model_input import (
+    METADATA_FILE,
+    _check_labels_reach,
+    read_model_input,
+    save_model_input,
+)
 from core_modelling.dataset.panel import (
     DROP_REASONS,
+    JoinedSource,
     _check_shared_definition,
+    _join_entry,
+    _window_null_share,
     build_panel,
     load_panel,
     prepare_panel,
     read_side_columns,
     target_column,
 )
+from core_modelling.dataset.scoring_rows import _eligibility_steps
 from core_modelling.environment import EnvironmentConfig, Source
 from core_modelling.periods import PERIODS
 
@@ -154,7 +164,26 @@ def test_panel_joins_the_sources_and_targets_to_the_spine(
     assert target["column"] == "target_cc_acquisition" and target["source"] == "retail_holdings"
     assert target["lineage"] == ["value"] and target["target_window"] == 3
     assert target["observation_window"] == {"first": "2024-11", "last": "2024-12"}
-    assert target["validation_period"] == "2025-03" and target["null_in_window_share"] == 0.0
+    assert target["validation_period"] == "2025-03"
+    counts = target["null_in_window"]
+    assert counts["complete"]["2024-11"] == 3 and counts["complete"]["2025-06"] == 0
+    assert set(counts["with_null"].values()) == {0}
+
+
+def test_the_null_in_window_share_is_the_readers_windows(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """The share comes from the reader's own window, whatever window the table was saved for; an
+    upstream target, with no complete window counted, has none."""
+    counts = {"complete": {"2024-11": 10, "2024-12": 30, "2025-01": 60},
+              "with_null": {"2024-11": 10, "2024-12": 0, "2025-01": 0}}  # fmt: skip
+    cfg = _config(variant)  # the window 2024-11 … 2024-12
+    assert _window_null_share(counts, cfg) == 0.25
+    later = cfg.model_copy(deep=True)
+    later.time.observation_window.first = date(2024, 12, 31)
+    assert _window_null_share(counts, later) == 0
+    unknown = {"complete": dict.fromkeys(counts["complete"], 0), "with_null": counts["with_null"]}
+    assert _window_null_share(unknown, cfg) is None
 
 
 def test_two_configs_give_two_target_columns_each_prepared_for_its_own(
@@ -666,6 +695,21 @@ def test_join_entry_records_a_source_column_read_under_another_name(
     assert all(entry["columns"] and "unit_id" not in entry["columns"] for entry in log)
 
 
+def test_a_period_where_a_source_matches_nothing_is_a_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A source with rows in a period but no match there (one load's ids in another format) is
+    named with the period, printed and in its entry; a period it has no rows in is not."""
+    log = {"source": "extra", "period_tag": "period end", "columns": [], "periods": MONTHS[:2]}
+    matched = zip(MONTHS[:3], (2, 0, 0), strict=True)
+    by_period = {month: Row(period=month, rows=3, _from_extra=n) for month, n in matched}
+    source = JoinedSource(log, "_from_extra", "joined")
+    entry = _join_entry(source, by_period, Row(rows=9, _from_extra=2), MONTH)
+    assert entry["unmatched_periods"] == ["2024-12"]
+    out = capsys.readouterr().out
+    assert "warning: source 'extra' has rows in ['2024-12'] but none matched" in out
+
+
 def test_build_panel_prepares_the_one_config(
     spark: SparkSession,
     write_sources: Callable[..., EnvironmentConfig],
@@ -682,17 +726,41 @@ def test_build_panel_prepares_the_one_config(
     rows = {r.unit_id: r for r in panel.where(F.col("period") == MONTHS[0]).collect()}
     assert rows["a"].target == 1 and rows["c"].target == 0 and rows["a"].eligible == 1
     steps = [entry["step"] for entry in log]
-    assert steps == ["join", "join", "join", "contract", "contract", "contract", "contract"]
+    assert steps == ["join", "join", "join", "contract", "contract", "contract"]
     assert list(meta) == [
-        "data_definition_hash", "target_spec_hash", "hash_version", "lineage", "candidates", "tags"
+        "data_definition_hash", "target_spec_hash", "hash_version", "lineage", "candidates",
+        "baselines", "tags",
     ]  # fmt: skip
-    assert meta["lineage"] == ["value"]
+    assert meta["lineage"] == ["value"] and meta["baselines"] == []
     cfg = _config(variant).model_copy(deep=True)
     cfg.features.excluded = ["incom"]
     with pytest.raises(ValueError, match=r"features.excluded names columns .* \['incom'\]"):
         build_panel(cfg, env, spark)
     cfg.features.excluded = ["target"]
     with pytest.raises(ValueError, match=r"excluded names \['target'\], the framework's own"):
+        build_panel(cfg, env, spark)
+
+
+def test_the_panel_carries_a_baseline_column_the_patterns_leave_out(
+    spark: SparkSession,
+    write_sources: Callable[..., EnvironmentConfig],
+    variant: Callable[..., UseCaseConfig],
+    sources: dict[str, DataFrame],
+) -> None:
+    """A baseline column excluded from the candidates stays in the panel under
+    `meta["baselines"]`, for Evaluation to carry; one that is a candidate is listed there only
+    once, as a candidate; one no source has fails loud before EDA."""
+    env = write_sources(sources)
+    cfg = _config(variant).model_copy(deep=True)
+    cfg.decision.baselines = [PreviousModel(previous_model="score")]
+    panel, _, meta = build_panel(cfg, env, spark)
+    assert "score" in meta["candidates"] and meta["baselines"] == []
+    cfg.features.candidates.exclude = ["score"]
+    panel, _, meta = build_panel(cfg, env, spark)
+    assert "score" not in meta["candidates"] and meta["baselines"] == ["score"]
+    assert "score" in panel.columns
+    cfg.decision.baselines = [PreviousModel(previous_model="scoer")]
+    with pytest.raises(ValueError, match=r"decision.baselines names columns .* \['scoer'\]"):
         build_panel(cfg, env, spark)
 
 
@@ -716,6 +784,51 @@ def test_model_input_on_a_file_uri_is_saved_and_read_back(
     built, _, built_meta = build_panel(cfg, env, spark)
     assert sorted(panel.collect()) == sorted(built.collect())
     assert meta["candidates"] == built_meta["candidates"]
+
+
+@pytest.mark.parametrize(
+    ("file", "content", "match"),
+    [
+        ("part-0.parquet", {}, "is not empty and has no _model_input.json.*remove the folder"),
+        (
+            METADATA_FILE,
+            {"schema_version": 99, "framework_version": "9.0.0"},
+            r"schema_version 99 \(written by framework 9.0.0\), newer than .*framework pin",
+        ),
+    ],
+)
+def test_a_save_over_another_dataset_or_a_newer_table_is_refused(
+    spark: SparkSession,
+    unit_env: EnvironmentConfig,
+    variant: Callable[..., UseCaseConfig],
+    tmp_path: Path,
+    file: str,
+    content: dict,
+    match: str,
+) -> None:
+    """A folder holding files without a sidecar, and a table of a newer schema, are refused
+    before anything is written."""
+    sources = {**unit_env.sources, "model_input": Source(format="parquet", path=str(tmp_path))}
+    env = unit_env.model_copy(update={"sources": sources})
+    (tmp_path / file).write_text(json.dumps(content))
+    with pytest.raises(ValueError, match=match):
+        save_model_input(_config(variant, model_input="model_input"), env, spark)
+    assert [path.name for path in tmp_path.iterdir()] == [file]
+
+
+@pytest.mark.parametrize("last", ["2025-03-31", "2025-02-28"], ids=["at v", "before v"])
+def test_saved_upstream_labels_need_to_reach_the_validation_period_only(
+    variant: Callable[..., UseCaseConfig], last: str
+) -> None:
+    """A saved upstream target is read when its last known label is at the validation period
+    (2025-03) or later, no window after it asked for, and refused when it is earlier."""
+    cfg = _upstream(variant, "label")
+    target = {"upstream": True, "target_last": last}
+    if last == "2025-03-31":
+        _check_labels_reach(target, cfg, "path")
+        return
+    with pytest.raises(ValueError, match="has its last known label in 2025-02, .* reach 2025-03"):
+        _check_labels_reach(target, cfg, "path")
 
 
 def _eligibility(analysis: list[dict] = (), modelling: list[dict] = ()) -> Eligibility:
@@ -760,6 +873,36 @@ def test_eligibility_defines_drops_and_tags(keyed_panel: DataFrame) -> None:
     assert log[0]["null_condition"] == {"2024-11": 0, "2024-12": 0}
     assert log[1]["kind"] == "modelling" and log[1]["tagged_1"] == {"2024-11": 1, "2024-12": 1}
     assert log[1]["null_condition"] == {"2024-11": 1, "2024-12": 1}  # d: cc_flag null
+
+
+def test_rows_out_count_the_rows_every_filter_so_far_passes(keyed_panel: DataFrame) -> None:
+    """A modelling filter's `tagged_1` counts it alone, its `rows_out` the rows the filters before
+    it pass too; the scoring rows' funnel is those counts, each step's rows in the last's out."""
+    eligibility = _eligibility(
+        analysis=[{"name": "known", "filter": "income IS NOT NULL", "reason": "r"}],
+        modelling=[
+            {"name": "holders", "filter": "cc_flag = 1", "reason": "r"},
+            {"name": "segment_x", "filter": "segment = 'x'", "reason": "r"},
+        ],
+    )
+    panel, log = apply_eligibility(keyed_panel, eligibility, MONTH)
+    assert [entry["rows_out"]["2024-11"] for entry in log] == [2, 1, 0]
+    assert [entry["tagged_1"]["2024-11"] for entry in log[1:]] == [1, 1]
+    assert panel.where("eligible = 1").count() == 0
+    funnel = [(step["rows_in"], step["rows_out"]) for step in _eligibility_steps(log)]
+    assert funnel == [(8, 4), (4, 2), (2, 0)]  # both periods
+
+
+def test_a_nan_fails_a_condition_like_a_null(keyed_panel: DataFrame) -> None:
+    """Spark orders NaN above every number: read as a null first, a NaN income does not pass
+    `income > 500` and is counted as a null condition."""
+    income = F.when(F.col("unit_id") == "b", float("nan")).otherwise(F.col("income"))
+    eligibility = _eligibility(
+        modelling=[{"name": "earns", "filter": "income > 500", "reason": "r"}]
+    )
+    panel, log = apply_eligibility(keyed_panel.withColumn("income", income), eligibility, MONTH)
+    assert {row.unit_id for row in panel.where("eligible = 1").collect()} == {"a"}
+    assert log[0]["null_condition"] == {"2024-11": 3, "2024-12": 3}  # b's NaN, c and d null
 
 
 def test_define_in_the_analysis_list_serves_a_modelling_filter(keyed_panel: DataFrame) -> None:

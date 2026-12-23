@@ -1,12 +1,13 @@
 """The identities (D-088): the hashes that decide what reruns.
 
-Each hash is sha256 over the canonical JSON of a dict that names its parts, taken from the
-validated model's JSON dump (dates become ISO strings), so one config hashes the same on a laptop
-and inside the bank, and no two kinds of hash can coincide by content. The config hash keys the
-use-case definition, the data-definition hash the EDA and Feature Checks artifacts, the target-spec
-hash the saved model input (D-131), the resolved-input hash the run (D-125), the feature
-signature how a run's final features enter its model, which a sign-off approves (D-139), and the
-recipe hash what a retrain repeats (D-052). Writers store
+Each hash is sha256 over the canonical JSON of a dict that names its parts, taken from the validated
+model's JSON dump (dates become ISO strings), so one config hashes the same on a laptop and inside
+the bank, and no two kinds of hash can coincide by content. A saved resolved config is that dump, so
+its hashes are taken from the stored mapping itself: a field a later version adds with a default
+moves none of them. The config hash keys the use-case definition, the data-definition hash the EDA
+and Feature Checks artifacts, the target-spec hash the saved model input (D-131), the resolved-input
+hash the run (D-125), the feature signature how a run's final features enter its model, which a
+sign-off approves (D-139), and the recipe hash what a retrain repeats (D-052). Writers store
 `HASH_VERSION` beside every hash; `short` gives the prefix used in paths and `run_id`.
 """
 
@@ -36,38 +37,51 @@ def _sha256(text: str) -> str:
 
 
 def config_hash(cfg: UseCaseConfig) -> str:
-    """Every section after level resolution, without housekeeping and the replayed lists."""
+    """Every section, without housekeeping and the replayed lists."""
     data = cfg.model_dump(mode="json", exclude={"housekeeping": True, "features": REPLAY_FIELDS})
     return _sha256(canonical_json({"config": data}))
 
 
-def data_definition_parts(cfg: UseCaseConfig) -> dict:
+def _as_mapping(cfg: UseCaseConfig | dict) -> dict:
+    """A config's JSON dump; a saved config's stored mapping (`read_stored_config`) as it is."""
+    return cfg if isinstance(cfg, dict) else cfg.model_dump(mode="json")
+
+
+def data_definition_parts(cfg: UseCaseConfig | dict) -> dict:
     """What the data-definition hash is taken over: entity, task, sources, keys, eligibility,
-    target, period, observation window, `w` and candidates. `data.sources` is a part of its own,
-    never in `data`'s include list: the pinned digests depend on that."""
+    target, period, observation window, `w` and candidates. An eligibility step's `reason` is
+    documentation and left out, and the target's lineage, a set of columns, is sorted."""
+    raw = _as_mapping(cfg)
+    data, time = raw["data"], raw["time"]
+    eligibility = {
+        name: [{key: value for key, value in step.items() if key != "reason"} for step in steps]
+        for name, steps in data["eligibility"].items()
+    }
+    target = {**data["target"], "lineage": sorted(data["target"]["lineage"])}
     return {
-        "entity": cfg.entity,
-        "task": cfg.task,
-        "sources": cfg.data.sources.model_dump(mode="json"),
-        "data": cfg.data.model_dump(mode="json", include={"keys", "eligibility", "target"}),
-        "time": cfg.time.model_dump(
-            mode="json", include={"period", "observation_window", "target_window"}
-        ),
-        "features": cfg.features.model_dump(mode="json", include={"candidates"}),
+        "entity": raw["entity"],
+        "task": raw["task"],
+        "sources": data["sources"],
+        "data": {"keys": data["keys"], "eligibility": eligibility, "target": target},
+        "time": {key: time[key] for key in ("period", "observation_window", "target_window")},
+        "features": {"candidates": raw["features"]["candidates"]},
     }
 
 
-def data_definition_hash(cfg: UseCaseConfig) -> str:
+def data_definition_hash(cfg: UseCaseConfig | dict) -> str:
     """The hash that keys the EDA and Feature Checks artifacts (`data_definition_parts`)."""
     return _sha256(canonical_json(data_definition_parts(cfg)))
 
 
 def target_spec_hash(cfg: UseCaseConfig) -> str:
     """Task, target spec, keys, `w` and the target source: what one label column depends on (the
-    same upstream column read as binary and as regression is two labels)."""
+    same upstream column read as binary and as regression is two labels). The lineage, sorted,
+    is covered because a saved model input carries it and its reader takes it from there: a
+    leaked column added after the save must make the save stale (§4.6)."""
+    target = cfg.data.target.model_dump(mode="json")
     parts = {
         "task": cfg.task,
-        "target": cfg.data.target.model_dump(mode="json"),
+        "target": {**target, "lineage": sorted(target["lineage"])},
         "keys": cfg.data.keys.model_dump(mode="json"),
         "target_window": cfg.time.target_window,
         "target_source": cfg.data.sources.model_dump(mode="json")["targets"],
@@ -100,14 +114,15 @@ def feature_signature(features: list[dict]) -> str:
 
 
 def recipe_hash(recipe: dict) -> str:
-    """A run's recipe as given (the bundle's `recipe`, D-052): what a retrain repeats, with the
+    """A run's whole recipe (the bundle's `full_recipe`, D-052): what a retrain repeats, with the
     calibration's spec and never its fitted numbers, so a production retrain keeps the hash."""
     return _sha256(canonical_json({"recipe": recipe}))
 
 
-def resolved_input_hash(resolved: UseCaseConfig) -> str:
+def resolved_input_hash(resolved: UseCaseConfig | dict) -> str:
     """The run's one input (config plus replayed entries, D-125), without housekeeping and
     without `product` and `activity`: labels for the scores' consumers that change no
     computation, so a label set after training needs no retrain."""
-    data = resolved.model_dump(mode="json", exclude={"housekeeping", "product", "activity"})
+    outside = ("housekeeping", "product", "activity")
+    data = {key: value for key, value in _as_mapping(resolved).items() if key not in outside}
     return _sha256(canonical_json({"resolved_input": data}))

@@ -12,10 +12,9 @@ removes only the folders it made: a staging folder left by a killed registration
 
 The shared root may be `hdfs://`, which neither `pathlib` nor the bundle's loaders read, so every
 reader copies the version to the workspace's disk first (`copy_tree`) and checks it there: the
-files against the record at every open and fetch, and at an open also the model hash, the
-resolved config's hash and what the record says of them: the record itself is hashed by nothing,
-so its use case, entity, task, recipe hash, feature signature and observation window are bound
-to the verified content (`_check_record_bound`).
+files against the record at every open and fetch, and at an open also the model hash and the
+resolved config's hash (of the file as stored, so a field a later version adds with a default
+refuses no version). The record itself is hashed by nothing.
 `open_version` keeps its verified copy for the length of a `with` block, since scoring reads a
 bundle from a folder. The record's format is `REGISTRATION_SCHEMA_VERSION`
 with exactly `RECORD_KEYS`; `register` writes it, its `files` from `file_hashes`.
@@ -36,15 +35,8 @@ from pyspark.sql import SparkSession
 
 from core_modelling import transport
 from core_modelling.artifacts import local_path
-from core_modelling.config.audit_log import read_resolved_config
-from core_modelling.config.identities import (
-    data_definition_hash,
-    feature_signature,
-    recipe_hash,
-    resolved_input_hash,
-    short,
-    signed_features,
-)
+from core_modelling.config.audit_log import read_resolved_config, read_stored_config
+from core_modelling.config.identities import resolved_input_hash, short
 from core_modelling.config.replay import VERSION_NUMBER
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import EnvironmentConfig, registered_dir
@@ -63,7 +55,7 @@ RECORD_KEYS = ("registration_schema_version", "event", "event_id", "use_case", "
                "feature_signature", "config_hash", "data_definition_hash", "resolved_input_hash",
                "sources_digest", "hash_version", "observation_window", "validation_period",
                "trained_at", "log_entries", "later_decisions", "metrics", "scoring_reference",
-               "files")  # fmt: skip
+               "findings_schema_version", "files")  # fmt: skip
 # The record's keys `list_registered` shows as they are, between the version and the window.
 LISTED_KEYS = ("registered_at", "registered_by", "entity", "domain", "product", "activity",
                "task", "note", "framework_version", "trained_at", "validation_period")  # fmt: skip
@@ -113,7 +105,7 @@ def next_version(
     when there is none."""
     for version in logged:
         _check_version_name(version)
-    names = _version_names(transport.list_names(spark, registered_dir(env, use_case)))
+    names = version_names(transport.list_names(spark, registered_dir(env, use_case)))
     numbers = [int(name[1:]) for name in [*names, *logged]]
     return f"v{max(numbers, default=0) + 1:03d}"
 
@@ -170,9 +162,8 @@ def open_version(
 def _read_version(folder: str, use_case: str, version: str, origin: str) -> RegisteredVersion:
     """`version` of `use_case` from its copy at the local `folder`, verified: every file against
     the record (`_verify_folder`), the model hash the bundle's loader recomputes against the
-    record's, and the resolved config's hash against the record's `resolved_input_hash`.
-    `origin`, the version's folder on the shared root, names it in messages; the record is then
-    bound to what was verified (`_check_record_bound`)."""
+    record's, and the stored resolved config's hash against the record's `resolved_input_hash`.
+    `origin`, the version's folder on the shared root, names it in messages."""
     record = _verify_folder(folder, use_case, version, origin)
     bundle = build_bundle(
         read_bundle_files(f"{folder}/{BUNDLE_FOLDER}"), f"{origin}/{BUNDLE_FOLDER}"
@@ -182,89 +173,22 @@ def _read_version(folder: str, use_case: str, version: str, origin: str) -> Regi
             f"{origin}: the bundle's model hash is {short(bundle.model_hash)}, the record's "
             f"{short(record['model_hash'])}, so the record describes another model: {VERSION_FIX}"
         )
-    resolved = read_resolved_config(f"{folder}/{RESOLVED_CONFIG_FILE}")
-    found = resolved_input_hash(resolved)
+    found = resolved_input_hash(read_stored_config(f"{folder}/{RESOLVED_CONFIG_FILE}"))
     if found != record["resolved_input_hash"]:
         raise ValueError(
             f"{origin}: {RESOLVED_CONFIG_FILE} is as registered, yet hashes to {short(found)} "
-            f"here and to {short(record['resolved_input_hash'])} in the record: this framework "
-            f"reads it otherwise than {record['framework_version']}, which registered it; "
-            f"{RECORD_FIX}"
+            f"here and to {short(record['resolved_input_hash'])} in the record: the record was "
+            f"changed, or this framework hashes otherwise than {record['framework_version']}, "
+            f"which registered it; {RECORD_FIX}"
         )
-    _check_record_bound(record, bundle, resolved, origin)
     return RegisteredVersion(
         use_case=use_case,
         version=version,
         folder=folder,
         record=record,
         bundle=bundle,
-        resolved=resolved,
+        resolved=read_resolved_config(f"{folder}/{RESOLVED_CONFIG_FILE}"),
     )
-
-
-def _check_record_bound(record: dict, bundle: Bundle, resolved: UseCaseConfig, origin: str) -> None:
-    """Refuse a record that says other than the verified content does, naming both values: whose
-    and what model it is (`_owner_mismatch`) and the identities it repeats
-    (`_identity_mismatch`). `origin` names the version in messages."""
-    mismatch = _owner_mismatch(record, bundle, resolved) or _identity_mismatch(
-        record, bundle, resolved
-    )
-    if mismatch:
-        raise ValueError(
-            f"{origin}: {mismatch}, so the record does not describe the version's content; "
-            f"{RECORD_FIX}"
-        )
-
-
-def _owner_mismatch(record: dict, bundle: Bundle, resolved: UseCaseConfig) -> str:
-    """Why the record's use case, entity or task is not the verified content's, "" when each is:
-    its use case and entity against the resolved config's (the use case in any case),
-    `data_definition_hash(resolved)`, which covers the entity, against the hash in the bundle's
-    recipe (which the model hash covers) and the record's own, which ties the record's entity
-    and task to the model, and its task against the bundle's."""
-    entity, recipe = record["entity"], bundle.content["recipe"]["data_definition_hash"]
-    if str(record["use_case"]).lower() != resolved.use_case.lower():
-        mismatch = (
-            f"the record's use case is {record['use_case']!r}, the resolved config's "
-            f"{resolved.use_case!r}"
-        )
-    elif entity != resolved.entity:
-        mismatch = f"the record's entity is {entity!r}, the resolved config's {resolved.entity!r}"
-    elif (found := data_definition_hash(resolved)) != recipe:
-        mismatch = (
-            f"the resolved config's data definition hashes to {short(found)}, the bundle's "
-            f"recipe holds {short(recipe)}"
-        )
-    elif record["data_definition_hash"] != recipe:
-        mismatch = (
-            f"the record's data_definition_hash is {short(str(record['data_definition_hash']))}, "
-            f"the bundle's recipe holds {short(recipe)}"
-        )
-    elif record["task"] != bundle.task:
-        mismatch = f"the record's task is {record['task']!r}, the bundle's {bundle.task!r}"
-    else:
-        mismatch = ""
-    return mismatch
-
-
-def _identity_mismatch(record: dict, bundle: Bundle, resolved: UseCaseConfig) -> str:
-    """Why the record's `recipe_hash`, `feature_signature` or `observation_window` is not the
-    verified content's, "" when each is: the two hashes recomputed from the bundle's recipe and
-    encoder as `write_bundle` takes them for the manifest, the window the resolved config's
-    `time.observation_window` in its period labels, as `build_record` stores it."""
-    recipe = bundle.content["recipe"]
-    signed = signed_features(bundle.encoder, recipe["monotone"])
-    hashes = {"recipe_hash": recipe_hash(recipe), "feature_signature": feature_signature(signed)}
-    for key, found in hashes.items():
-        if record[key] != found:
-            return f"the record's {key} is {short(str(record[key]))}, the bundle's {short(found)}"
-    labels, stored = window_labels(resolved), record["observation_window"]
-    if stored != labels:
-        return (
-            f"the record's observation_window is {stored['first']} to {stored['last']}, the "
-            f"resolved config's {labels['first']} to {labels['last']}"
-        )
-    return ""
 
 
 def window_labels(cfg: UseCaseConfig) -> dict[str, str]:
@@ -280,18 +204,23 @@ def list_registered(
     """The versions of `use_cases` on the shared root (None: of every use case folder there), one
     row each with `LISTING_COLUMNS`: per use case the versions in the order of their numbers,
     then the staging folders. A version is described from its record; one whose record this
-    framework cannot read, and a staging folder, are rows saying so in `status`. What is there is
-    what is listed, so a removed version is a gap; nothing is deleted. Named use cases that have
-    no row get one printed line, since a mistyped name otherwise lists nothing."""
+    framework cannot read, a staging folder, and a use case whose folder cannot be listed (no
+    version named), are rows saying so in `status`. What is there is what is listed, so a
+    removed version is a gap; nothing is deleted. Named use cases that have no row get one
+    printed line, since a mistyped name otherwise lists nothing."""
     named = use_cases is not None
     if use_cases is None:  # the shared root's folders; a null root is the data root (`shared_path`)
         use_cases = transport.list_names(spark, env.roots.shared or env.roots.data)
     rows = []
     for use_case in use_cases:
         models = registered_dir(env, use_case)
-        children = transport.list_names(spark, models)
+        try:
+            children = transport.list_names(spark, models)
+        except OSError as error:  # a folder closed to this user hides no other use case
+            rows.append({"use_case": use_case, "status": f"not readable: {error}"})
+            continue
         rows += [_listing_row(spark, use_case, name, f"{models}/{name}")
-                 for name in _version_names(children)]  # fmt: skip
+                 for name in version_names(children)]  # fmt: skip
         rows += [{"use_case": use_case, "version": name, "status": STAGING}
                  for name in children if name.startswith(STAGING_PREFIX)]  # fmt: skip
     if named:
@@ -311,7 +240,9 @@ def fetch_registered(
     copy that fails the check is removed again, so no unverified copy is left to open."""
     _, source = _find_version(env, spark, use_case, version)
     if _local_folder(to).exists():
-        raise FileExistsError(f"{to} exists: a version is fetched into a new folder")
+        raise FileExistsError(
+            f"{to} exists: a version is fetched into a new folder; remove it or name another"
+        )
     try:
         transport.copy_tree(spark, source, to)
         _verify_folder(to, use_case, version, source)
@@ -329,7 +260,7 @@ def registered_records(
     what `register` reads to find a model already published. A version whose record is missing
     or that this framework cannot read fails naming it (`read_record`), since nobody can then
     tell its model."""
-    names = _version_names(transport.list_names(spark, registered_dir(env, use_case)))
+    names = version_names(transport.list_names(spark, registered_dir(env, use_case)))
     return {name: read_record(env, spark, use_case, name) for name in names}
 
 
@@ -384,7 +315,7 @@ def _find_version(
     if version is not None:
         _check_version_name(version)
     models = registered_dir(env, use_case)
-    names = _version_names(transport.list_names(spark, models))
+    names = version_names(transport.list_names(spark, models))
     chosen = names[-1] if version is None and names else version
     if chosen not in names:
         wanted = "registered version" if version is None else f"version {version}"
@@ -514,7 +445,7 @@ def _check_version_name(version: str) -> None:
         raise ValueError(f"{version!r} is not a version: v and three digits or more, such as v003")
 
 
-def _version_names(names: list[str]) -> list[str]:
+def version_names(names: list[str]) -> list[str]:
     """The version folders (`v003`) among `names`, in the order of their numbers. The store's
     names are its format, so a folder renamed by hand to any other name is outside it and is not
     a version anywhere, the listing included."""

@@ -1,32 +1,29 @@
-"""Feature Checks' decisions: which `flag` entries a run writes (a first run, an unchanged rerun,
-a changed and a closed set, an exclude, a skipped step, a revert, notes), the round trip through
-`open_flags`, the review view and its call texts, the held summary, and every refusal. Pure:
-entries are built in code, no Spark, no files."""
+"""Feature Checks' decisions: the features its stored findings hold (`open_flags`), the review view
+and its call texts, and the held summary. Pure: entries are built in code, no Spark, no files."""
 
 import ast
 import re
-from inspect import signature
+from collections.abc import Callable
 
 import pandas as pd
-import pytest
 from conftest import build_entry
 
-from core_modelling.config.audit_log import _keep_findings, record_stage_entry
-from core_modelling.config.replay import Entry, open_flags
+from core_modelling.config import UseCaseConfig
+from core_modelling.config.audit_log import _keep_findings
+from core_modelling.config.replay import open_flags
 from core_modelling.feature_checks.decisions import (
-    CLOSING_REASON,
     HELD_COLUMNS,
     REVIEW_COLUMNS,
-    flag_entries,
     held_summary,
     proposed_decisions,
 )
 from core_modelling.feature_checks.findings import FINDING_COLUMNS, FINDINGS, STEP_ORDER
-from core_modelling.feature_checks.report import _review_views, _values_text
+from core_modelling.feature_checks.report import _held_views, _review_views, _values_text
+from core_modelling.feature_checks.run import _flags_to_decide, _raised_summary
 
 THRESHOLD = 0.8
 LEAK, CONSTANT = "leakage.too_strong", "quality.constant"
-STATIC, UNSTABLE = "time_alignment.client_constant", "stability.concordance_unstable"
+STATIC = "time_alignment.client_constant"
 DRIFT = "stability.psi_latest"  # a note
 FIRST_RUN = [
     ("income", LEAK, 0.91),
@@ -35,11 +32,6 @@ FIRST_RUN = [
     ("tenure", CONSTANT, 1.0),
     ("age", DRIFT, 0.2),
 ]
-NOT_STABILITY = [step for step in STEP_ORDER if step != "stability"]
-BY = {
-    "stage": {"kind": "stage", "id": "feature_checks"},
-    "person": {"kind": "person", "id": "someone"},
-}
 
 
 def _findings(rows: list[tuple[str, str, float]], **overrides: object) -> pd.DataFrame:
@@ -61,31 +53,10 @@ def _findings(rows: list[tuple[str, str, float]], **overrides: object) -> pd.Dat
     return pd.DataFrame(records, columns=FINDING_COLUMNS).assign(**overrides)
 
 
-def _entry(seq: int, op: str, by: str = "stage", **fields: object) -> Entry:
-    """Entry `seq` built in code, by Feature Checks or by a person."""
-    return build_entry(seq, op, by=BY[by], data_definition_hash="d_A", **fields)
-
-
-def _flag(seq: int, finding: str, features: list[str]) -> Entry:
-    """Feature Checks' `flag` entry `seq` for one finding."""
-    return _entry(seq, "flag", finding=finding, features=features)
-
-
-def _logged(entries: list[Entry], written: list[dict]) -> list[Entry]:
-    """The log once the stage has passed each written dict to `record_stage_entry`."""
-    start = len(entries) + 1
-    return entries + [_entry(seq, **fields) for seq, fields in enumerate(written, start=start)]
-
-
-def _sets(written: list[dict]) -> list[tuple[str, list[str]]]:
-    """The written entries as (finding, features)."""
-    return [(entry["finding"], entry["features"]) for entry in written]
-
-
-def _first_run() -> tuple[pd.DataFrame, list[Entry]]:
-    """`FIRST_RUN`'s findings and the log after it wrote its entries to an empty log."""
+def _first_run() -> tuple[pd.DataFrame, dict[str, dict]]:
+    """`FIRST_RUN`'s findings and what a run of every step stores of them (`raised`)."""
     findings = _findings(FIRST_RUN)
-    return findings, _logged([], flag_entries(findings, [], STEP_ORDER))
+    return findings, _raised_summary(findings, STEP_ORDER)
 
 
 def _call(text: str) -> dict[str, object]:
@@ -100,118 +71,34 @@ def _call(text: str) -> dict[str, object]:
     return {keyword.arg: ast.literal_eval(keyword.value) for keyword in literals}
 
 
-def test_first_run_writes_one_entry_per_raised_flag_finding() -> None:
-    """In table order, features sorted, the finding's text as the reason and the step's report
-    as the evidence; a flag finding raised on nothing and without history writes nothing; each
-    dict holds `record_stage_entry`'s keywords only."""
-    written = flag_entries(_findings(FIRST_RUN), [], STEP_ORDER)
-    assert _sets(written) == [(CONSTANT, ["tenure"]), (LEAK, ["age", "income"]), (STATIC, ["age"])]
-    assert written[1] == {
-        "op": "flag",
-        "finding": LEAK,
-        "features": ["age", "income"],
-        "reason": FINDINGS[LEAK]["text"],
-        "evidence": ["feature_checks report: leakage"],
+def test_nobody_is_asked_to_decide_on_a_declared_baseline(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """A flagged column that `decision.baselines` declares is left out of the flags a person has
+    to settle; the other flagged features stay."""
+    _, raised = _first_run()
+    cfg = variant(decision={"baselines": [{"previous_model": "age"}]})
+    assert set(open_flags([], raised)) == {"age", "income", "tenure"}
+    assert set(_flags_to_decide(cfg, [], raised)) == {"income", "tenure"}
+
+
+def test_the_stored_findings_hold_exactly_the_flagged_features() -> None:
+    """`open_flags` over what the run stores holds each feature with this run's flags on it, a
+    note none."""
+    _, raised = _first_run()
+    assert raised[DRIFT]["features"] == ["age"]
+    assert open_flags([], raised) == {
+        "age": [LEAK, STATIC],
+        "income": [LEAK],
+        "tenure": [CONSTANT],
     }
-    keywords = set(signature(record_stage_entry).parameters)
-    assert all(set(entry) <= keywords for entry in written)
-
-
-def test_unchanged_rerun_writes_nothing() -> None:
-    """Idempotent: the same findings against the log they wrote add no entry."""
-    findings, entries = _first_run()
-    assert flag_entries(findings, entries, STEP_ORDER) == []
-
-
-def test_changed_set_writes_the_new_set() -> None:
-    """A finding raised on other features writes its new set; the unchanged ones nothing."""
-    _, entries = _first_run()
-    rows = [("income", LEAK, 0.91), ("salary", LEAK, 0.82), ("age", STATIC, 0.99)]
-    rows.append(("tenure", CONSTANT, 1.0))
-    written = flag_entries(_findings(rows), entries, STEP_ORDER)
-    assert _sets(written) == [(LEAK, ["income", "salary"])]
-
-
-def test_empty_set_closes_the_finding_once() -> None:
-    """A finding no longer raised writes an empty entry with the closing reason, `open_flags`
-    drops it, and the next unchanged run writes nothing for it."""
-    _, entries = _first_run()
-    findings = _findings([("income", LEAK, 0.91), ("tenure", CONSTANT, 1.0)])
-    written = flag_entries(findings, entries, STEP_ORDER)
-    assert _sets(written) == [(LEAK, ["income"]), (STATIC, [])]
-    assert written[1]["reason"] == CLOSING_REASON
-    entries = _logged(entries, written)
-    assert open_flags(entries) == {"income": [LEAK], "tenure": [CONSTANT]}
-    assert flag_entries(findings, entries, STEP_ORDER) == []
-
-
-def test_rerun_after_a_keep_writes_nothing_and_leaves_the_keep_settled() -> None:
-    """A person's keep of one feature for a finding stays valid when the same finding returns
-    with new values (D-134): the rerun writes nothing and the pair stays settled."""
-    _, entries = _first_run()
-    entries += [_entry(4, "keep", by="person", features=["income"], findings=[LEAK])]
-    rerun = [
-        (feature, name, 0.95 if feature == "income" else value)
-        for feature, name, value in FIRST_RUN
-    ]
-    assert flag_entries(_findings(rerun), entries, STEP_ORDER) == []
-    assert open_flags(entries) == {"age": [LEAK, STATIC], "tenure": [CONSTANT]}
-
-
-def test_an_exclude_never_closes_a_flag() -> None:
-    """The steps judge excluded candidates too, so after a person's exclude the same findings
-    write nothing and the flag entry stands; an include brings the feature back held."""
-    findings, entries = _first_run()
-    entries += [_entry(len(entries) + 1, "exclude", by="person", features=["income"])]
-    assert "income" not in open_flags(entries)
-    assert flag_entries(findings, entries, STEP_ORDER) == []
-    entries += [_entry(len(entries) + 1, "include", by="person", features=["income"])]
-    assert open_flags(entries)["income"] == [LEAK]
-
-
-def test_skipped_step_leaves_its_flags_as_the_log_has_them() -> None:
-    """A step that did not run writes nothing, so its earlier flag stays open; had it run
-    without raising the finding, the finding would close."""
-    entries = [_flag(1, UNSTABLE, ["login_cnt"])]
-    findings = _findings([row for row in FIRST_RUN if row[1] != DRIFT])
-    written = flag_entries(findings, entries, NOT_STABILITY)
-    assert UNSTABLE not in [entry["finding"] for entry in written]
-    assert open_flags(_logged(entries, written))["login_cnt"] == [UNSTABLE]
-    assert (UNSTABLE, []) in _sets(flag_entries(findings, entries, STEP_ORDER))
-
-
-def test_a_revert_that_undid_a_flag_entry_makes_the_run_write_it_again() -> None:
-    """The comparison is with the latest effective entry: once a revert undid entry 2, the
-    finding's set is entry 1's, so this run's set (entry 2's) is written again."""
-    entries = [
-        _flag(1, LEAK, ["income"]),
-        _flag(2, LEAK, ["age", "income"]),
-        _entry(3, "revert", by="person", to_seq=1),
-    ]
-    findings = _findings([("age", LEAK, 0.85), ("income", LEAK, 0.91)])
-    assert _sets(flag_entries(findings, entries, ["leakage"])) == [(LEAK, ["age", "income"])]
-
-
-def test_notes_are_never_entries() -> None:
-    """Every note raised, with no flag, writes nothing."""
-    notes = [name for name, spec in FINDINGS.items() if spec["kind"] == "note"]
-    assert flag_entries(_findings([("age", name, 0.5) for name in notes]), [], STEP_ORDER) == []
-
-
-def test_round_trip_holds_exactly_the_flagged_features() -> None:
-    """`open_flags` over the log plus the written entries holds each feature with this run's
-    flags on it, an earlier run's set of a finding replaced."""
-    entries = [_flag(1, LEAK, ["tenure"])]
-    findings = _findings(FIRST_RUN)
-    logged = _logged(entries, flag_entries(findings, entries, STEP_ORDER))
-    assert open_flags(logged) == {"age": [LEAK, STATIC], "income": [LEAK], "tenure": [CONSTANT]}
 
 
 def test_proposed_decisions_list_a_two_flag_feature_in_both_rows() -> None:
     """One row per open flag finding in table order, each feature's value aligned; a keep of
     the two-flag feature for one finding removes only that row."""
-    findings, entries = _first_run()
-    review = proposed_decisions(findings, open_flags(entries))
+    findings, raised = _first_run()
+    review = proposed_decisions(findings, open_flags([], raised))
     assert list(review.columns) == REVIEW_COLUMNS
     assert review[["finding", "step", "features", "values"]].values.tolist() == [
         [CONSTANT, "quality", ["tenure"], [1.0]],
@@ -220,22 +107,10 @@ def test_proposed_decisions_list_a_two_flag_feature_in_both_rows() -> None:
     ]
     assert review["threshold"].tolist() == [THRESHOLD] * 3
     assert review["text"].tolist() == [FINDINGS[name]["text"] for name in review["finding"]]
-    kept = entries + [_entry(4, "keep", by="person", features=["age"], findings=[STATIC])]
-    review = proposed_decisions(findings, open_flags(kept))
+    kept = [build_entry(1, "keep", features=["age"], findings=[STATIC])]
+    review = proposed_decisions(findings, open_flags(kept, raised))
     assert review["finding"].tolist() == [CONSTANT, LEAK]
     assert review["features"].tolist() == [["tenure"], ["age", "income"]]
-
-
-def test_values_are_none_where_the_run_did_not_raise_the_open_flag() -> None:
-    """A skipped step's open flag is reviewed with no value and no threshold."""
-    entries = [_flag(1, UNSTABLE, ["login_cnt", "age"])]
-    findings = _findings([("age", LEAK, 0.85)])
-    entries = _logged(entries, flag_entries(findings, entries, NOT_STABILITY))
-    review = proposed_decisions(findings, open_flags(entries)).set_index("finding")
-    assert review.loc[UNSTABLE, "features"] == ["age", "login_cnt"]
-    assert review.loc[UNSTABLE, "values"] == [None, None]
-    assert pd.isna(review.loc[UNSTABLE, "threshold"])
-    assert review.loc[LEAK, "values"] == [0.85]
 
 
 def test_a_tiny_p_value_prints_as_less_than_not_as_a_hundred_digits() -> None:
@@ -243,8 +118,7 @@ def test_a_tiny_p_value_prints_as_less_than_not_as_a_hundred_digits() -> None:
     in the held table's `flag_values`, never as a run of zeros."""
     tiny = 4.75e-112
     findings = _findings([("income", LEAK, tiny)], threshold=tiny)
-    entries = _logged([], flag_entries(findings, [], STEP_ORDER))
-    review = proposed_decisions(findings, open_flags(entries))
+    review = proposed_decisions(findings, {"income": [LEAK]})
     texts = [_values_text({"concordance_window": tiny})]
     texts.append(_review_views(review)[0].to_html())
     for text in texts:
@@ -256,8 +130,8 @@ def test_call_texts_are_python_calls_whose_keep_the_writer_accepts() -> None:
     """Both texts parse as `record_decision(CONFIG, …)` with literal keywords and no suggested
     verb, the exclude's evidence naming the finding; each keep passes the writer's rule (its
     finding open on every listed feature)."""
-    findings, entries = _first_run()
-    review = proposed_decisions(findings, open_flags(entries))
+    findings, raised = _first_run()
+    review = proposed_decisions(findings, open_flags([], raised))
     for row in review.itertuples():
         keep, exclude = _call(row.keep_call), _call(row.exclude_call)
         assert keep == {
@@ -270,7 +144,7 @@ def test_call_texts_are_python_calls_whose_keep_the_writer_accepts() -> None:
             "reason": "<why>",
             "evidence": [f"feature_checks: {row.finding}"],
         }
-        assert _keep_findings(entries, keep["keep"], keep["findings"]) == [row.finding]
+        assert _keep_findings([], raised, keep["keep"], keep["findings"]) == [row.finding]
 
 
 def test_held_summary_has_one_row_per_held_feature() -> None:
@@ -285,9 +159,9 @@ def test_held_summary_has_one_row_per_held_feature() -> None:
             "rank": [4, 1, 2, 3],
         }
     )
-    findings, entries = _first_run()
-    entries += [_entry(4, "exclude", by="person", features=["tenure"])]
-    summary = held_summary(ledger, open_flags(entries), findings)
+    findings, raised = _first_run()
+    excluded = [build_entry(1, "exclude", features=["tenure"])]
+    summary = held_summary(ledger, open_flags(excluded, raised), findings)
     assert list(summary.columns) == HELD_COLUMNS
     assert summary.values.tolist() == [
         ["age", "numeric", [LEAK, STATIC],
@@ -297,102 +171,19 @@ def test_held_summary_has_one_row_per_held_feature() -> None:
     assert held_summary(ledger, {}, findings).empty
 
 
-def test_held_flag_values_are_none_where_the_run_did_not_raise_the_flag() -> None:
-    """A flag open from an earlier run (here a skipped step's) shows its measure with None."""
-    ledger = pd.DataFrame(
-        {"feature": ["age"], "kind": ["numeric"], "concordance_window": [0.85]}
-    ).assign(missing_share_window=0.0)
-    findings = _findings([("age", LEAK, 0.85)])
-    summary = held_summary(ledger, {"age": [UNSTABLE, LEAK]}, findings)
-    expected = {"heterogeneity_p": None, "concordance_window_or_best_order": 0.85}
-    assert summary.at[0, "flag_values"] == expected
-
-
-def test_held_summary_refuses_a_held_feature_without_a_ledger_row() -> None:
-    """A held name the ledger lacks is refused, naming it."""
-    ledger = pd.DataFrame(
-        {"feature": ["age"], "kind": ["numeric"], "concordance_window": [0.85]}
-    ).assign(missing_share_window=0.0)
-    with pytest.raises(ValueError, match=r"held features \['incme'\] have no ledger row"):
-        held_summary(ledger, {"age": [LEAK], "incme": [LEAK]}, _findings([]))
-
-
-def test_proposed_decisions_refuse_an_open_flag_outside_the_finding_table() -> None:
-    """An open finding this version does not know cannot be placed in table order."""
-    with pytest.raises(ValueError, match=r"open flags \['leakage.too_weak'\] that are not"):
-        proposed_decisions(_findings([]), {"age": ["leakage.too_weak"]})
-
-
-def test_flag_entries_refuse_an_open_flag_outside_the_finding_table() -> None:
-    """A log flag whose finding a later version renamed is refused before anything is written,
-    with the review's message; once a keep settles it, the run goes ahead."""
-    entries = [_flag(1, "leakage.too_weak", ["age"])]
-    with pytest.raises(ValueError, match=r"open flags \['leakage.too_weak'\] that are not"):
-        flag_entries(_findings([]), entries, STEP_ORDER)
-    entries += [_entry(2, "keep", by="person", features=["age"], findings=["leakage.too_weak"])]
-    assert flag_entries(_findings([]), entries, STEP_ORDER) == []
-
-
-def test_an_open_flag_whose_finding_is_now_a_note_is_refused() -> None:
-    """A log flag of a finding a later version made a note could never be closed (only flags are
-    written), so the run and the review refuse it until a keep settles it."""
-    entries = [_flag(1, DRIFT, ["age"])]
-    with pytest.raises(ValueError, match=r"open flags \['stability.psi_latest'\] that are notes"):
-        flag_entries(_findings([]), entries, STEP_ORDER)
-    with pytest.raises(ValueError, match=r"open flags \['stability.psi_latest'\] that are notes"):
-        proposed_decisions(_findings([]), open_flags(entries))
-    entries += [_entry(2, "keep", by="person", features=["age"], findings=[DRIFT])]
-    assert flag_entries(_findings([]), entries, STEP_ORDER) == []
-
-
-def test_proposed_decisions_check_the_findings_rows() -> None:
-    """The review refuses the rows `flag_entries` refuses, e.g. a flag raised twice."""
-    twice = _findings([("age", LEAK, 0.9), ("age", LEAK, 0.85)])
-    with pytest.raises(ValueError, match="raised twice"):
-        proposed_decisions(twice, {"age": [LEAK]})
-
-
-REFUSALS = {
-    "unknown finding": (
-        _findings([("age", LEAK, 0.9)], finding="leakage.too_weak"),
-        STEP_ORDER,
-        r"findings \['leakage.too_weak'\] are not in the finding table",
-    ),
-    "kind": (
-        _findings([("age", LEAK, 0.9)], kind="note"),
-        STEP_ORDER,
-        r"whose kind is not their finding's: \['age: leakage.too_strong'\]",
-    ),
-    "step not the finding's": (
-        _findings([("age", LEAK, 0.9)], step="quality"),
-        STEP_ORDER,
-        r"whose step is not their finding's: \['age: leakage.too_strong'\]",
-    ),
-    "step did not run": (
-        _findings([("age", UNSTABLE, 0.001)]),
-        ["quality", "leakage"],
-        r"findings of steps \['stability'\], which did not run",
-    ),
-    "unknown step": (_findings([]), ["quality", "leakge"], "unknown Feature Checks step 'leakge'"),
-    "flag raised twice": (
-        _findings([("age", LEAK, 0.9), ("age", LEAK, 0.85)]),
-        STEP_ORDER,
-        r"flags raised twice on one feature: \['age: leakage.too_strong'\]",
-    ),
-    "two thresholds": (
-        pd.concat(
-            [_findings([("age", LEAK, 0.9)]), _findings([("income", LEAK, 0.85)], threshold=0.7)],
-            ignore_index=True,
-        ),
-        STEP_ORDER,
-        r"flags with two thresholds in one run: \['leakage.too_strong'\]",
-    ),
-}
-
-
-@pytest.mark.parametrize("case", list(REFUSALS))
-def test_flag_entries_refusals(case: str) -> None:
-    """Each malformed findings table or step list is refused, naming the offender."""
-    findings, steps, match = REFUSALS[case]
-    with pytest.raises(ValueError, match=match):
-        flag_entries(findings, [], steps)
+def test_the_views_split_the_held_list_and_mark_a_feature_in_two_rows() -> None:
+    """The features whose only flags are plain column facts are a table of their own, after the
+    ones to look at; the proposed decisions mark the feature two rows name, since the second
+    row's calls are refused once it is excluded."""
+    findings, raised = _first_run()
+    flags = open_flags([], raised)
+    ledger = pd.DataFrame({"feature": ["tenure", "income", "age"], "kind": "numeric",
+                           "concordance_window": 0.9, "missing_share_window": 0.0})  # fmt: skip
+    _, look, facts = _held_views(held_summary(ledger, flags, findings), "binary")
+    assert look.data["feature"].tolist() == ["age", "income"]
+    assert facts.data["feature"].tolist() == ["tenure"]
+    review = _review_views(proposed_decisions(findings, flags))[0].data
+    assert review["features"].tolist() == [
+        "tenure: 1", "age: 0.85 (in another row too)\nincome: 0.91",
+        "age: 0.99 (in another row too)",
+    ]  # fmt: skip

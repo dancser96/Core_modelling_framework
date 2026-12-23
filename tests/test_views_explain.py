@@ -2,9 +2,9 @@
 each view builds for both tasks, the partial dependence chart draws a numeric and a categorical,
 the beeswarm's rows are seeded and capped, the waterfall labels read `feature = value`, the
 statistics read the sampled rows only, a table not computed, or not whole, shows its reason,
-the importance view's loss rises say which are not available and which features and families
-are measurable (`views/importance.py`), and the effects view draws only the features against
-EDA."""
+the importance view's loss rises say which are not available and which features are
+measurable (`views/importance.py`), and the effects view draws the features against EDA
+first."""
 
 from collections.abc import Callable
 from html import escape
@@ -26,12 +26,12 @@ from core_modelling.evaluation.views import importance
 from core_modelling.reporting.blocks import not_available
 from core_modelling.reporting.explain_charts import ROW_CAP, pdp_ice_chart
 from core_modelling.reporting.html import paragraph
-from core_modelling.run_artifacts import DROP_REFIT_COLUMNS, TRAIN_SAMPLE, TRAINING_DROP_REFIT
+from core_modelling.run_artifacts import DROP_REFIT_COLUMNS
 from core_modelling.statistics.distributions import range_label
 
 EDGES = np.array([1.0, 2.0, 3.0])  # numeric `a`'s buckets: < 1, [1, 2), [2, 3), ≥ 3
 VIEWS = [importance.importance_view, views.beeswarm_view, views.effects_view, views.waterfalls_view,
-         views.effects_all_view, views.pdp_ice_view]  # fmt: skip
+         views.pdp_ice_view]  # fmt: skip
 
 
 def _sample(rows: int, seed: int) -> pd.DataFrame:
@@ -74,30 +74,25 @@ def _pdp(feature: str, levels: list[str] | None) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=columns).astype({"row": "Int64"})
 
 
-def _with_families(clusters: pd.DataFrame) -> pd.DataFrame:
-    """A loss table: its `cluster` rows, then the same units as `family` rows, as Training and
-    Evaluation write them when every family is one feature."""
-    family = clusters.assign(level="family", cluster=pd.array([pd.NA] * len(clusters), "Int64"))
-    return pd.concat([clusters.assign(level="cluster"), family], ignore_index=True)
-
-
 def _tables(rows: int = 60, seed: int = 0) -> tuple[dict[str, pd.DataFrame], dict]:
-    """Constructed tables and meta for the six views: the sample, Training's sample, the
+    """Constructed tables and meta for the five views: the sample, Training's sample, the
     feature table, permutation importance, partial dependence and the effects table of `a` and
     `b` from constructed EDA groups."""
     numeric = [range_label(EDGES, 0, 1), range_label(EDGES, 2, 3), "null"]
-    permutation = _with_families(pd.DataFrame({
-        "cluster": pd.array([1, pd.NA], dtype="Int64"), "members": [["a"], ["b"]], "loss": 0.2,
+    permutation = pd.DataFrame({
+        "cluster": pd.array([1, pd.NA], dtype="Int64"),
+        "members": [["a"], ["b"]], "loss": 0.2,
         "loss_change": [0.02, 0.01], "loss_change_sd": [0.004, 0.012],
         "contribution_share": [0.6, 0.4],
-    }))[PERMUTATION_COLUMNS]  # fmt: skip
+    })[PERMUTATION_COLUMNS]  # fmt: skip
     # `a` is relied on (shuffled 10% ± 2%) yet replaceable (dropped 0.5% ± 1%); `b` moves the
     # scores without a measurable loss when shuffled (5% ± 6%)
-    drop_refit = _with_families(pd.DataFrame({
-        "cluster": pd.array([1, pd.NA], dtype="Int64"), "members": [["a"], ["b"]],
+    drop_refit = pd.DataFrame({
+        "cluster": pd.array([1, pd.NA], dtype="Int64"),
+        "members": [["a"], ["b"]],
         "contribution_share": [0.55, 0.45], "loss": 0.4, "loss_change": [0.002, 0.04],
         "loss_change_sd": [0.004, 0.004], "folds": 5,
-    }))[DROP_REFIT_COLUMNS]  # fmt: skip
+    })[DROP_REFIT_COLUMNS]  # fmt: skip
     sample = _sample(rows, seed)
     effects = effect_table(
         sample, _group_rows("a", numeric), _group_rows("b", ["x", "__other__", "null"]),
@@ -106,10 +101,12 @@ def _tables(rows: int = 60, seed: int = 0) -> tuple[dict[str, pd.DataFrame], dic
     )  # fmt: skip
     tables = {
         "contributions": sample,
-        TRAIN_SAMPLE: _sample(rows, seed + 1).drop(columns=["score", "waterfall", "sampled"]),
+        "explanation_sample": _sample(rows, seed + 1).drop(
+            columns=["score", "waterfall", "sampled"]
+        ),
         "features": pd.DataFrame({"feature": ["a", "b"], "contribution_share": [0.6, 0.4]}),
         "permutation_importance": permutation,
-        TRAINING_DROP_REFIT: drop_refit,
+        "drop_refit": drop_refit,
         "partial_dependence": pd.concat([_pdp("a", None), _pdp("b", ["x", "y", "z"])]),
         EFFECTS: effects,
     }
@@ -203,22 +200,26 @@ def test_the_waterfalls_share_one_x_range_length_and_say_how_to_read_the_bars(
 def test_the_effect_charts_print_their_bar_numbers_at_one_size_and_name_them(
     cc_config: UseCaseConfig, regression_cfg: UseCaseConfig
 ) -> None:
-    """The bar numbers are 9 points, each panel's x axis says what its number is, and both
-    effects views open with the same line."""
+    """The bar numbers are 9 points, each panel's x axis says what its number is, and the
+    view opens with the same line."""
     tables, meta = _tables()
     effects = tables[EFFECTS]
     tables[EFFECTS] = effects.assign(against_eda=effects["feature"] == "b",
                                      agreeing_share=0.2, opposing_share=0.5)  # fmt: skip
     for resolved, noun in ((cc_config, "positive rows"),
                            (regression_cfg, "rows with a non-zero target")):  # fmt: skip
-        for view in (views.effects_view, views.effects_all_view):
-            blocks = view(tables, meta, resolved)
-            line = f"EDA's {noun} in the group on its snapshot period"
-            assert escape(line) in _texts(blocks)
-            for fig in _figures(blocks):
-                assert [bar.textfont.size for bar in fig.data] == [9, 9]
-                assert "the group's rows in the sample" in fig.layout.xaxis.title.text
-                assert f"EDA's {noun} in the group" in fig.layout.xaxis2.title.text
+        blocks = views.effects_view(tables, meta, resolved)
+        line = f"EDA's {noun} in the group on its snapshot period"
+        assert escape(line) in _texts(blocks)
+        for fig in _figures(blocks):
+            assert [bar.textfont.size for bar in fig.data] == [9, 9]
+            assert "the group's rows in the sample" in fig.layout.xaxis.title.text
+            assert f"EDA's {noun} in the group" in fig.layout.xaxis2.title.text
+
+
+def _subheadings(blocks: list) -> list[str]:
+    """The headings of the subsections among the blocks, in order."""
+    return [block[0] for block in blocks if isinstance(block, tuple)]
 
 
 def _texts(blocks: list) -> str:
@@ -240,8 +241,7 @@ def test_the_importance_view_names_the_measurable_clusters(cc_config: UseCaseCon
     """With both loss rises, the chart draws two markers per cluster; the paragraph names `b`,
     measurable when dropped and refitted, as one the others cannot replace and not again as one
     without a measurable loss when shuffled, and never names `a`, measurable only when
-    shuffled; the table shows each rise as a share of its own loss. The chart is per feature;
-    with every family one feature there is no family chart, one line says so."""
+    shuffled; the table shows each rise as a share of its own loss."""
     tables, meta = _tables()
     blocks = importance.importance_view(tables, meta, cc_config)
     assert len(_loss_traces(blocks)) == 2 and len(_figures(blocks)) == 2
@@ -252,37 +252,19 @@ def test_the_importance_view_names_the_measurable_clusters(cc_config: UseCaseCon
     assert "The others cannot replace: b." in text
     assert "No measurable loss when shuffled" not in text
     assert "replaceable" not in text and "not available" not in text
-    assert blocks[-1] == paragraph(importance.FAMILIES_ALONE)
     (html,) = _styled(blocks)
     assert "10.0% ± 2.0%" in html and "0.5% ± 1.0%" in html and "members" not in html
 
 
-def test_a_family_of_two_gets_its_own_chart_and_members_table(cc_config: UseCaseConfig) -> None:
-    """With `c` beside `a` and `b`, the family of `a` and `c` is one row named `a + 1` in a
-    second chart titled per family, under a paragraph that counts it, with a table that always
-    lists the members; the feature chart keeps its three rows."""
+def test_a_dropped_rise_is_measured_against_its_standard_error(cc_config: UseCaseConfig) -> None:
+    """Over five folds a mean of 1.51 SDs is measurable (t = 3.38, as the largest cluster of the
+    audit's run, which two SDs missed), a mean of 0.94 SDs is not (t = 2.10, below the 95%
+    quantile 2.13)."""
     tables, meta = _tables()
-    for name in ("contributions", TRAIN_SAMPLE):
-        tables[name] = tables[name].assign(c=1.0, c__contribution=0.1)
-    tables["features"] = pd.DataFrame({"feature": ["a", "b", "c"],
-                                       "contribution_share": [0.5, 0.3, 0.2]})  # fmt: skip
-    for name in ("permutation_importance", TRAINING_DROP_REFIT):
-        clusters = tables[name].loc[lambda table: table["level"] == "cluster"]
-        clusters = pd.concat([clusters, clusters.iloc[[1]].assign(members=[["c"]])])
-        families = clusters.iloc[:2].assign(level="family", members=[["a", "c"], ["b"]],
-                                            cluster=pd.array([pd.NA] * 2, "Int64"))  # fmt: skip
-        tables[name] = pd.concat([clusters, families], ignore_index=True)
-    blocks = importance.importance_view(tables, meta, cc_config)
-    feature_chart, family_chart = _figures(blocks)[1:]
-    assert len(feature_chart.data[0].y) == 3
-    assert family_chart.layout.title.text == "Loss when a family of features is shuffled or dropped"
-    assert list(family_chart.data[0].y) == ["a + 1", "b"]
-    assert "Families of two or more among those Training refitted: 1, holding 2 of the 3" in (
-        _texts(blocks)
-    )
-    family_html = _styled(blocks)[-1]
-    assert ">family<" in family_html and "a, c" in family_html and ">b<" in family_html
-    assert importance.FAMILIES_ALONE not in _texts(blocks)
+    drop = tables["drop_refit"]
+    tables["drop_refit"] = drop.assign(loss_change=[0.0151, 0.0094], loss_change_sd=0.01)
+    text = _texts(importance.importance_view(tables, meta, cc_config))
+    assert "The others cannot replace: a." in text
 
 
 def test_the_importance_view_without_permutation_draws_drop_and_refit_alone(
@@ -302,18 +284,18 @@ def test_the_importance_view_without_permutation_draws_drop_and_refit_alone(
     assert "when shuffled" not in _texts(blocks)
 
 
-def test_the_importance_view_with_one_cluster_has_no_drop_and_refit(
+def test_the_importance_view_without_drop_and_refit_says_not_run(
     cc_config: UseCaseConfig,
 ) -> None:
-    """An empty drop and refit table reads "not available: the model has one feature cluster"
-    once, with no family line, and the chart draws shuffled alone; with neither rise there is
-    no loss chart."""
+    """An empty drop and refit table reads "not run" with its reason, and the chart draws
+    shuffled alone; with neither rise there is no loss chart."""
     tables, meta = _tables()
-    tables[TRAINING_DROP_REFIT] = tables[TRAINING_DROP_REFIT].iloc[:0]
-    tables["permutation_importance"] = tables["permutation_importance"].iloc[:2]
+    tables["drop_refit"] = tables["drop_refit"].iloc[:0]
     blocks = importance.importance_view(tables, meta, cc_config)
-    expected = "Dropped and refitted: not available: the model has one feature cluster."
-    assert paragraph(expected) in blocks and importance.FAMILIES_ALONE not in _texts(blocks)
+    assert (
+        paragraph(f"Dropped and refitted: not available: {importance.DROP_REFIT_NOT_RUN}.")
+        in blocks
+    )
     assert _loss_traces(blocks) == ["shuffled (test)"]
     assert "cannot replace" not in _texts(blocks)
     meta["unavailable"] = {"permutation_importance": "one target value"}
@@ -341,41 +323,41 @@ def test_a_list_of_names_stops_at_five() -> None:
 
 
 def test_a_cluster_is_named_by_its_largest_member(cc_config: UseCaseConfig) -> None:
-    """A cluster of two is one row named by its largest member "+ 1", with a members column; a
-    family holding every final feature has no row, and one line says so."""
+    """A cluster of two is one row named by its largest member "+ 1", with a members column."""
     tables, meta = _tables()
-    for name in ("permutation_importance", TRAINING_DROP_REFIT):
+    for name in ("permutation_importance", "drop_refit"):
         table = tables[name]
         tables[name] = table.iloc[:1].assign(members=[["b", "a"]])
     blocks = importance.importance_view(tables, meta, cc_config)
     (html,) = _styled(blocks)
     assert "a + 1" in html and "b, a" in html
-    assert blocks[-1] == paragraph(importance.ONE_FAMILY)
 
 
-def test_the_effects_view_draws_only_the_features_against_eda(cc_config: UseCaseConfig) -> None:
-    """None against EDA: one line counting the features compared; one against: its section
-    alone, headed by its agreement, while every effect feature stays in view 15."""
+def test_the_effects_view_draws_the_features_against_eda_first(cc_config: UseCaseConfig) -> None:
+    """None against EDA: a line counting the features compared, then every feature; one
+    against: its section first, headed by its agreement, the others under a second heading."""
     tables, meta = _tables()
     effects = tables[EFFECTS].assign(agreeing_share=0.8, opposing_share=0.1, against_eda=False)
     tables[EFFECTS] = effects.assign(
         agreeing_share=np.where(effects["feature"] == "a", np.nan, 0.8),
         opposing_share=np.where(effects["feature"] == "a", np.nan, 0.1),
     )
-    (line,) = views.effects_view(tables, meta, cc_config)
-    assert line == paragraph(
-        "None of the 1 effect features compared runs against EDA's lift; 1 could not be compared."
+    blocks = views.effects_view(tables, meta, cc_config)
+    assert blocks[1] == paragraph(
+        "None of the 1 effect features compared run against EDA's lift; 1 could not be compared."
     )
+    agreeing = "b: agrees with EDA on 80% of the rows in the groups compared, opposes on 10%"
+    assert _subheadings(blocks) == ["a: not compared", agreeing]
     b = effects["feature"] == "b"
     tables[EFFECTS] = effects.assign(
         agreeing_share=np.where(b, 0.2, 0.8), opposing_share=np.where(b, 0.5, 0.1), against_eda=b
     )
     blocks = views.effects_view(tables, meta, cc_config)
-    assert [block[0] for block in blocks if isinstance(block, tuple)] == [
-        "b: agrees with EDA on 20% of the sample's rows, opposes on 50%"
+    assert _subheadings(blocks) == [
+        "b: agrees with EDA on 20% of the rows in the groups compared, opposes on 50%",
+        views.OTHERS_HEADING,
+        "a: agrees with EDA on 80% of the rows in the groups compared, opposes on 10%",
     ]
-    every = views.effects_all_view(tables, meta, cc_config)
-    assert len([block for block in every if isinstance(block, tuple)]) == 2
 
 
 def test_the_partial_dependence_shows_the_features_it_left_out(cc_config: UseCaseConfig) -> None:

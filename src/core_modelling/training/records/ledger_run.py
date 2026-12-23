@@ -6,15 +6,13 @@ drops, D-125), what the final model does with
 the feature (splits, gain, out-of-fold contributions and their direction), the encoder's shares
 on the train frame and the declared monotone constraint against EDA's direction. Everything in it
 is train-only evidence (D-031). `save_run_ledger` writes it into the run folder with its sidecar,
-the way `ledger.save_ledger` writes the feature ledger file, and `run_artifacts.read_run_ledger`
-refuses another schema version. `ledger_warnings` gives the run's warning the ledger shows: a
-final feature the final model never split on; `client_noise_warnings` sets pruning's per-client
-measurement against the final model's contribution shares. `eda_direction` and
-`monotone_agrees` are the direction rules the sign-off table (`signoff.py`) restates; its
-wrong-sign warning is the sign-off view's (`reporting.training_views.wrong_sign_warnings`).
+and `run_artifacts.read_run_ledger` refuses another schema version. `ledger_warnings` gives the
+run's warning the ledger shows: a final feature the final model never split on;
+`client_noise_warnings` sets pruning's per-client measurement against the final model's
+contribution shares. `eda_direction` and `monotone_agrees` are the direction rules the sign-off
+table (`signoff.py`) restates; its wrong-sign warning is the sign-off view's
+(`reporting.training_views.wrong_sign_warnings`).
 """
-
-import secrets
 
 import numpy as np
 import pandas as pd
@@ -25,7 +23,6 @@ from core_modelling.run_artifacts import (
     LEDGER_RUN_FILE,
     LEDGER_RUN_SCHEMA_VERSION,
     OPPOSITE,
-    OUTCOMES,
     PRUNE_DRAWS,
     PRUNE_HITS,
     RULES,
@@ -37,7 +34,6 @@ from core_modelling.training.fitting.fold_models import features_in_model
 # Training warns when the final features that fail pruning's per-client measurement hold at
 # least this share of the final model's contribution
 CLIENT_NOISE_SHARE = 0.05
-RULE_PARTS = ("value", "threshold", "outcome")
 LEDGER_RUN_COLUMNS = [
     "feature", "selected", "dropped_by",
     "cluster_value", "cluster_threshold", "cluster_outcome",
@@ -56,50 +52,6 @@ def text_or_none(series: pd.Series) -> pd.Series:
     """An object column with None for every missing value, as parquet reads it back."""
     series = series.astype(object)
     return series.where(series.notna(), None)
-
-
-def _check_selection(selection: pd.DataFrame, features: list[str]) -> None:
-    """Refuse a selection table that breaks its shape: an unknown feature, rule or outcome, a
-    representative that entered no selection, two rows for one feature and rule, or two drops."""
-    dropped = selection.loc[selection["outcome"] == "dropped", "feature"]
-    problems = {
-        "unknown features": sorted(set(selection["feature"]) - set(features)),
-        "unknown rules": sorted(set(selection["rule"]) - set(RULES)),
-        "unknown outcomes": sorted(set(selection["outcome"]) - set(OUTCOMES)),
-        "unknown representatives": sorted(
-            set(selection["represented_by"].dropna()) - set(features)
-        ),
-        "repeated feature and rule": sorted(
-            selection.loc[selection.duplicated(["feature", "rule"]), "feature"]
-        ),
-        "dropped twice": sorted(dropped[dropped.duplicated()]),
-    }
-    problems = {name: found for name, found in problems.items() if found}
-    if problems:
-        raise ValueError(
-            f"the selection table does not fit the features that entered selection: {problems}"
-        )
-
-
-def _check_model_inputs(
-    final: list[str], description: dict, contributions: pd.DataFrame, values: pd.DataFrame
-) -> None:
-    """Refuse model inputs that are not exactly the final list: the booster's features, the
-    contributions' columns and the values' rows and columns."""
-    if set(description["features"]) != set(final):
-        raise ValueError(
-            f"the final model's features {sorted(description['features'])} are not the features "
-            f"no rule dropped {sorted(final)}"
-        )
-    if set(contributions.columns) != set(final):
-        raise ValueError(
-            f"the out-of-fold contributions hold {sorted(contributions.columns)}, the final list "
-            f"is {sorted(final)}: every final feature needs its contributions"
-        )
-    if not (
-        values.columns.equals(contributions.columns) and values.index.equals(contributions.index)
-    ):
-        raise ValueError("the values need the contributions' rows and columns, in their order")
 
 
 def _rule_columns(selection: pd.DataFrame, features: list[str]) -> pd.DataFrame:
@@ -236,10 +188,8 @@ def build_run_ledger(
     in `training.selection.protect`). The model columns are null for a feature not in the final
     list."""
     features = encoder_shares["feature"].tolist()
-    _check_selection(selection, features)
     out = _rule_columns(selection, features)
     final = [name for name in features if out.loc[name, "selected"]]
-    _check_model_inputs(final, description, contributions, values)
     entries = {entry["name"]: entry for entry in encoder["features"]}
     missing = sorted((set(features) - set(entries)) | (set(features) - set(statistics["feature"])))
     if missing:
@@ -319,15 +269,9 @@ def client_noise_warnings(run_ledger: pd.DataFrame, selection: pd.DataFrame) -> 
 
 
 def _sidecar(meta: dict) -> dict:
-    """`_ledger_run.json`'s content: the version stamp, the `run_id` and the data-definition
-    hash; the EDA and Feature Checks run tokens are `run.json`'s (`analysis`) alone."""
-    keys = {"run_id", "data_definition_hash"}
-    missing, other = sorted(keys - set(meta)), sorted(set(meta) - keys)
-    if missing or other:
-        raise ValueError(
-            f"save_run_ledger's meta holds run_id and data_definition_hash; it lacks {missing} "
-            f"and may not set {other}"
-        )
+    """`_ledger_run.json`'s content: the version stamp and `meta`, the `run_id` and the
+    data-definition hash; the EDA and Feature Checks run tokens are `run.json`'s (`analysis`)
+    alone."""
     return {
         "ledger_run_schema_version": LEDGER_RUN_SCHEMA_VERSION,
         "framework_version": __version__,
@@ -337,35 +281,15 @@ def _sidecar(meta: dict) -> dict:
 
 
 def save_run_ledger(ledger: pd.DataFrame, run_folder: str, meta: dict) -> None:
-    """Write `ledger_run.parquet` and `_ledger_run.json` into the run folder, each to a temporary
-    name first (removed when a write fails), then renamed. A run's ledger is written once: an
-    existing one is refused, and so is a ledger whose columns are not exactly
-    `LEDGER_RUN_COLUMNS`."""
+    """Write `ledger_run.parquet` and `_ledger_run.json` into the run folder `create_run` made; a
+    ledger whose columns are not exactly `LEDGER_RUN_COLUMNS` is refused."""
     if list(ledger.columns) != LEDGER_RUN_COLUMNS:
         raise ValueError(
             f"the per-run ledger's columns are {LEDGER_RUN_COLUMNS}, in that order; got "
             f"{list(ledger.columns)}"
         )
-    sidecar = _sidecar(meta)
     target = local_path(run_folder)
-    existing = [name for name in (LEDGER_RUN_FILE, SIDECAR_FILE) if (target / name).exists()]
-    if existing:
-        raise FileExistsError(
-            f"the run folder {run_folder} holds {existing} already: a run's ledger is written "
-            "once, never rewritten"
-        )
-    target.mkdir(parents=True, exist_ok=True)
-    token = secrets.token_hex(8)  # unique across hosts and processes, unlike a process id
-    parquet = target / f"{LEDGER_RUN_FILE}.tmp-{token}"
-    stamp = target / f"{SIDECAR_FILE}.tmp-{token}"
-    try:
-        write_parquet(ledger, parquet)
-        write_json(sidecar, stamp)
-    except BaseException:
-        parquet.unlink(missing_ok=True)
-        stamp.unlink(missing_ok=True)
-        raise
+    write_parquet(ledger, target / LEDGER_RUN_FILE)
     # The sidecar last: it is what `read_run_ledger` looks for, so a crash between the two
-    # renames leaves no readable ledger.
-    parquet.replace(target / LEDGER_RUN_FILE)
-    stamp.replace(target / SIDECAR_FILE)
+    # writes leaves no readable ledger.
+    write_json(_sidecar(meta), target / SIDECAR_FILE)

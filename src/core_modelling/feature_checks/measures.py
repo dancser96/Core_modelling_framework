@@ -1,10 +1,10 @@
 """The numbers Feature Checks reads from EDA's cells that EDA does not store (D-135).
 
 A window concordance's SE as EDA computes it (`effective_se`), the lagged concordance
-(`lagged_concordance`, N11), PSI between two named periods (`period_psi`) and the label-free
-per-period table (`per_period_table`). They come from the same cells through the same
-`statistics` functions as EDA's numbers, so they differ from EDA's by data, never by method. A
-value that cannot exist is decided before computing and named (D-035). Pure pandas.
+(`lagged_concordance`, N11) and PSI between two named periods (`period_psi`). They come from the
+same cells through the same `statistics` functions as EDA's numbers, so they differ from EDA's by
+data, never by method. A value that cannot exist is decided before computing and named (D-035). Pure
+pandas.
 """
 
 import numpy as np
@@ -18,7 +18,6 @@ from core_modelling.tasks import TASK_SPECS
 
 PSI_GROUPS = 10  # the groups a numeric's bins are merged into for PSI, the null bin beside them
 PERIOD_GROUPS = ("window", "gap", "latest")  # eda.json's compared periods, in time order
-PER_PERIOD_COLUMNS = ["feature", "period", "group", "rows", "missing_share", "psi"]
 ONE_PERIOD = "not available: a one-period window has no lagged value"  # no lag in EDA's rows
 
 
@@ -49,7 +48,6 @@ def lagged_concordance(
     task: str,
     window: list[str],
     prior_rows: float,
-    exact: bool,
     sign: int,
 ) -> dict:
     """One feature's concordance on each row's value one period earlier against its current
@@ -82,7 +80,7 @@ def lagged_concordance(
     if kind == "categorical":
         value = cross_fitted_concordance(cells, window, prior_rows, read=read, lagged=True)
     else:
-        value = TASK_SPECS[task]["cells_concordance"](pooled, exact, sign)
+        value = TASK_SPECS[task]["cells_concordance"](pooled, sign)
     return {**out, "value": value, "events": counts["events"], "non_events": counts["non_events"],
             "target_bin_shares": target_shares(pooled)}  # fmt: skip
 
@@ -113,29 +111,11 @@ def period_psi(cells: pd.DataFrame, kind: str, expected: str, actual: str) -> fl
     """
     current = cells.loc[~cells["lagged"]]
     first, second = (pool_periods(current, [period]) for period in (expected, actual))
-    return _psi_against(_psi_reference(first, kind), second, kind)
-
-
-def _psi_reference(
-    cells: pd.DataFrame, kind: str
-) -> tuple[pd.Series | np.ndarray, pd.DataFrame | None]:
-    """The expected side of `period_psi` on one period's cells: a categorical's bin shares, or a
-    numeric's group shares with the groups (`_value_groups`) the actual period is cut by."""
     if kind == "categorical":
-        return _bin_shares(cells), None
-    groups = _value_groups(cells)
-    return group_shares(cells, groups), groups
-
-
-def _psi_against(
-    reference: tuple[pd.Series | np.ndarray, pd.DataFrame | None], cells: pd.DataFrame, kind: str
-) -> float:
-    """`period_psi` from a `_psi_reference` to another period's cells."""
-    expected, groups = reference
-    if kind == "categorical":
-        a, b = expected.align(_bin_shares(cells), fill_value=0)
+        a, b = _bin_shares(first).align(_bin_shares(second), fill_value=0)
         return psi(a.to_numpy(), b.to_numpy())
-    return psi(expected, group_shares(cells, groups))
+    groups = _value_groups(first)
+    return psi(group_shares(first, groups), group_shares(second, groups))
 
 
 def _bin_shares(pooled: pd.DataFrame) -> pd.Series:
@@ -155,48 +135,3 @@ def _value_groups(pooled: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame({"bin_order_first": [0]})
     per_bin = values.groupby("bin_order", as_index=False)["n"].sum()
     return merge_bins(per_bin, PSI_GROUPS, None)  # no edges: the group labels go unread
-
-
-def per_period_table(
-    cells: pd.DataFrame,
-    kinds: dict[str, str],
-    *,
-    periods: dict[str, list[str]],
-    snapshot_period: str,
-) -> pd.DataFrame:
-    """One row per feature of `kinds` and compared period (`periods`: group → labels), from the
-    counts table's current cells, label-free; never the validation period, which the cells do
-    not hold.
-
-    Columns `PER_PERIOD_COLUMNS`: `group` (window, gap or latest), `rows` (all of the period's
-    rows), `missing_share` and `psi` against `snapshot_period` (`period_psi`). Refused when a
-    feature has no cells in a compared period. The window's concordance per period is EDA's
-    `concordance_per_period`.
-    """
-    compared = [(group, period) for group in PERIOD_GROUPS for period in periods[group]]
-    chosen = cells["feature"].isin(list(kinds)) & cells["period"].isin([p for _, p in compared])
-    current = cells.loc[~cells["lagged"] & chosen]
-    # one split, not a `pool_periods` per feature and period: the PSI helpers sum by bin anyway
-    by_cell = dict(tuple(current.groupby(["feature", "period"])))
-    absent = [(name, p) for name in kinds for _, p in compared if (name, p) not in by_cell]
-    if absent:
-        raise ValueError(f"per_period_table: no current cells for (feature, period) {absent[:5]}")
-    rows = []
-    for name, kind in kinds.items():
-        # the snapshot's PSI groups are the same against every period: cut once per feature
-        reference = _psi_reference(by_cell[name, snapshot_period], kind)
-        rows += [
-            {"feature": name, "period": period, "group": group,
-             "psi": _psi_against(reference, by_cell[name, period], kind)}
-            for group, period in compared
-        ]  # fmt: skip
-    table = pd.DataFrame(rows, columns=["feature", "period", "group", "psi"])
-    return table.join(_period_rows(current), on=["feature", "period"])[PER_PERIOD_COLUMNS]
-
-
-def _period_rows(current: pd.DataFrame) -> pd.DataFrame:
-    """One row per (`feature`, `period`) index of the current cells: `rows` (all of the
-    period's rows) and `missing_share` (null rows / rows)."""
-    filled = current["n"].where(~current["is_null"], 0)
-    counts = current.assign(filled=filled).groupby(["feature", "period"])[["n", "filled"]].sum()
-    return pd.DataFrame({"rows": counts["n"], "missing_share": 1 - counts["filled"] / counts["n"]})

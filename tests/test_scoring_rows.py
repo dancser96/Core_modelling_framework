@@ -16,7 +16,7 @@ from pyspark.sql import functions as F
 from core_modelling.config import UseCaseConfig
 from core_modelling.dataset.panel import build_panel, join_feature_sources
 from core_modelling.dataset.scoring_rows import _check_period, build_scoring_rows
-from core_modelling.environment import read_source
+from core_modelling.environment import Source, read_source
 from core_modelling.lifecycle.versions import RegisteredVersion, open_version
 from core_modelling.periods import period_spec
 from core_modelling.sources import KEYS, read_keyed_source
@@ -121,7 +121,7 @@ def test_a_source_without_the_period_is_refused_naming_it(
     entry = as_table(extract.where(F.last_day(EXTRACT_PERIOD) != period), "extract_without_period")
     label = period_spec(resolved).label(period)
     with pytest.raises(ValueError, match=rf"\['{EXTRACT}'\] have no row at {label}"):
-        build_scoring_rows(resolved, env, spark, period, {EXTRACT: entry})
+        build_scoring_rows(resolved, env, spark, period, {EXTRACT: Source(**entry)})
 
 
 def test_an_override_reads_the_table_it_names(
@@ -140,7 +140,7 @@ def test_an_override_reads_the_table_it_names(
     assert at_period.where(F.col(FEATURE).isNotNull()).limit(1).count() == 1
     emptied = F.lit(None).cast(extract.schema[FEATURE].dataType)
     entry = as_table(extract.withColumn(FEATURE, emptied), "extract_without_feature")
-    rows, log = build_scoring_rows(resolved, env, spark, period, {EXTRACT: entry})
+    rows, log = build_scoring_rows(resolved, env, spark, period, {EXTRACT: Source(**entry)})
     assert rows.where(F.col(FEATURE).isNotNull()).count() == 0 < rows.count()
     read = {
         **entry,

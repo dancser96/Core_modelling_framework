@@ -3,24 +3,23 @@
 A run is one Training call and its Evaluation, in `<use_case>/06_models/r007/`. `create_run`
 reserves the next number by creating that folder exclusively and writes `run.json` once: what the
 run was built from (`model_bundle.md` → `run.json`), taken from the resolved config and the
-environment. `next_run_id` counts the folders and every run the use case's audit logs name, so
-a number an entry names is never given again, also after its folder is deleted, until a tidy
-(`tidy_log`) drops the entries of the runs deleted; a crashed run that wrote no entry and whose
-folder was deleted leaves no trace. `tidy_log` cuts a log down to its entries in force
-(`entries_in_force`) after saving the whole log beside it. Evaluation
-finds its run with `find_run`; a person reads `list_runs` and `show_run`, which print what the
-files hold (`run.json`, each stage json's flat `summary`, the audit log, its sign-off and
-`register` entries among them) and compute nothing of their own, and records the feature
-sign-off with `sign_off`, which names the list it hashes and how each feature enters the model.
-`signing_entry` and `register_entry` give a run's sign-off in force and its latest `register`
-entry, which `register` reads. A run folder is the local tier, on
-`roots.data` (`local_path`, D-144).
+environment. `next_run_id` counts the folders and every run the use case's audit logs name, so the
+number of a run signed off or registered is never given again, also after its folder is deleted;
+any other deleted run leaves no trace, and its number is free again once no higher one exists.
+Evaluation finds its run with `find_run`, the validation periods scored before with
+`scored_validations` and the decisions earlier runs were trained under with `earlier_decisions`; a
+person reads `list_runs` and `show_run`, which print what the files hold (`run.json`, each stage
+json's flat `summary`, the audit log, its sign-off and `register` entries among them) and compute
+nothing of their own, and records the feature sign-off with `sign_off`, which names the list it
+hashes and how each feature enters the model. `signing_entry` and `register_entry` give a run's
+sign-off in force and its latest `register` entry, which `register` reads. A run folder is the local
+tier, on `roots.data` (`local_path`, D-144).
 """
 
 import getpass
 import json
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -36,14 +35,12 @@ from core_modelling.artifacts import (
     write_json,
 )
 from core_modelling.config.audit_log import (
-    export_log,
-    load_entries,
     read_entries,
     read_run_ids,
+    read_stored_config,
     record_sign_off,
 )
 from core_modelling.config.identities import (
-    HASH_VERSION,
     data_definition_hash,
     feature_signature,
     short,
@@ -53,19 +50,16 @@ from core_modelling.config.replay import (
     RUN_NUMBER,
     Entry,
     check_resolved,
-    entries_in_force,
     signed_off,
 )
 from core_modelling.config.schema import UseCaseConfig
 from core_modelling.environment import (
     EnvironmentConfig,
-    audit_log_dir,
     check_entity,
     data_path,
     models_dir,
 )
-from core_modelling.model.bundle import MANIFEST_SCHEMA_VERSION
-from core_modelling.model.encoder import check_encoder
+from core_modelling.model.bundle import read_bundle_files, verify_bundle
 
 RUN_SCHEMA_VERSION = 2  # 2: the key `analysis` (was `stage2`)
 RUN_KEYS = ("run_schema_version", "run_id", "use_case", "entity", "started_at", "started_by",
@@ -79,7 +73,6 @@ FIXED_COLUMNS = ["run", "started_at", "started_by", "data_definition"]
 STATE_COLUMNS = ["trained", "evaluated", "signed_off"]
 REGISTERED = "registered"  # list_runs' column after the states: the version the run became, or ""
 UNREADABLE = "unreadable"  # list_runs' last column: why the run cannot be read, "" when it can
-TIDY_TIME = "%Y%m%dT%H%M%SZ"  # the saved log's UTC time, written as a scoring call's
 RECORD_FIX = ("read the run with the framework version that trained it (the use case's pin, "
               "raised when that is newer), or train a new run")  # fmt: skip
 
@@ -171,15 +164,8 @@ def create_run(env: EnvironmentConfig, resolved: UseCaseConfig, analysis: dict[s
 
 
 def _summary(folder: Path, stage: str) -> dict:
-    """A stage json's flat `summary` block in a run folder, {} when the stage has not run; a
-    truncated stage json fails naming it."""
-    try:
-        return stage_json(folder, stage).get("summary", {})
-    except ValueError as err:
-        raise ValueError(
-            f"{folder / stage / f'{stage}.json'} is not valid JSON ({err}): inspect or remove "
-            f"the run folder {folder}"
-        ) from err
+    """A stage json's flat `summary` block in a run folder, {} when the stage has not run."""
+    return stage_json(folder, stage).get("summary", {})
 
 
 def read_run(env: EnvironmentConfig, cfg: UseCaseConfig, run: str) -> dict:
@@ -205,48 +191,40 @@ def _run_folders(env: EnvironmentConfig, cfg: UseCaseConfig) -> list[Path]:
     return sorted(folders, key=lambda p: int(p.name[1:]), reverse=True)
 
 
-def _readable_record(folder: Path) -> tuple[dict | None, str]:
-    """A run folder's `run.json` and "" when this version reads it; else None and why not: no
-    `run.json` (a crash), not valid JSON, no JSON object, another `run_schema_version`, or a
-    key of `RUN_KEYS` missing. `list_runs` and `find_run` show the reason, `read_run_record`
-    raises on it."""
+def read_run_record(folder: Path) -> dict:
+    """A run folder's `run.json` when this version reads it: a missing one (a crash), one that
+    holds no JSON object, another `run_schema_version` or a missing key of `RUN_KEYS` fails with
+    why and what to do."""
     path = folder / "run.json"
     if not path.is_file():
-        return None, CRASHED
-    try:
-        record = json.loads(path.read_text())
-    except ValueError as err:  # JSONDecodeError and UnicodeDecodeError both are
-        return None, f"run.json is not valid JSON ({err})"
-    if not isinstance(record, dict):
-        return None, f"run.json holds a {type(record).__name__}, not a JSON object"
+        raise FileNotFoundError(f"{folder}: {CRASHED}")
+    record = read_json(path, "inspect or remove the run folder")
     version = record.get("run_schema_version")
     if version != RUN_SCHEMA_VERSION:
-        return None, f"run_schema_version {version}"
+        raise ValueError(f"{path} has run_schema_version {version}; this version reads "
+                         f"{RUN_SCHEMA_VERSION}: {RECORD_FIX}")  # fmt: skip
     missing = [key for key in RUN_KEYS if key not in record]
     if missing:
-        return None, f"run.json lacks the keys {missing}"
-    return record, ""
-
-
-def read_run_record(folder: Path) -> dict:
-    """A run folder's `run.json` when this version reads it (`_readable_record`); else it fails
-    with why and what to do, a missing one as a crash."""
-    record, reason = _readable_record(folder)
-    if record is None and reason == CRASHED:
-        raise FileNotFoundError(f"{folder}: {CRASHED}")
-    if record is None:
-        raise ValueError(f"{folder}: {reason}; this version reads run_schema_version "
-                         f"{RUN_SCHEMA_VERSION}: {RECORD_FIX}")  # fmt: skip
+        raise ValueError(f"{path} lacks the keys {missing}: {RECORD_FIX}")
     return record
+
+
+def _read_or_reason(read: Callable[..., object], *args: object) -> tuple[object, str]:
+    """What `read(*args)` returns and "", or None and why the files it reads are missing or cannot
+    be read, so one file never stops `list_runs` or `find_run`."""
+    try:
+        return read(*args), ""
+    except (FileNotFoundError, ValueError) as err:
+        return None, str(err)
 
 
 def _mismatch(folder: Path, current: dict) -> list[str]:
     """Why a run folder is not the one Evaluation takes, against `current` (the resolved
     config's `stage_identity` for Training): a `run.json` this version cannot read
-    (`_readable_record`), another framework major or minor version (patch versions are one),
+    (`read_run_record`), another framework major or minor version (patch versions are one),
     another data definition, other Training settings, sources now mapped elsewhere, or not
     trained; [] when it is."""
-    record, unreadable = _readable_record(folder)
+    record, unreadable = _read_or_reason(read_run_record, folder)
     if record is None:
         return [unreadable]
     why = []
@@ -299,7 +277,7 @@ def _check_named_run(
     (`check_trained_by`), is of the data definition, client split and sources of `current` (the
     resolved config's `stage_identity` for Training) and trained; refused otherwise."""
     record = read_run(env, resolved, run)
-    check_trained_by(record, "evaluated")
+    check_trained_by(record["run_id"], record["framework_version"], "evaluated")
     ddh = current["data_definition_hash"]
     if record["data_definition_hash"] != ddh:
         raise ValueError(
@@ -324,77 +302,66 @@ def _check_named_run(
     return run
 
 
-def check_trained_by(record: dict, use: str) -> None:
-    """Refuse a run (its `run.json`, `record`) trained by another framework major or minor
-    version (patch versions are one), as `register` does: this version would read the run's
-    files by its own rules, and Evaluation would record a config hash Training's does not match.
-    `use` is what the caller does with the run (`evaluated`, `compared`)."""
-    trained = record["framework_version"]
+def scored_validations(env: EnvironmentConfig, cfg: UseCaseConfig) -> list[dict]:
+    """The validation periods the Evaluations of the config's data definition scored, `run_id` and
+    `validation_period` each: every `evaluation.json` on disk gives its own and the
+    `earlier_validations` it recorded, so a period stays listed after its run is evaluated on
+    another one."""
+    expected = data_definition_hash(cfg)
+    scored = set()
+    for folder in _run_folders(env, cfg):
+        path = folder / "evaluation" / "evaluation.json"
+        meta = read_json(path, f"evaluate {folder.name} again") if path.is_file() else {}
+        if meta.get("data_definition_hash") == expected:
+            scored |= {(e["run_id"], e["validation_period"])
+                       for e in [meta, *meta["earlier_validations"]]}  # fmt: skip
+    return [{"run_id": run, "validation_period": period} for run, period in sorted(scored)]
+
+
+def earlier_decisions(env: EnvironmentConfig, cfg: UseCaseConfig, run: str) -> list[dict]:
+    """The `decision` section each run of the config's data definition with a lower number than
+    `run` was trained under, newest first, as its `training/resolved_config.yml` stores it
+    (neither migrated nor validated, so a run of an older version never stops Evaluation). A run
+    this version cannot read or that was not trained is left out; `find_run` names those."""
+    expected = data_definition_hash(cfg)
+    decisions = []
+    for folder in _run_folders(env, cfg):
+        record, _ = _read_or_reason(read_run_record, folder)
+        same = record is not None and record["data_definition_hash"] == expected
+        if same and _is_trained(folder) and int(folder.name[1:]) < int(run[1:]):
+            stored = read_stored_config(folder / "training" / "resolved_config.yml")
+            decisions.append(stored["decision"])
+    return decisions
+
+
+def check_trained_by(run: str, trained: str, use: str) -> None:
+    """Refuse `run` when `trained`, the framework version that trained it, has another major or
+    minor number than this one (patch versions are one): this version would read the run's files
+    by its own rules, and Evaluation would record a config hash Training's does not match. `use`
+    is what the caller does with the run (`evaluated`, `compared`, `registered`)."""
     if minor_version(trained) != minor_version(__version__):
         raise ValueError(
-            f"run {record['run_id']} was trained by framework {trained}, this is {__version__}: "
-            f"a run is {use} by the version that trained it (the same major and minor number); "
-            "train it again with this one"
+            f"run {run} was trained by framework {trained}, this is {__version__}: a run is {use} "
+            "by the version that trained it (the same major and minor number); use framework "
+            f"{minor_version(trained)}, or train the run again with this one"
         )
-
-
-def _readable_bundle(folder: Path) -> tuple[tuple[str, list[dict]] | None, str]:
-    """A trained run's feature signature, computed from `bundle/bundle.json`'s encoder and
-    recipe (`signed_features`), and the signed features, with ""; else None and why not: a
-    bundle json that is missing or cannot be read, a manifest of another format, a bundle that
-    lacks its encoder or the recipe's monotone directions, an encoder `check_encoder` refuses,
-    or a manifest whose `feature_signature` is missing, of another hash version or not the
-    bundle's."""
-    bundle, fix = folder / "bundle", f"inspect or remove the run folder {folder}"
-    absent = [name for name in ("bundle.json", "manifest.json") if not (bundle / name).is_file()]
-    if absent:
-        return None, (f"{bundle} has no {' or '.join(absent)}: the bundle is incomplete; train "
-                      "the run again")  # fmt: skip
-    try:
-        content = read_json(bundle / "bundle.json", fix)
-        manifest = read_json(bundle / "manifest.json", fix)
-    except ValueError as err:
-        return None, str(err)
-    version = manifest.get("manifest_schema_version")
-    if version != MANIFEST_SCHEMA_VERSION:
-        return None, (f"{bundle}: the manifest's manifest_schema_version is {version}, this "
-                      f"version reads {MANIFEST_SCHEMA_VERSION}: {RECORD_FIX}")  # fmt: skip
-    recorded = manifest.get("feature_signature")
-    encoder, recipe = content.get("encoder"), content.get("recipe")
-    complete = isinstance(encoder, dict) and isinstance(recipe, dict) and "monotone" in recipe
-    if not complete or not recorded:
-        return None, (
-            f"{bundle} lacks bundle.json's encoder or recipe, or the manifest's "
-            "feature_signature: the run is not a complete trained run; train a new run"
-        )
-    if manifest.get("hash_version") != HASH_VERSION:
-        return None, (
-            f"{bundle}: the manifest's feature_signature was computed under hash_version "
-            f"{manifest.get('hash_version')}, this version computes {HASH_VERSION}: train a new "
-            "run, or use the framework version that trained it"
-        )
-    try:
-        check_encoder(content["encoder"])
-    except ValueError as err:
-        return None, f"{bundle}: bundle.json's encoder cannot be read: {err}"
-    signed = signed_features(content["encoder"], content["recipe"]["monotone"])
-    signature = feature_signature(signed)
-    if recorded != signature:
-        return None, (
-            f"{bundle}: the manifest's feature_signature {short(recorded)} is not the signature "
-            f"of bundle.json's features ({short(signature)}): the bundle was changed; train a "
-            "new run"
-        )
-    return (signature, signed), ""
 
 
 def _signed_features(folder: Path) -> tuple[str, list[dict]]:
-    """`_readable_bundle`'s signature and signed features; a bundle it cannot read fails with
-    why."""
-    signed, reason = _readable_bundle(folder)
-    if signed is None:
-        raise ValueError(reason)
-    return signed
+    """A trained run's feature signature and signed features, from its bundle's verified files
+    (`verify_bundle`: the model is not built). A bundle that is incomplete, was changed or is of
+    another format fails with why, and so does a manifest, which `model_hash` does not cover,
+    whose `feature_signature` is not the bundle's."""
+    origin = str(folder / "bundle")
+    manifest, content = verify_bundle(read_bundle_files(origin), origin)
+    signed = signed_features(content["encoder"], content["recipe"]["monotone"])
+    signature = feature_signature(signed)
+    if manifest["feature_signature"] != signature:
+        raise ValueError(
+            f"{origin}: the manifest's feature_signature is not the signature of bundle.json's "
+            "features: the bundle was changed; train a new run"
+        )
+    return signature, signed
 
 
 def _log_entries(env: EnvironmentConfig, cfg: UseCaseConfig, record: dict) -> list[Entry]:
@@ -427,7 +394,7 @@ def signing_entry(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> Entry
     """The effective `sign_off` entry whose feature signature is the run's bundle's (each final
     feature's name in order, kind, declared level order and monotone direction), from the audit
     log of the run's data definition; None for a run no sign-off covers. An incomplete run, one
-    of another entity or one whose bundle cannot be read (`_readable_bundle`) fails with why."""
+    of another entity or one whose bundle cannot be read (`_signed_features`) fails with why."""
     record, folder = _entity_run(env, cfg, _canonical_run(run))
     if not _is_trained(folder):
         raise ValueError(f"run {record['run_id']} is incomplete: {folder} has no training/")
@@ -458,40 +425,44 @@ def _list_row(
 ) -> dict:
     """One run folder's row of `list_runs` from its `run.json` (`record`); a folder whose
     `run.json` cannot be read (`record` None) has blank identity columns, false states and why
-    in `UNREADABLE`, and a trained run whose bundle cannot be read (`_readable_bundle`) is not
-    signed off, with why there. `REGISTERED` is the version the run became, "" when none."""
+    in `UNREADABLE`. A bundle, an audit log or a stage json that cannot be read leaves what it
+    holds out (not signed off, not registered, no summary columns), with why there.
+    `REGISTERED` is the version the run became, "" when none."""
     if record is None:
         blank = dict.fromkeys(FIXED_COLUMNS[1:], "")
         states = dict.fromkeys(STATE_COLUMNS, False)
         return {"run": folder.name, **blank, **states, REGISTERED: "", UNREADABLE: unreadable}
     trained = _is_trained(folder)
-    entries = _log_entries(env, cfg, record)
-    signed, unreadable = _readable_bundle(folder) if trained else (None, "")
-    entry = None if signed is None else signed_off(entries, signed[0])
-    registered = _latest_register(entries, record["run_id"])
+    signed, bundle_why = _read_or_reason(_signed_features, folder) if trained else (None, "")
+    entries, log_why = _read_or_reason(_log_entries, env, cfg, record)
+    training, training_why = _read_or_reason(_summary, folder, "training")
+    evaluation, evaluation_why = _read_or_reason(_summary, folder, "evaluation")
+    entry = None if signed is None else signed_off(entries or [], signed[0])
+    registered = _latest_register(entries or [], record["run_id"])
+    why = [bundle_why, log_why, training_why, evaluation_why]
     return {"run": folder.name, "started_at": record["started_at"],
             "started_by": record["started_by"],
             "data_definition": short(record["data_definition_hash"]),
-            **_summary_columns(_summary(folder, "training"), _summary(folder, "evaluation")),
+            **_summary_columns(training or {}, evaluation or {}),
             "trained": trained,
             "evaluated": (folder / "evaluation" / "evaluation.json").is_file(),
             "signed_off": entry is not None,
-            REGISTERED: registered.version if registered else "",
-            UNREADABLE: unreadable}  # fmt: skip
+            REGISTERED: registered.model_version if registered else "",
+            UNREADABLE: "; ".join(filter(None, why))}  # fmt: skip
 
 
 def list_runs(cfg: UseCaseConfig, env: EnvironmentConfig) -> pd.DataFrame:
     """The use case's runs on the config's entity, one row per run folder, newest first:
     `FIXED_COLUMNS`, every key of Training's and Evaluation's `summary`, `STATE_COLUMNS`,
-    `REGISTERED`, then `UNREADABLE`. A folder without `training/` is an incomplete run, its
-    states false; a folder whose `run.json` this version cannot read (none, a crash before it
-    was written; truncated; another `run_schema_version`) is listed whatever its entity, with
-    why, and so is a trained run whose bundle cannot be read. A config of another entity than
-    the environment's is refused (`check_entity`): it would list no runs."""
+    `REGISTERED`, then `UNREADABLE`. A folder without `training/` is an incomplete run, its states
+    false; a folder whose `run.json` this version cannot read (none, a crash before it was written;
+    truncated; another `run_schema_version`) is listed whatever its entity, with why, and so is a
+    run whose bundle, audit log or stage json cannot be read. A config of another entity than the
+    environment's is refused (`check_entity`): it would list no runs."""
     check_entity(cfg, env)
     rows = []
     for folder in _run_folders(env, cfg):
-        record, unreadable = _readable_record(folder)
+        record, unreadable = _read_or_reason(read_run_record, folder)
         if record is None or record["entity"] == cfg.entity:
             rows.append(_list_row(env, cfg, folder, record, unreadable))
     edges = FIXED_COLUMNS + STATE_COLUMNS + [REGISTERED, UNREADABLE]
@@ -533,7 +504,7 @@ def show_run(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> str:
     )
     register = _latest_register(entries, run)
     registered = (
-        f"{register.version}, entry {register.seq} by {register.by.id} at {register.time}"
+        f"{register.model_version}, entry {register.seq} by {register.by.id} at {register.time}"
         if register
         else "no"
     )
@@ -570,56 +541,3 @@ def sign_off(cfg: UseCaseConfig, env: EnvironmentConfig, run: str, reason: str) 
         raise ValueError(f"sign-off refused: run {run} is incomplete ({folder} has no training/)")
     _, signed = _signed_features(folder)
     return record_sign_off(cfg, env, run_id=run, signed_features=signed, reason=reason)
-
-
-def _kept_runs(
-    env: EnvironmentConfig, cfg: UseCaseConfig, entries: list[Entry]
-) -> tuple[set[str], set[str]]:
-    """The runs whose entries a tidy keeps, every run folder on disk and every run a `register`
-    entry names, and the feature signatures of the trained folders' final lists; a folder not
-    trained counts by its number only. A trained folder whose bundle this version cannot read
-    (`_readable_bundle`) is refused, naming why: a sign-off covering it by signature alone would
-    otherwise be dropped."""
-    folders = _run_folders(env, cfg)
-    runs = {folder.name for folder in folders}
-    runs |= {entry.run_id for entry in entries if entry.op == "register"}
-    signatures, unreadable = set(), []
-    for folder in filter(_is_trained, folders):
-        signed, reason = _readable_bundle(folder)
-        if signed is None:
-            unreadable.append(f"{folder.name}: {reason}")
-        else:
-            signatures.add(signed[0])
-    if unreadable:
-        raise ValueError(
-            f"tidy refused, nothing written: this version cannot read the bundle of trained runs, "
-            f"so a sign-off covering one could be dropped: {'; '.join(unreadable)}. Tidy with the "
-            "framework version that trained them, or delete those run folders"
-        )
-    return runs, signatures
-
-
-def tidy_log(cfg: UseCaseConfig, env: EnvironmentConfig) -> list[Entry]:
-    """Cut the audit log of `cfg` down to its entries in force (`entries_in_force`
-    over `_kept_runs`): every decision and revert stays, and of what stages wrote only what is
-    still needed, each entry with its number. The whole log is saved first as
-    `decisions_before_tidy_<UTC time>.json` beside the log folder; returns the kept entries. A
-    log with nothing to drop is left as it is. No run folder is touched: a run keeps its own
-    resolved config."""
-    entries = load_entries(cfg, env)
-    log_dir = audit_log_dir(env, cfg)
-    kept = entries_in_force(entries, *_kept_runs(env, cfg, entries))
-    if len(kept) == len(entries):
-        print(f"tidy: all {len(entries)} entries of {log_dir} are in force; nothing to remove")
-        return entries
-    folder = local_path(log_dir)
-    saved = folder.parent / f"decisions_before_tidy_{datetime.now(UTC):{TIDY_TIME}}.json"
-    saved.write_bytes(export_log(entries))
-    numbers = {entry.seq for entry in kept}
-    for entry in entries:
-        if entry.seq not in numbers:
-            (folder / f"{entry.seq:04d}.json").unlink()
-    print(f"tidy: kept {len(kept)} of {len(entries)} entries of {log_dir}, each with its "
-          f"number; the whole log is saved at {saved}")  # fmt: skip
-    print(f"tidy: the next run is {next_run_id(models_dir(env, cfg), _use_case_run_ids(env, cfg))}")
-    return kept

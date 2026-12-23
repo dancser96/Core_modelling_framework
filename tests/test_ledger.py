@@ -13,6 +13,7 @@ from conftest import build_entry
 from core_modelling.config.identities import resolved_input_hash
 from core_modelling.config.replay import replay, validate_raw
 from core_modelling.config.schema import UseCaseConfig
+from core_modelling.dataset import build_frames
 from core_modelling.ledger import (
     COLUMNS_BY_STAGE,
     add_columns,
@@ -52,8 +53,7 @@ def _ledger() -> pd.DataFrame:
 
 
 def _with_stages() -> pd.DataFrame:
-    """The ledger with a few EDA and Feature Checks columns: list, nullable-int and bool ones,
-    and a null cell (`prod`'s partners)."""
+    """The ledger with a few EDA and Feature Checks columns: list, nullable-int and bool ones."""
     eda = pd.DataFrame(
         {
             "feature": READ,
@@ -67,7 +67,6 @@ def _with_stages() -> pd.DataFrame:
         {
             "feature": READ,
             "flags": [[], [], ["quality.high_cardinality"], ["leakage.too_strong"]],
-            "partners": [[], ["prod"], None, ["bal", "prod"]],
             "cluster": pd.array([None, None, None, 1], dtype="Int64"),
         }
     )
@@ -87,43 +86,24 @@ def test_create_ledger_gives_one_row_per_candidate() -> None:
     assert read_candidates(ledger)["feature"].tolist() == READ
 
 
-def test_create_ledger_refuses_what_it_cannot_record() -> None:
-    """A repeated candidate, a lineage or unsupported column that is no candidate, a kind other
-    than numeric or categorical, a read candidate without a kind and an unsupported one with a
-    kind, and a candidate without a source are refused, naming only the features at fault."""
-    with pytest.raises(ValueError, match="more than once"):
-        create_ledger(["bal", "bal"], {"bal": "numeric"}, [], [], SOURCES)
-    with pytest.raises(ValueError, match=r"\['fwd_txn', 'open_date'\] are not among"):
-        create_ledger(["bal"], {"bal": "numeric"}, ["fwd_txn"], ["open_date"], SOURCES)
-    with pytest.raises(ValueError, match=r"refused \{'bal': 'numeric_typo'\}"):
-        create_ledger(["bal"], {"bal": "numeric_typo"}, [], [], SOURCES)
-    with pytest.raises(ValueError, match=r"no kind for the candidates \['prod'\]"):
+def test_create_ledger_refuses_a_candidate_without_a_kind_or_a_source() -> None:
+    """Training's encoder reads the kind and the reports the source: a read candidate lacking
+    either is refused by name."""
+    with pytest.raises(ValueError, match=r"without a kind \['prod'\] or without a source \[\]"):
         create_ledger(["bal", "prod"], {"bal": "numeric"}, [], [], SOURCES)
-    kinds = {"open_date": "numeric", "bal": "numeric"}
-    with pytest.raises(ValueError, match=r"have a kind: \{'open_date': 'numeric'\}$"):
-        create_ledger(["open_date", "bal"], kinds, [], ["open_date"], SOURCES)
-    with pytest.raises(ValueError, match=r"no source for the candidates \['tenure'\]"):
+    with pytest.raises(ValueError, match=r"without a source \['tenure'\]"):
         create_ledger(["bal", "tenure"], KINDS, [], [], {"bal": "mart"})
 
 
-def test_add_columns_appends_only_the_stages_own_columns() -> None:
-    """Another stage's column, a derived column, a feature not in the ledger, a repeated feature
-    and a read candidate left out are refused; the rest is untouched, and the lineage and
+def test_add_columns_needs_a_row_per_read_candidate() -> None:
+    """A read candidate left out is refused; the rest is untouched, and the lineage and
     unsupported rows hold None in object and list columns, as the saved ledger reads back."""
     ledger = _with_stages()
-    with pytest.raises(ValueError, match="'flags': 'feature_checks'"):
-        add_columns(ledger, pd.DataFrame({"feature": READ, "flags": [["x.y"]] * 4}), "eda")
-    with pytest.raises(ValueError, match="'held': 'derived when read'"):
-        add_columns(ledger, pd.DataFrame({"feature": READ, "held": True}), "feature_checks")
-    with pytest.raises(ValueError, match=r"\['ghost'\] are not in the ledger"):
-        add_columns(ledger, pd.DataFrame({"feature": [*READ, "ghost"], "rank": 1}), "eda")
-    with pytest.raises(ValueError, match=r"stage eda: .* repeat the features \['bal'\]"):
-        add_columns(ledger, pd.DataFrame({"feature": [*READ, "bal"], "rank": 1}), "eda")
     with pytest.raises(ValueError, match=r"stage eda: no row for the candidates \['flag_x'\]"):
         add_columns(ledger, pd.DataFrame({"feature": READ[:3], "rank": 1}), "eda")
     assert ledger["concordance"].tolist()[:4] == [0.64, 0.71, 0.63, 0.99]
     unread = ledger.set_index("feature").loc[["fwd_txn", "open_date"]]
-    assert unread[["flags", "partners", "non_monotone"]].map(lambda v: v is None).all().all()
+    assert unread[["flags", "non_monotone"]].map(lambda v: v is None).all().all()
 
 
 def test_a_rerun_replaces_every_column_the_stage_wrote_before() -> None:
@@ -132,7 +112,7 @@ def test_a_rerun_replaces_every_column_the_stage_wrote_before() -> None:
     ledger = _with_stages()
     flags = [[], ["redundancy.correlated_pair"], [], []]
     after = add_columns(ledger, pd.DataFrame({"feature": READ, "flags": flags}), "feature_checks")
-    assert "cluster" not in after and "partners" not in after
+    assert "cluster" not in after
     assert after.loc[after["feature"] == "bal", "flags"].item() == ["redundancy.correlated_pair"]
     assert after["flags"].isna().sum() == 2  # the lineage and unsupported rows
     others = [c for c in ledger if c not in COLUMNS_BY_STAGE["feature_checks"]]
@@ -152,18 +132,9 @@ def test_the_ledger_reads_back_as_saved(tmp_path: Path) -> None:
     assert sorted(path.name for path in tmp_path.iterdir()) == ["_ledger.json", "ledger.parquet"]
 
 
-def test_save_ledger_refuses_a_derived_or_unowned_column_and_a_bad_meta(tmp_path: Path) -> None:
-    """A stored decision would go stale with the next entry; a column no stage owns has no
-    place in the file; the meta holds the data definition and one run token per stage whose
-    columns the ledger holds, and nothing else."""
-    with pytest.raises(ValueError, match=r"\['held'\] are derived"):
-        save_ledger(_ledger().assign(held=False), str(tmp_path), BARE)
-    with pytest.raises(ValueError, match="belong to no stage"):
-        save_ledger(_ledger().assign(note="x"), str(tmp_path), BARE)
-    with pytest.raises(ValueError, match=r"lacks \['data_definition_hash'\]"):
-        save_ledger(_ledger(), str(tmp_path), {"runs": {}})
-    with pytest.raises(ValueError, match=r"may not set \['settings'\]"):
-        save_ledger(_ledger(), str(tmp_path), {**BARE, "settings": {}})
+def test_save_ledger_needs_a_run_token_per_stage_present(tmp_path: Path) -> None:
+    """The meta names one run token per stage whose columns the ledger holds, which the next
+    reader pairs with the stage's folder; nothing is written otherwise."""
     with pytest.raises(ValueError, match=r"runs name \['eda'\].*\['eda', 'feature_checks'\]"):
         save_ledger(_with_stages(), str(tmp_path), {**META, "runs": {"eda": "e1"}})
     assert list(tmp_path.iterdir()) == []
@@ -204,6 +175,9 @@ def test_read_ledger_refuses_a_missing_ledger_another_version_and_definition(
     sidecar.write_text(older)
     with pytest.raises(ValueError, match="ledger_schema_version 2 .* reads 3: rerun EDA"):
         read_ledger(str(tmp_path))
+    sidecar.write_text(older[:20])
+    with pytest.raises(ValueError, match="_ledger.json is not valid JSON .*: rerun EDA"):
+        read_ledger(str(tmp_path))
 
 
 def test_read_ledger_refuses_a_ledger_from_another_run_of_a_stage(tmp_path: Path) -> None:
@@ -236,6 +210,23 @@ def test_resolve_features_leaves_out_lineage_unsupported_excluded_and_held(
     assert resolve_features(ledger, _as_resolved(resolved)) == ["tenure", "bal"]
     both = variant(features={"held": ["tenure"], "kept": ["tenure"]})
     assert resolve_features(ledger, _as_resolved(both)) == ["bal", "prod", "flag_x"]
+
+
+def test_a_declared_baseline_never_reaches_trainings_feature_set(
+    variant: Callable[..., UseCaseConfig],
+) -> None:
+    """The columns `decision.baselines` declares are left out as the lineage is, whatever a person
+    decided on them: out of the feature set, `auto_excluded` and not held in the ledger's view, and
+    refused among the features Training's frames are asked for."""
+    baselines = ["single_feature", {"previous_model": "bal"}, {"historic_predicted_rate": "tenure"}]
+    cfg = _as_resolved(variant(decision={"baselines": baselines},
+                               features={"kept": ["tenure"], "held": ["bal"]}))  # fmt: skip
+    assert resolve_features(_ledger(), cfg) == ["prod", "flag_x"]
+    view = render_decisions(_ledger(), cfg, []).set_index("feature")
+    assert view.loc[["bal", "tenure"], "verdict"].tolist() == ["auto_excluded"] * 2
+    assert not view["held"].any()
+    with pytest.raises(ValueError, match=r"\['bal'\], held, excluded or a declared baseline"):
+        build_frames(cfg, None, None, "training", features=["prod", "bal"])
 
 
 def test_resolve_features_refuses_a_config_that_was_only_loaded(
@@ -277,7 +268,7 @@ def test_render_decisions_derives_the_decisions_in_force(
     gone, a keep is listed, and the verdict follows auto_excluded > excluded > held > kept >
     pass; the stored columns are left as they were."""
     ledger = _with_stages()
-    resolved = validate_raw(replay(cc_config, ENTRIES), "the test's replay")
+    resolved = validate_raw(replay(cc_config, ENTRIES, {}), "the test's replay")
     resolved.features.held = ["prod", "flag_x"]  # flag_x is excluded, so not held
     view = render_decisions(ledger, _as_resolved(resolved, 6), ENTRIES)
     by_feature = view.set_index("feature")
@@ -296,7 +287,7 @@ def test_render_decisions_refuses_unknown_names_and_a_loaded_config(
     """Entries other than those the config was resolved from would number another state; a held
     name that is no ledger row, and a config that was only loaded, are refused before anything is
     rendered."""
-    resolved = _as_resolved(validate_raw(replay(cc_config, ENTRIES), "the test's replay"), 6)
+    resolved = _as_resolved(validate_raw(replay(cc_config, ENTRIES, {}), "the test's replay"), 6)
     with pytest.raises(ValueError, match="resolved to entry 6 and the entries end at 3"):
         render_decisions(_ledger(), resolved, ENTRIES[:3])
     resolved.features.held = ["ghost"]

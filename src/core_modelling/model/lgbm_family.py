@@ -19,7 +19,6 @@ from core_modelling.model.encoder import check_encoder
 from core_modelling.model.family_inputs import (
     allowed_params,
     check_known_params,
-    check_vector_lengths,
     declared_categoricals,
     monotone_directions,
     objective_params,
@@ -29,6 +28,7 @@ from core_modelling.model.family_inputs import (
 
 FAMILY = "lgbm"
 FILE_NAME = "model.txt"
+LIBRARY = "lightgbm"  # whose installed version the bundle records
 MODEL_CLASSES = {"binary": lgb.LGBMClassifier, "regression": lgb.LGBMRegressor}
 OBJECTIVES = {  # the config's objective names in LightGBM's words
     "binary": {"log_loss": {"objective": "binary"}},
@@ -108,7 +108,6 @@ def fit(X: pd.DataFrame, y: np.ndarray, params: dict, task: str) -> lgb.Booster:
     encoder to check against), with every parameter in `params` (the searched ones merged over
     `fixed_params`), checked by name and translated as FLAML translates them."""
     check_known_params(FAMILY, params, ALLOWED_PARAMS)
-    check_vector_lengths(FAMILY, params, X)
     library = dict(params)
     categorical = library.pop("categorical_feature", "auto")
     if "log_max_bin" in library:  # FLAML searches the bin count on a log2 scale
@@ -139,22 +138,15 @@ def contributions(booster: lgb.Booster, X: pd.DataFrame, threads: int | None = N
 
 
 def describe(booster: lgb.Booster) -> dict:
-    """What the model file records, the same for a fitted and a reloaded booster: the tree
-    count, the features in order, the total split gain and the split count per feature, and the
-    parameters the text model keeps."""
+    """What the model file records, the same for a fitted and a reloaded booster: the features
+    in order, and the total split gain and the split count per feature."""
     names = booster.feature_name()
     gain = booster.feature_importance(importance_type="gain")
     splits = booster.feature_importance(importance_type="split")
     return {
-        "trees": booster.num_trees(),
         "features": names,
         "gain": dict(zip(names, gain.tolist(), strict=True)),
-        "gain_type": "gain",
         "splits": dict(zip(names, splits.tolist(), strict=True)),
-        # a fitted booster holds only the parameters it was given, and a booster built from a
-        # text keeps none, so LightGBM's own reader (what its `model_file` path calls) reads them;
-        # `_get_loaded_param` is private, checked on the pinned LightGBM 4.6.0
-        "parameters": lgb.Booster(model_str=_model_text(booster))._get_loaded_param(),
     }
 
 

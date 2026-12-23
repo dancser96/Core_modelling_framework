@@ -230,7 +230,7 @@ def test_each_mapped_trap_fires_its_finding(
     for trap in _traps(truth):
         if _key(trap) in TRAP_FINDINGS and _asserted_on(trap, target):
             for finding in TRAP_FINDINGS[_key(trap)]:
-                missed += _missed(trap, finding, raised, result.ledger, parsed)
+                missed += _missed(trap, finding, raised, result, parsed)
     assert not missed, f"{target}: traps not caught:\n" + "\n".join(missed)
 
 
@@ -291,7 +291,7 @@ def test_sub_range_missing_leak_fires_on_its_target_only(
     leak = findings["feature"].isin(columns) & (findings["finding"] == "leakage.missingness_leak")
     details = findings.loc[leak, "detail"]
     assert len(details) == len(columns), f"td_acquire: missingness leaks {details.tolist()}"
-    assert details.str.startswith("read below EDA's null-share range").all(), details.tolist()
+    assert details.str.startswith("read outside EDA's null-share range").all(), details.tolist()
     findings = trap_runs["cc_acquire"].findings
     fired = findings.loc[findings["feature"].isin(columns)
                          & (findings["finding"] == "leakage.missingness_leak")]  # fmt: skip
@@ -307,30 +307,40 @@ def _missed(
     trap: dict,
     finding: str,
     raised: set[tuple[str, str]],
-    ledger: pd.DataFrame,
+    result: TrapRun,
     parsed: dict[str, dict],
 ) -> list[str]:
     """What a trap row should have raised and did not, one line each. A drift may show on the
     column or its roll-ups (the login roll-ups drift more than the monthly count); collinearity
     is asserted on the `<product>_status` ⇔ `<product>_flag` identities whose members are both
     read; the redundant column must pair with its source."""
-    kind, partners = trap["kind"], ledger.set_index("feature")["partners"]
+    kind = trap["kind"]
     if kind == "drift":
         family = [trap["column"], *_rollups(trap["column"], parsed)]
         hit = any((name, finding) in raised for name in family)
         return [] if hit else [f"{kind}: {finding} on none of {family}"]
     if kind == "collinearity":
-        pairs = _status_pairs(parsed, ledger)
+        pairs = _status_pairs(parsed, result.ledger)
         if not pairs:
             return [f"{kind}: no <product>_status and _flag pair among the read candidates"]
-        return [f"{kind}: {status} not paired with {flag}" for status, flag in pairs
-                if (status, finding) not in raised or flag not in partners[status]]  # fmt: skip
+        return [
+            f"{kind}: {status} not paired with {flag}"
+            for status, flag in pairs
+            if flag not in _partners(result, status, finding)
+        ]
     lines = [f"{kind} ({trap['target']}): {finding} not on {column}"
              for column in _columns(trap) if (column, finding) not in raised]  # fmt: skip
     source = trap["parameters"].get("of")
-    if kind == "redundant" and source not in partners[trap["column"]]:
+    if kind == "redundant" and source not in _partners(result, trap["column"], finding):
         lines.append(f"{kind}: {trap['column']} not paired with {source}")
     return lines
+
+
+def _partners(result: TrapRun, feature: str, finding: str) -> list[str]:
+    """The features a pair finding names beside `feature` (its detail: "<partner> <statistic>, …");
+    none when `feature` did not raise it."""
+    rows = result.findings.loc[lambda df: (df["feature"] == feature) & (df["finding"] == finding)]
+    return [pair.rsplit(" ", 1)[0] for detail in rows["detail"] for pair in detail.split(", ")]
 
 
 def _rollups(column: str, parsed: dict[str, dict]) -> list[str]:

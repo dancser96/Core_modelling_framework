@@ -19,11 +19,7 @@ from core_modelling.config.schema import Leakage, Quality, Redundancy, Stability
 from core_modelling.eda.deep_dives import per_period_concordance
 from core_modelling.feature_checks.findings import FINDING_COLUMNS, FINDINGS, STEP_ORDER
 from core_modelling.feature_checks.inputs import CheckInputs, check_inputs
-from core_modelling.feature_checks.measures import (
-    PER_PERIOD_COLUMNS,
-    per_period_table,
-    period_psi,
-)
+from core_modelling.feature_checks.measures import period_psi
 from core_modelling.feature_checks.steps import (
     FEW_PERIODS,
     FLIPPED,
@@ -86,7 +82,7 @@ def _eda_per_period(
     """EDA's `concordance_per_period` table over hand-built cells: raw window signs +1."""
     return pd.concat([
         per_period_concordance(cells, name, kind, task=task, window_periods=window,
-                               prior_rows=50.0, min_events=50, sign=1, exact=False)
+                               prior_rows=50.0, min_events=50, sign=1)
         for name, kind in kinds.items()
     ], ignore_index=True)  # fmt: skip
 
@@ -95,49 +91,41 @@ def _inputs(
     ledger: pd.DataFrame, cells: pd.DataFrame, per_period: bool = False, **settings: object
 ) -> CheckInputs:
     """`CheckInputs` over a hand-built ledger and cells: one window period `p1` unless `periods`
-    says otherwise, raw window signs +1, no best order and no EDA reason unless `ranking` is
-    given, the label-free per-period table and EDA's per-period concordance computed with
-    `per_period` (else empty), one effective client per labelled row, no client-constant shares
-    or correlation unless given."""
+    says otherwise, raw window signs +1, no best order and no EDA reason unless `ranking` is given,
+    EDA's per-period concordance computed with `per_period` (else empty), one effective client per
+    labelled row, no client-constant shares or correlation unless given."""
     periods = settings.pop("periods", {"window": ["p1"], "gap": [], "latest": []})
     features = list(ledger["feature"])
     kinds = dict(zip(features, ledger["kind"], strict=True))
     task = settings.pop("task", "binary")
-    snapshot = periods["window"][-1]
-    table = pd.DataFrame(columns=PER_PERIOD_COLUMNS)
     concordances = pd.DataFrame(
         columns=["feature", "period", "rows", "support", "concordance", "se", "unavailable"]
     )
     if per_period:
-        table = per_period_table(cells, kinds, periods=periods, snapshot_period=snapshot)
         concordances = _eda_per_period(cells, kinds, periods["window"], task)
     defaults = {
         "ranking": _ranking(ledger, {}),
         "client_constant": pd.DataFrame({"feature": features, "constant_share": NAN}),
         "correlation": pd.DataFrame(columns=["a", "b", "statistic", "method", "rows"]),
-        "per_period": table,
         "concordance_per_period": concordances,
         "clients": _clients(1.0),
         "dominant_share_min": 0.90,
     }
     values = {**defaults, **settings}
     return CheckInputs(
-        ledger=ledger, cells=cells, periods=periods, snapshot_period=snapshot,
-        over_ceiling=[], task=task, exact=False, prior_rows=50.0, null_concordance_max=0.70,
-        **values,
+        ledger=ledger, cells=cells, periods=periods, over_ceiling=[], task=task,
+        prior_rows=50.0, null_concordance_max=0.70, **values,
     )  # fmt: skip
 
 
 def _ranking(
     ledger: pd.DataFrame, reasons: dict[str, str], best: dict[str, float] | None = None
 ) -> pd.DataFrame:
-    """EDA's ranking columns the steps read: raw window signs +1, the ledger's window concordance,
-    each feature's `best` order (NaN elsewhere) and `reasons` entry as its `unavailable` (''
-    elsewhere)."""
+    """EDA's ranking columns the steps read: raw window signs +1, each feature's `best`
+    order (NaN elsewhere) and `reasons` entry as its `unavailable` ('' elsewhere)."""
     features = ledger["feature"]
     return pd.DataFrame({
         "feature": features, "raw_sign_window": 1,
-        "concordance_window": ledger["concordance_window"],
         "concordance_best_order_window": features.map(best or {}).astype(float),
         "unavailable": features.map(reasons).fillna(""),
     })  # fmt: skip
@@ -335,31 +323,38 @@ def test_a_best_order_too_strong_needs_four_se() -> None:
         assert details["best"].endswith(NOT_SIGNIFICANT) is not best_significant
 
 
-def test_missingness_leak_is_read_below_edas_null_share_range() -> None:
+def test_missingness_leak_is_read_outside_edas_null_share_range() -> None:
     """A field blanked on the events, at a 0.2% null share EDA reads no null concordance for,
-    fires with its detail saying so; 0.2% nulls among non-events does not; ten null rows are
-    read too; the `nulls_informative` note stays on EDA's value."""
+    fires with its detail saying so, and so does one filled on the events only, at 99.8%; 0.2%
+    nulls among non-events does not; ten null rows are read too; a field without a labelled
+    filled row is not available; the `nulls_informative` note stays on EDA's value."""
     ledger = _ledger(
         {"feature": "blanked", "missing_share_window": 0.002},
         {"feature": "random", "missing_share_window": 0.002},
         {"feature": "few", "missing_share_window": 0.0005},
+        {"feature": "filled", "missing_share_window": 0.998},
+        {"feature": "later_only", "missing_share_window": 0.999},
     )  # fmt: skip
     cells = pd.concat([
         _cells("blanked", {"p1": {"a": (19960, 0), "null": (0, 40)}}),
         _cells("random", {"p1": {"a": (19920, 40), "null": (40, 0)}}),
         _cells("few", {"p1": {"a": (19980, 10), "null": (0, 10)}}),
+        _cells("filled", {"p1": {"a": (0, 40), "null": (19960, 0)}}),
+        _cells("later_only", {"p1": {"a": 20, "null": (19940, 40)}}),
     ])  # fmt: skip
     inputs = _inputs(ledger, cells)
     result = check_leakage(inputs, Leakage())
     found = result.findings.set_index("feature")
-    assert list(found.index) == ["blanked", "few"]
+    assert list(found.index) == ["blanked", "few", "filled"]
     assert set(found["finding"]) == {"leakage.missingness_leak"}
     assert found.loc["blanked", "value"] == pytest.approx(1.0)
     assert found.loc["blanked", "detail"].startswith(
-        "read below EDA's null-share range (missing share 0.20%); support 40 effective "
+        "read outside EDA's null-share range (missing share 0.20%); support 40 effective "
     )
-    assert result.unavailable.empty
-    assert check_quality(inputs, Quality()).findings.empty
+    assert found.loc["filled", "value"] == pytest.approx(1.0)
+    absent = result.unavailable.set_index("finding").loc[["leakage.missingness_leak"]]
+    assert absent[["feature", "reason"]].values.tolist() == [["later_only", NO_NULL_ROWS]]
+    assert set(check_quality(inputs, Quality()).findings["finding"]) == {"quality.high_missing"}
 
 
 def test_a_feature_without_a_window_concordance_carries_edas_reason() -> None:
@@ -772,7 +767,6 @@ def test_redundancy_pairs_and_clusters_with_a_categorical_and_a_not_compared_pai
     assert clusters.loc["y", "explained_by_others"] == pytest.approx(0.95**2)
     columns = result.columns.set_index("feature")
     assert columns["cluster"].tolist()[:3] == [1, 1, 1] and columns["cluster"].isna().sum() == 2
-    assert columns.loc["z", "partners"] == ["x", "y"] and columns.loc["w", "partners"] == []
     linked = pd.DataFrame(
         [("a", "b", 0.99, "spearman"), ("a", "c", 0.99, "spearman"), ("b", "c", NAN, "spearman")],
         columns=["a", "b", "statistic", "method"],
@@ -847,12 +841,9 @@ def _rows(
 
 
 def test_check_inputs_and_every_step_over_one_panel(cc_config: UseCaseConfig) -> None:
-    """`check_inputs` keeps the read candidates only, builds the label-free per-period table (PSI
-    0 at the snapshot) and keeps EDA's per-period concordance; every step returns its columns for
-    every read candidate in run order; EDA's artifacts without its columns, the ledger's identity
-    columns included, without the ranking columns read (the window's best order among them),
-    without the per-period concordance table or a column of it, or without `eda.json`'s window
-    clients or headline are refused, and so is a ledger without a read candidate."""
+    """`check_inputs` keeps the read candidates only and EDA's per-period concordance; every step
+    returns its columns for every read candidate in run order; a read candidate without rows in one
+    of EDA's tables is refused, and so is a ledger without a read candidate."""
     cells = _panel_cells(np.random.default_rng(0))
     ledger = pd.concat([
         _ledger({"feature": "x", "concordance_window": 0.7},
@@ -878,13 +869,6 @@ def test_check_inputs_and_every_step_over_one_panel(cc_config: UseCaseConfig) ->
     assert list(inputs.ledger["feature"]) == ["x", "code"] and inputs.null_concordance_max == 0.7
     assert inputs.dominant_share_min == 0.9
     assert inputs.concordance_per_period is tables["concordance_per_period"]
-    table = inputs.per_period
-    assert list(table.columns) == PER_PERIOD_COLUMNS and len(table) == 10
-    assert (table.loc[table["period"] == "w3", "psi"] == 0).all()
-    latest = table.set_index(["feature", "period"]).loc[("x", "l1"), "psi"]
-    assert latest > 0.01 and latest == period_psi(
-        cells.loc[cells["feature"] == "x"], "numeric", "w3", "l1"
-    )
     assert list(STEPS) == STEP_ORDER
     for step, check in STEPS.items():
         result = check(inputs, getattr(cc_config.feature_checks, step))
@@ -894,25 +878,8 @@ def test_check_inputs_and_every_step_over_one_panel(cc_config: UseCaseConfig) ->
         assert not result.unavailable["reason"].str.startswith("not tested").any()
     lagged = check_time_alignment(inputs, TimeAlignment()).columns.set_index("feature")
     assert lagged["lagged_concordance"].between(0.5, 1).all()
-    for column in ["null_concordance_window", "lineage"]:
-        with pytest.raises(ValueError, match=f"lack .*{column}.*run EDA"):
-            check_inputs(ledger.drop(columns=column), tables, meta, cc_config)
-    for key in ["clients", "headline"]:
-        without = {name: value for name, value in meta.items() if name != key}
-        with pytest.raises(ValueError, match=f"lack .*eda.json keys.*{key}"):
-            check_inputs(ledger, tables, without, cc_config)
-    for column in ["unavailable", "concordance_best_order_window"]:
-        stale = {**tables, "ranking": tables["ranking"].drop(columns=column)}
-        with pytest.raises(ValueError, match=f"lack .*ranking columns.*{column}"):
-            check_inputs(ledger, stale, meta, cc_config)
-    no_table = {name: table for name, table in tables.items() if name != "concordance_per_period"}
-    with pytest.raises(ValueError, match="lack .*tables.*concordance_per_period"):
-        check_inputs(ledger, no_table, meta, cc_config)
-    no_se = {
-        **tables,
-        "concordance_per_period": tables["concordance_per_period"].drop(columns="se"),
-    }
-    with pytest.raises(ValueError, match="lack .*concordance_per_period columns.*se"):
-        check_inputs(ledger, no_se, meta, cc_config)
+    uncovered = {**tables, "ranking": tables["ranking"].iloc[:1]}
+    with pytest.raises(ValueError, match=r"no rows for .* \{'ranking': \['code'\]\}"):
+        check_inputs(ledger, uncovered, meta, cc_config)
     with pytest.raises(ValueError, match="no read candidates"):
         check_inputs(ledger.assign(lineage=True), tables, meta, cc_config)

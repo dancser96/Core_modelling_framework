@@ -28,16 +28,18 @@ from pyspark.sql import functions as F
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.identities import HASH_VERSION, data_definition_hash, target_spec_hash
+from core_modelling.config.schema import column_baselines
 from core_modelling.dataset.contract import check_contract
 from core_modelling.dataset.eligibility import (
     apply_eligibility,
     check_patterns_match,
     modelling_tags,
     resolve_candidates,
+    step_names,
 )
 from core_modelling.dataset.split import assign_split
 from core_modelling.environment import EnvironmentConfig
-from core_modelling.periods import Period, label_by_period, period_spec
+from core_modelling.periods import Period, label_by_period, period_labels, period_spec
 from core_modelling.sources import (
     HELPER_COLUMNS,
     KEYS,
@@ -89,8 +91,8 @@ def load_panel(
       sources' and one `target_<use_case>` per config, all left-joined on the keys;
     - the join log, one entry per source (`_join_log`, from one collected rollup);
     - the meta: `hash_version`, the join definition, the periods' first and last labels, and per
-      use case (`targets`) its target's column, spec hash, lineage, source, windows and null
-      share.
+      use case (`targets`) its target's column, spec hash, lineage, source, windows and
+      null-in-window counts per period.
     """
     _check_shared_definition(cfgs)
     spec = period_spec(cfgs[0])
@@ -99,9 +101,9 @@ def load_panel(
     first = min(cfg.time.observation_window.first for cfg in cfgs)
     last = joined[0].log["periods"][-1]
     panel = panel.where(F.col("period").between(first, last))
-    entries, null_shares = _join_log(panel, joined, cfgs, spec)
-    for use_case, share in null_shares.items():
-        targets[use_case]["null_in_window_share"] = share
+    entries, null_counts = _join_log(panel, joined, cfgs, spec)
+    for use_case, counts in null_counts.items():
+        targets[use_case]["null_in_window"] = counts
     meta = {
         "hash_version": HASH_VERSION,
         **join_definition(cfgs[0]),
@@ -269,17 +271,18 @@ def read_side_target(cfg: UseCaseConfig) -> dict:
 def _target_meta(cfg: UseCaseConfig, target_log: dict) -> dict:
     """One use case's target as the meta records it: what `prepare_panel` and the model input's
     checks need (the read side's fields from `read_side_target`); dates as the period's labels
-    (the validation period null in an EDA-only config), but the target source's last period as
-    an ISO date, which a reader turns back into a date to check its own last labelled period
-    against."""
+    (the validation period null in an EDA-only config), but `target_last`, the target source's
+    last period (an upstream target's: the last with a known label), as an ISO date, which a
+    reader turns back into a date to check its own last labelled period against."""
     spec, window, v = period_spec(cfg), cfg.time.observation_window, cfg.time.validation_period
     read_side = read_side_target(cfg)
+    target_last = target_log["last_known"] if read_side["upstream"] else target_log["periods"][-1]
     return {  # the keys in the order the model input's sidecar writes them
         "column": read_side["column"],
         "target_spec_hash": target_spec_hash(cfg),
         "lineage": read_side["lineage"],
         "source": read_side["source"],
-        "target_last": target_log["periods"][-1].isoformat(),
+        "target_last": target_last.isoformat(),
         "upstream": read_side["upstream"],
         "observation_window": {"first": spec.label(window.first), "last": spec.label(window.last)},
         "target_window": cfg.time.target_window,
@@ -308,18 +311,25 @@ def _check_no_shared_column(panel: DataFrame, source: DataFrame, name: str) -> N
 
 
 def _check_named_features(panel: DataFrame, cfg: UseCaseConfig) -> None:
-    """A name in the audit log's replayed lists that is a key, a column the dataset adds or not
-    a column fails loud (it would otherwise exclude nothing)."""
-    for field in ("excluded", "kept", "held"):
-        framework = [n for n in getattr(cfg.features, field) if n in (*KEYS, *HELPER_COLUMNS)]
+    """A name a person's entry excluded or kept, or a baseline column `decision.baselines`
+    declares, that is a key, a column the dataset adds or not a column fails loud (it would
+    otherwise exclude nothing, or fail only in Evaluation). A held name comes from the last
+    Feature Checks run: a column the sources lost since must not stop the EDA rerun that renews
+    it."""
+    for field, names in (
+        ("features.excluded", cfg.features.excluded),
+        ("features.kept", cfg.features.kept),
+        ("decision.baselines", column_baselines(cfg).values()),
+    ):
+        framework = [n for n in names if n in (*KEYS, *HELPER_COLUMNS)]
         if framework:
             raise ValueError(
-                f"features.{field} names {framework}, the framework's own columns; a source "
+                f"{field} names {framework}, the framework's own columns; a source "
                 f"column of that name is read as `source_<name>`: name it so"
             )
-        unknown = [n for n in getattr(cfg.features, field) if n not in panel.columns]
+        unknown = [n for n in names if n not in panel.columns]
         if unknown:
-            raise ValueError(f"features.{field} names columns the sources don't have: {unknown}")
+            raise ValueError(f"{field} names columns the sources don't have: {unknown}")
 
 
 def _join_log(
@@ -329,14 +339,14 @@ def _join_log(
     joined source the rows it matched per period and their share, per target also the share of
     rows whose window held a null. A feature source matching no spine row, or a window period
     with no known value in a config's target column, fails loud (keys or periods disagree). The
-    null share over each config's observation window comes back by use case, for the
-    contract's callout."""
+    null-in-window counts per period (`_null_counts`) come back by use case, for the contract's
+    callout."""
     by_period, all_rows = _rollup(panel, joined, cfgs)
     check_sources_matched(joined, all_rows)
     for cfg in cfgs:
         _check_window_labelled(by_period, cfg, spec)
     entries = [_join_entry(source, by_period, all_rows, spec) for source in joined]
-    return entries, {cfg.use_case: all_rows[f"_share_{cfg.use_case}"] for cfg in cfgs}
+    return entries, {cfg.use_case: _null_counts(by_period, cfg.use_case, spec) for cfg in cfgs}
 
 
 def _rollup(
@@ -344,17 +354,19 @@ def _rollup(
 ) -> tuple[dict, object]:
     """One `rollup("period")` over the panel, collected: per period and over every period,
     `rows`, each marker's matched rows (under the marker's name) and per use case `_known_<u>`
-    (known targets), `_nulls_<u>` (the null-in-window share) and `_share_<u>` (that share over
-    its observation window). Returns the period rows keyed by period, and the total row."""
+    (known targets), `_nulls_<u>` (the null-in-window share), `_complete_<u>` (the rows with a
+    complete target window) and `_with_null_<u>` (those whose window held a null). Returns the
+    period rows keyed by period, and the total row."""
     markers = [source.marker for source in joined if source.marker]
     use_cases = [cfg.use_case for cfg in cfgs]
     counts = [F.count(marker).alias(marker) for marker in markers]
     known = [F.count(target_column(u)).alias(f"_known_{u}") for u in use_cases]
     nulls = [F.avg(_null_flag(u)).alias(f"_nulls_{u}") for u in use_cases]
-    shares = [_window_null_share(cfg) for cfg in cfgs]
+    complete = [F.count(_null_flag(u)).alias(f"_complete_{u}") for u in use_cases]
+    with_null = [F.count(F.when(_null_flag(u) == 1, 1)).alias(f"_with_null_{u}") for u in use_cases]
     rows = panel.rollup("period").agg(
         F.grouping("period").alias("_all"), F.count(F.lit(1)).alias("rows"),
-        *counts, *known, *nulls, *shares,
+        *counts, *known, *nulls, *complete, *with_null,
     )  # fmt: skip
     collected = rows.orderBy("_all", "period").collect()
     return {row.period: row for row in collected if not row._all}, collected[-1]
@@ -366,12 +378,23 @@ def _null_flag(use_case: str) -> Column:
     return F.col(f"_null_{target_column(use_case)}").cast("double")
 
 
-def _window_null_share(cfg: UseCaseConfig) -> Column:
+def _null_counts(by_period: dict, use_case: str, spec: Period) -> dict[str, dict[str, int]]:
+    """A use case's null-in-window counts by period label: `complete` (rows with a complete target
+    window; 0 for an upstream target, which never fills the flag) and `with_null` (those whose
+    window held a null). Counts, not a share: a reader's window may differ from the saver's."""
+    names = ("complete", "with_null")
+    return {n: label_by_period(by_period.values(), f"_{n}_{use_case}", spec) for n in names}
+
+
+def _window_null_share(counts: dict[str, dict[str, int]], cfg: UseCaseConfig) -> float | None:
     """The share of the config's observation-window rows whose target window held a null, among
-    the rows with a complete window; null for an upstream target, which never fills it."""
+    the rows with a complete window (`_null_counts`' counts); None without such a row (an upstream
+    target)."""
     window = cfg.time.observation_window
-    in_window = F.col("period").between(window.first, window.last)
-    return F.avg(F.when(in_window, _null_flag(cfg.use_case))).alias(f"_share_{cfg.use_case}")
+    labels = period_labels(window.first, window.last, period_spec(cfg))
+    complete = sum(counts["complete"].get(label, 0) for label in labels)
+    with_null = sum(counts["with_null"].get(label, 0) for label in labels)
+    return with_null / complete if complete else None
 
 
 def check_sources_matched(joined: list[JoinedSource], all_rows: object) -> None:
@@ -402,12 +425,13 @@ def _check_window_labelled(by_period: dict, cfg: UseCaseConfig, spec: Period) ->
 
 def _join_entry(source: JoinedSource, by_period: dict, all_rows: object, spec: Period) -> dict:
     """One source's join entry, printed: its non-key columns as read (`columns`); the spine's
-    rows per period; a joined source's matched rows per period and share; a target's use case,
-    column and null share per period too."""
+    rows per period; a joined source's matched rows per period and share, and the periods where
+    it has rows but matched none (`unmatched_periods`, a warning); a target's use case, column and
+    null share per period too."""
     log, marker, role, use_case = source.log, source.marker, source.role, source.use_case
     entry = {"step": "join", "source": log["source"], "role": role, "period_tag": log["period_tag"]}
     entry["columns"] = log["columns"]  # every role's: a column's source is read from the entries
-    for key in ("renamed", "keys", "missing_periods", "nan_as_null"):  # only when present
+    for key in ("renamed", "keys", "missing_periods", "nan_as_null", "upstream_tail"):  # if any
         if log.get(key):
             entry[key] = log[key]
     rows = by_period.values()
@@ -422,6 +446,12 @@ def _join_entry(source: JoinedSource, by_period: dict, all_rows: object, spec: P
     keyed = f", keyed on {log['keys']['unit_id']}, {log['keys']['period']}" if "keys" in log else ""
     print(f"join {log['source']} ({what}, {log['period_tag']} periods{keyed}): "
           f"{entry['matched_share']:.1%} of the spine's rows matched")  # fmt: skip
+    present = [period for period in log["periods"] if period in by_period]
+    unmatched = [spec.label(period) for period in present if not by_period[period][marker]]
+    if unmatched:
+        entry["unmatched_periods"] = unmatched
+        print(f"warning: source {log['source']!r} has rows in {unmatched} but none matched the "
+              "spine: its columns are null there; do its ids agree in those periods?")  # fmt: skip
     if use_case is not None:
         nulls = label_by_period(rows, f"_nulls_{use_case}", spec)
         entry.update(use_case=use_case, column=target_column(use_case), null_in_window=nulls)
@@ -475,9 +505,11 @@ def prepare_panel(
     """The panel of `load_panel` (or the saved model input) prepared for `cfg`, lazily: the
     read-side drops and renames (`read_side_columns`), eligibility applied (the analysis filters
     drop rows; one row per unit and period that passes them), the candidates resolved, the
-    contract checked, the split assigned. Columns: the keys, the candidates, the modelling tags,
-    `eligible`, `target` and `split`. Also the log (read side, eligibility, contract) and the
-    meta (the hashes, the lineage under its read names, the candidates, the tags)."""
+    contract checked, the split assigned. Columns: the keys, the candidates, the declared baseline
+    columns that are no candidate (`baselines`: Evaluation may carry one, no other stage reads
+    it), the modelling tags, `eligible`, `target` and `split`. Also the log (read side, eligibility,
+    contract) and the meta (the hashes, the lineage under its read names, the candidates, those
+    baselines, the tags)."""
     if cfg.use_case not in targets:
         raise ValueError(
             f"the panel has no target for use case {cfg.use_case!r}; its use cases: "
@@ -492,16 +524,20 @@ def prepare_panel(
     # the columns as read, as `saved_candidates` resolves them: eligibility adds only its tags
     # and `eligible`, which are never candidates
     candidates = resolve_candidates(read, cfg, lineage)
+    listed = {name.lower() for name in (*candidates, *lineage, *step_names(cfg))}
+    declared = dict.fromkeys(column_baselines(cfg).values())
+    baselines = [name for name in declared if name.lower() not in listed]
     tags = modelling_tags(cfg)
-    contract_log = check_contract(panel, cfg, own["null_in_window_share"])
+    contract_log = check_contract(panel, cfg, _window_null_share(own["null_in_window"], cfg))
     panel = assign_split(panel, cfg)
-    columns = [*KEYS, *candidates, *tags, "eligible", "target", "split"]
+    columns = [*KEYS, *candidates, *baselines, *tags, "eligible", "target", "split"]
     meta = {
         "data_definition_hash": data_definition_hash(cfg),
         "target_spec_hash": target_spec_hash(cfg),
         "hash_version": HASH_VERSION,
         "lineage": lineage,
         "candidates": candidates,
+        "baselines": baselines,
         "tags": tags,
     }
     return panel.select(columns), [*read_log, *eligibility_log, *contract_log], meta

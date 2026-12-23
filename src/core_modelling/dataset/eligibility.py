@@ -14,12 +14,11 @@ columns, the lineage and the step names (docs/components/dataset.md).
 import re
 from difflib import get_close_matches
 from fnmatch import fnmatchcase
-from functools import reduce
 
 from pyspark.errors import AnalysisException
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
-from pyspark.sql.types import BooleanType
+from pyspark.sql.types import BooleanType, DoubleType, FloatType
 
 from core_modelling.config import UseCaseConfig
 from core_modelling.config.schema import Eligibility, EligibilityStep
@@ -61,10 +60,16 @@ def apply_eligibility(
     period alike: a define adds its column for later steps (dropped at the end), an analysis
     filter drops its rows, a modelling filter tags them 0/1 under its name; `eligible` is 1 where
     every tag is. The log has one entry per filter (`step: eligibility`, the step's `name` and
-    `kind`) with its rows per period (keyed by the spec's label, one collected count per filter)
-    and the rows whose condition was null (counted as not passing)."""
+    `kind`) with its counts per period (keyed by the spec's label, one collected count per
+    filter): `rows`, `null_condition` (counted as not passing), `rows_out` (the rows every filter
+    up to it passes) and, for a modelling filter, `tagged_1` (the rows it alone tags 1). A
+    NaN in a float or double column is read as a null first, in the panel returned too."""
+    floats = [f.name for f in panel.schema if isinstance(f.dataType, FloatType | DoubleType)]
+    # Spark orders NaN above every number, so a missing balance would pass `balance > 1000`
+    panel = panel.withColumns({name: F.nanvl(name, F.lit(None)) for name in floats})
     allowed = [c for c in panel.columns if c not in KEYS and c not in HELPER_COLUMNS]
-    defines, tags, log = [], [], []
+    defines, log = [], []
+    eligible = F.lit(True)  # every modelling filter so far passes
     steps = [(step, "analysis") for step in eligibility.analysis]
     steps += [(step, "modelling") for step in eligibility.modelling]
     for step, kind in steps:
@@ -82,23 +87,22 @@ def apply_eligibility(
             allowed.append(step.name)
             continue
         passes = F.coalesce(condition, F.lit(False))  # a null condition counts as false
-        rows, passing, nulls = _rows_per_period(panel, condition, spec)
+        rows, passing, nulls, rows_out = _rows_per_period(panel, condition, eligible, spec)
         entry = {"step": "eligibility", "name": step.name, "kind": kind}
-        entry.update(reason=step.reason, rows=rows, null_condition=nulls)
+        entry.update(reason=step.reason, rows=rows, null_condition=nulls, rows_out=rows_out)
         total, kept, unknown = sum(rows.values()), sum(passing.values()), sum(nulls.values())
         if kind == "analysis":
             panel = panel.where(passes)
-            log.append({**entry, "rows_out": passing})
+            log.append(entry)
             print(f"eligibility {step.name} (analysis): {total:,} → {kept:,} rows "
                   f"({unknown:,} with a null condition, dropped); {step.reason}")  # fmt: skip
         else:
             panel = panel.withColumn(step.name, passes.cast("int"))
-            tags.append(step.name)
+            eligible = eligible & (F.col(step.name) == 1)
             log.append({**entry, "tagged_1": passing})
             print(f"eligibility {step.name} (modelling): {kept:,} of {total:,} rows tagged 1 "
                   f"({unknown:,} with a null condition, tagged 0), the rest stay for EDA; "
                   f"{step.reason}")  # fmt: skip
-    eligible = reduce(lambda a, b: a & b, [F.col(tag) == 1 for tag in tags], F.lit(True))
     return panel.withColumn("eligible", eligible.cast("int")).drop(*defines), log
 
 
@@ -141,16 +145,21 @@ def _check_plain_sql(name: str, sql: str, allowed: list[str]) -> None:
         )
 
 
-def _rows_per_period(panel: DataFrame, condition: Column, spec: Period) -> tuple[dict, dict, dict]:
-    """The panel's rows per period (keyed by the spec's label), the rows passing the condition
-    and the rows whose condition is null, from one aggregate."""
+def _rows_per_period(
+    panel: DataFrame, condition: Column, eligible: Column, spec: Period
+) -> tuple[dict, ...]:
+    """Four counts per period (keyed by the spec's label) from one aggregate: the panel's rows,
+    the rows passing the condition, the rows whose condition is null, and the rows passing it
+    that are `eligible` so far."""
     counts = panel.groupBy("period").agg(
         F.count(F.lit(1)).alias("rows"),
         F.count(F.when(condition, True)).alias("passing"),
         F.count(F.when(condition.isNull(), True)).alias("nulls"),
+        F.count(F.when(eligible & condition, True)).alias("rows_out"),
     )
     collected = counts.orderBy("period").collect()
-    return tuple(label_by_period(collected, field, spec) for field in ("rows", "passing", "nulls"))
+    fields = ("rows", "passing", "nulls", "rows_out")
+    return tuple(label_by_period(collected, field, spec) for field in fields)
 
 
 def modelling_tags(cfg: UseCaseConfig) -> list[str]:

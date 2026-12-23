@@ -19,6 +19,10 @@ from core_modelling.reporting.charts import TITLE_SIZE, apply_theme, axis_range,
 from core_modelling.reporting.theme import THEME
 from core_modelling.statistics.score_cells import MEAN, PARTS, POOLED
 
+# The top score bins can hold one or two rows, whose rate would set the whole y axis
+MIN_DEPTH = 0.005  # the precision axis follows the lists of at least this share of a part's rows
+MIN_BIN_SHARE = 0.005  # the score distribution's bins are merged up to this share of the rows
+
 
 def _require(df: pd.DataFrame, chart: str, *columns: str) -> None:
     """Fail loud, naming the chart and the missing columns."""
@@ -92,8 +96,9 @@ def roc_chart(curves: pd.DataFrame) -> go.Figure:
 def pr_chart(curves: pd.DataFrame) -> go.Figure:
     """Precision-recall: `rate` (precision) against `capture` (recall), one line per `part`, and
     each part's base rate as a dashed line: its `rate` at the deepest cumulative row, which holds
-    all of the part's rows. The y axis follows the data from zero (chart rule 1): a rare rate
-    would vanish on a fixed 0 to 100% axis (T16)."""
+    all of the part's rows. The y axis follows the data from zero (chart rule 1), at most to
+    100%: a rare rate would vanish on a fixed axis (T16). It counts the rows from `MIN_DEPTH`
+    down, so the precision of the first few rows may run off the top."""
     _require(curves, "pr_chart", "depth")
     fig = _curve_chart(
         curves,
@@ -108,6 +113,9 @@ def pr_chart(curves: pd.DataFrame) -> go.Figure:
     for name, rows, _ in _part_lines(curves):
         base = rows.loc[rows["depth"].idxmax(), "rate"]
         fig.add_trace(_reference_line([0, 1], [base, base], f"base rate, {name}"))
+    supported = curves.loc[curves["depth"] >= MIN_DEPTH, "rate"].to_numpy(dtype=float)
+    span = axis_range(supported, None, True)
+    fig.update_yaxes(range=span and [0, min(1.0, span[1])])
     return fig
 
 
@@ -176,23 +184,49 @@ def _class_colour(label: str, position: int) -> str:
     return THEME["target_class"].get(label, sequence[position % len(sequence)])
 
 
+def _merge_small_bins(rows: pd.DataFrame) -> pd.DataFrame:
+    """One part's score distribution with neighbouring score bins merged, from the highest score
+    down, until each holds `MIN_BIN_SHARE` of the part's rows. Receives and returns one row per
+    bin and class: `class`, `percentile` (the merged bins' highest), `score` and `ratio` (their
+    means weighted by the bins' rows, which for `ratio` is the merged bin's own ratio)."""
+    sizes = rows.groupby("score_bin")["rows"].sum()  # over the classes, lowest score first
+    merged, position, held = {}, 0, 0
+    for score_bin, size in sizes[::-1].items():
+        merged[score_bin] = position
+        held += size
+        if held >= MIN_BIN_SHARE * sizes.sum():
+            position, held = position + 1, 0
+    # a remainder too small for a bin of its own joins the last full one
+    bins = rows["score_bin"].map(merged).clip(upper=position - 1)
+    weight = rows["score_bin"].map(sizes)
+    data = rows.assign(bin=bins, weight=weight, score=rows["score"] * weight,
+                       ratio=rows["ratio"] * weight)  # fmt: skip
+    out = data.groupby(["class", "bin"], sort=False, as_index=False).agg(
+        {"percentile": "max", "score": "sum", "ratio": "sum", "weight": "sum"}
+    )
+    return out.assign(score=out["score"] / out["weight"], ratio=out["ratio"] / out["weight"])
+
+
 def score_distribution(distribution: pd.DataFrame) -> go.Figure:
     """The score's distribution per `class` as a ratio to chance: `ratio` (the class' share in
     the bin over the bin's share of all rows) against the score's `percentile`, from the lowest
     score to the highest, so a rare class sits on the same scale as a common one. A class the
     score separates rises above the dashed line at 1 (chance) at one end and falls below it at
     the other; a class on the line is not separated. The bin's mean `score` is in the hover.
-    One panel per `part` when the table has one."""
-    _require(distribution, "score_distribution", "score", "percentile", "class", "ratio")
+    Bins of a few rows are merged first (`_merge_small_bins`). One panel per `part` when the
+    table has one."""
+    _require(distribution, "score_distribution", "score_bin", "score", "percentile", "class",
+             "rows", "ratio")  # fmt: skip
     data = distribution.assign(**{"class": distribution["class"].astype(str)})
     has_part = "part" in data.columns
-    panels = _part_lines(data) if has_part else [("", data, "")]
+    parts = _part_lines(data) if has_part else [("", data, "")]
+    panels = [(name, _merge_small_bins(rows)) for name, rows, _ in parts]
     classes = list(dict.fromkeys(data["class"]))
-    titles = [name for name, _, _ in panels] if has_part else None
+    titles = [name for name, _ in panels] if has_part else None
     fig = make_subplots(rows=1, cols=len(panels), shared_yaxes=True, subplot_titles=titles)
     fig.update_annotations(font_size=TITLE_SIZE)
     shown: set[str] = {"chance"}
-    for col, (_, rows, _) in enumerate(panels, start=1):
+    for col, (_, rows) in enumerate(panels, start=1):
         for label, group in rows.groupby("class", sort=False):
             fig.add_trace(go.Scatter(
                 x=group["percentile"], y=group["ratio"], mode="lines", name=f"class {label}",
@@ -209,20 +243,19 @@ def score_distribution(distribution: pd.DataFrame) -> go.Figure:
     apply_theme(fig, "Score distribution by class", "Percentile of the score", "", 380)
     fig.update_yaxes(title_text="Ratio to chance", row=1, col=1)  # the panels share one y axis
     fig.update_xaxes(range=[0, 1], tickformat=".0%")
-    ratios = data["ratio"].to_numpy(dtype=float)
-    fig.update_yaxes(range=axis_range(ratios, 1.0, True))
+    ratios = pd.concat([rows["ratio"] for _, rows in panels])
+    fig.update_yaxes(range=axis_range(ratios.to_numpy(dtype=float), 1.0, True))
     return fig
 
 
 def metric_lines(
-    metrics: pd.DataFrame, from_zero: bool = False, y_format: str | None = None,
-    reference: float | None = None,
-) -> go.Figure:  # fmt: skip
+    metrics: pd.DataFrame, from_zero: bool = False, reference: float | None = None
+) -> go.Figure:
     """One metric by `period` with its interval (`low`, `high`), one line per `part`; the
     validation period is a period of its own part. A row with `insufficient` true is greyed
     (chart rule 3), never hidden. The `pooled` and `mean` rows are no point on the time axis and
-    are left out (the metrics table shows them). The table holds one metric; `from_zero`,
-    `y_format` and `reference` are the metric's (a concordance around 0.5: the data's span, a
+    are left out (the metrics table shows them). The table holds one metric; `from_zero`
+    and `reference` are the metric's (a concordance around 0.5: the data's span, a
     reference of 0.5)."""
     _require(metrics, "metric_lines", "metric", "part", "period", "value", "low", "high",
              "insufficient")  # fmt: skip
@@ -239,5 +272,5 @@ def metric_lines(
         timed, x="period", y="value", group="part", low="low", high="high",
         insufficient="insufficient", reference=reference, from_zero=from_zero,
         title=f"{names[0]} by period", x_title="Observation period", y_title=str(names[0]),
-        legend_title="Part", group_order=_part_order(timed), y_format=y_format,
+        legend_title="Part", group_order=_part_order(timed),
     )  # fmt: skip

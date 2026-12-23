@@ -1,5 +1,5 @@
 """`register`: a trained, evaluated and signed-off run becomes a registered version on the shared
-root (`docs/components/lifecycle.md` → Flow; The version's contract).
+root (`docs/components/lifecycle.md` → "How one registration flows", "A registered version").
 
 1. The gate (`_gate`): the run is trained, evaluated with its bundle's model, signed off, trained
    by this framework version (the same major and minor number), and Training's
@@ -11,9 +11,12 @@ root (`docs/components/lifecycle.md` → Flow; The version's contract).
    holds this run's model, trained at the same time from the same inputs, which the log does
    not name, is the one whose entry was lost after publishing: the entry is written and nothing
    is published.
-3. The decisions made after training: a final feature the log would now exclude or hold is
-   refused when its entry is later than the sign-off's (the signer has not seen it); one the
-   sign-off follows is printed and kept in the record. The version keeps the model as trained.
+3. The decisions made after training: a final feature the log excludes by now, or Feature Checks'
+   current findings hold, is refused when the entry (the `exclude`, or the `include` that let a
+   flag hold it again) or the Feature Checks result is later than the sign-off: the signer has
+   not seen it. So is a run whose data definition has no Feature Checks result now, since nothing
+   says what is held. One the sign-off follows is printed and kept in the record. The version
+   keeps the model as trained.
 4. The version is staged in a temporary folder on the workspace's disk, the record last
    (`record.build_record`), and published whole (`publish_version`); the `register` entry
    follows (`record_register`).
@@ -48,7 +51,9 @@ from core_modelling.config.audit_log import (
     load_entries,
     read_registered_versions,
     read_resolved_config,
+    read_stored_config,
     record_register,
+    stored_findings,
 )
 from core_modelling.config.identities import data_definition_hash, resolved_input_hash, short
 from core_modelling.config.replay import (
@@ -58,7 +63,6 @@ from core_modelling.config.replay import (
     Entry,
     decisions_in_force,
     effective_entries,
-    entries_in_force,
     open_flags,
 )
 from core_modelling.config.schema import UseCaseConfig
@@ -79,15 +83,14 @@ from core_modelling.lifecycle.versions import (
 )
 from core_modelling.reporting.card import (
     CARD_SCHEMA_VERSION,
-    check_page_keys,
-    render_card,
+    describe_later_decision,
     render_card_page,
 )
 from core_modelling.run_artifacts import ANALYSIS_REPORTS, RunFolder, open_run_folder
-from core_modelling.runs import minor_version
 
 CARD_FILE = "model_card.json"
 DECISIONS_FILE = "decisions.json"
+FINDINGS_FILE = "findings.parquet"  # Feature Checks' findings the run trained under
 DRIFT_FOLDER = "drift_reference"
 FEATURES_TABLE = "tables/features.parquet"  # Evaluation's, in the run's `evaluation/` folder
 # The drift reference's files, each at its place in the run's `evaluation/` folder.
@@ -118,8 +121,9 @@ def register(
         return _write_missing_entry(cfg, env, run, *published)
     log_dir = audit_log_dir(env, cfg)
     entries = load_entries(cfg, env)
-    later = _later_decisions(entries, gated.read.bundle.features)
-    _check_signed_after(run, later, gated.signing)
+    raised, checked_at = stored_findings(cfg, env)
+    later = _later_decisions(entries, raised, gated.read.bundle.features)
+    _check_signed_after(run, later, gated.signing, checked_at)
     version = next_version(env, spark, cfg.use_case, read_registered_versions(log_dir))
     _check_entry_shape(run, version, model_hash)
     event = {
@@ -131,11 +135,10 @@ def register(
     }
     key = _model_key(gated.read.run, gated.trained)
     card = _registered_card(gated.card, key, cfg, gated.signing, event, later)
-    record = build_record(gated, key, cfg, event, entries, later)
+    record = build_record(gated, key, cfg, event, later)
     with tempfile.TemporaryDirectory(prefix="core_modelling-") as temporary:
         staged = f"{temporary}/{version}"
-        decisions = export_log(entries_in_force(entries, {run}, {gated.signing.signature}))
-        record = _stage_version(staged, gated.read.folder, card, decisions, record)
+        record = _stage_version(staged, gated.read.folder, card, export_log(entries), record)
         where = publish_version(env, spark, cfg.use_case, staged, version)
         # Inside the block: its exit raises when it cannot delete the folder, after publishing.
         _record_entry(cfg, env, run, version, model_hash, where)
@@ -159,7 +162,7 @@ def _gate(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> Gated:
     read = open_run_folder(folder)
     evaluation = _evaluation(read)
     card, features = _evaluation_files(read)
-    _check_framework(read.manifest, run)
+    runs.check_trained_by(run, read.manifest["framework_version"], "registered")
     trained = _trained_config(read)
     signing = runs.signing_entry(cfg, env, run)
     if signing is None:
@@ -226,35 +229,21 @@ def _evaluation_files(read: RunFolder) -> tuple[dict, pd.DataFrame]:
             raise ValueError(
                 f"{path} has {key} {found.get(key)}, this version writes {expected}: {fix}"
             )
-    check_page_keys(card)
     return card, read_parquet(folder / FEATURES_TABLE)
 
 
-def _check_framework(manifest: dict, run: str) -> None:
-    """Refuse a run a framework version of another major or minor number trained (the manifest's
-    `framework_version`; patch versions are one), so the record's framework version is also the
-    one that trained."""
-    trained = manifest["framework_version"]
-    if minor_version(trained) != minor_version(__version__):
-        raise ValueError(
-            f"run {run} was trained by framework {trained}, this is {__version__}: a run is "
-            f"registered by the version that trained it (the same major and minor number); "
-            f"register it with framework {minor_version(trained)}, or train it again with this one"
-        )
-
-
 def _trained_config(read: RunFolder) -> UseCaseConfig:
-    """Training's resolved config of the run, refused unless it still hashes to `run.json`'s
-    `resolved_input_hash`: the version holds the config its model was trained from."""
+    """Training's resolved config of the run, refused unless the file as stored still hashes to
+    `run.json`'s `resolved_input_hash`: the version holds the config its model was trained from."""
     path = f"{read.folder}/training/{RESOLVED_CONFIG_FILE}"
-    trained = read_resolved_config(path)
-    found, recorded = resolved_input_hash(trained), read.run["resolved_input_hash"]
+    found = resolved_input_hash(read_stored_config(path))
+    recorded = read.run["resolved_input_hash"]
     if found != recorded:
         raise ValueError(
             f"{path} hashes to {short(found)}, run.json records {short(recorded)}: the file "
-            "changed after training, or this framework reads it otherwise; train the run again"
+            "changed after training; train the run again"
         )
-    return trained
+    return read_resolved_config(path)
 
 
 def _check_not_registered(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) -> None:
@@ -262,8 +251,8 @@ def _check_not_registered(cfg: UseCaseConfig, env: EnvironmentConfig, run: str) 
     entry = runs.register_entry(cfg, env, run)
     if entry is not None:
         raise ValueError(
-            f"run {run} is registered already, as {entry.version} (audit-log entry {entry.seq}): "
-            "a run is registered once; list the versions with `registered`"
+            f"run {run} is registered already, as {entry.model_version} (audit-log entry "
+            f"{entry.seq}): a run is registered once; list the versions with `registered`"
         )
 
 
@@ -315,41 +304,48 @@ def _write_missing_entry(
     return record
 
 
-def _later_decisions(entries: list[Entry], final: list[str]) -> list[dict]:
-    """The final features the log, as it stands, would exclude or hold out of training: `{feature,
-    state, entry}` each, in the final list's order; `entry` is the `exclude` entry in force, or
-    for a held feature the later of the latest effective `flag` entry of one of its open
-    findings that names it and the latest effective `include` of it, which held it again."""
+def _later_decisions(entries: list[Entry], raised: dict[str, dict], final: list[str]) -> list[dict]:
+    """The final features out of training as things stand: `{feature, state, entry, findings}`
+    each, in the final list's order. One the log excludes has the `exclude` entry in force and no
+    findings; one that Feature Checks' stored findings (`raised`) hold has its open findings and
+    the latest effective `include` naming it, which held it again, else None."""
     _, excluded = decisions_in_force(entries)
-    held = open_flags(entries)
-    effective = effective_entries(entries)
+    held = open_flags(entries, raised)
+    included = {name: entry.seq for entry in effective_entries(entries) if entry.op == "include"
+                for name in entry.features}  # fmt: skip
     later = []
     for feature in final:
         if feature in excluded:
-            later.append({"feature": feature, "state": "excluded", "entry": excluded[feature]})
+            later.append({"feature": feature, "state": "excluded", "entry": excluded[feature],
+                          "findings": []})  # fmt: skip
         elif feature in held:
-            entry = max(e.seq for e in effective if feature in (e.features or [])
-                        and (e.op == "include"
-                             or (e.op == "flag" and e.finding in held[feature])))  # fmt: skip
-            later.append({"feature": feature, "state": "held", "entry": entry})
+            later.append({"feature": feature, "state": "held", "entry": included.get(feature),
+                          "findings": held[feature]})  # fmt: skip
     return later
 
 
-def _check_signed_after(run: str, later: list[dict], signing: Entry) -> None:
-    """Refuse a run when the log excludes or holds one of its final features (`later`, from
-    `_later_decisions`) by an entry written after `signing`, its sign-off in force: the person
-    who signed has not seen it. Only the entry numbers are compared, so a stage rerun that
-    writes a held feature's flag again after the sign-off is unseen too; signing off again, or
-    settling the decision, lifts the refusal."""
-    unseen = [item for item in later if item["entry"] > signing.seq]
-    if unseen:
-        named = ", ".join(f"{item['feature']} ({item['state']}, entry {item['entry']})"
-                          for item in unseen)  # fmt: skip
+def _check_signed_after(run: str, later: list[dict], signing: Entry, checked_at: str) -> None:
+    """Refuse a run when one of its final features (`later`, from `_later_decisions`) is excluded
+    by an entry written after `signing`, its sign-off in force, or held by an `include` or a
+    Feature Checks result written after it (`checked_at`): the person who signed has not seen it.
+    Signing off again, or settling the decision, lifts the refusal. Without a Feature Checks
+    result (`checked_at` empty; an EDA rerun removes it) no one can say what is held: refused."""
+    if not checked_at:
         raise ValueError(
-            f"run {run} was signed off by audit-log entry {signing.seq}, and the log excludes or "
-            f"holds its final features since: {named}. Sign the run off again (decide --sign-off "
-            f"--run {run}) to register it as trained, settle them (include, keep), or train again "
-            "to apply them (a new run, with its own sign-off)"
+            f"run {run}'s data definition has no Feature Checks result, so whether one of its "
+            "final features is held is unknown (an EDA rerun removes the result): rerun "
+            "feature_checks, then register"
+        )
+    unseen = [item for item in later
+              if (item["entry"] or 0) > signing.seq
+              or (item["state"] == "held" and checked_at > signing.time)]  # fmt: skip
+    if unseen:
+        described = "; ".join(describe_later_decision(item) for item in unseen)
+        raise ValueError(
+            f"run {run} was signed off by audit-log entry {signing.seq}, and since then "
+            f"{described}. Sign the run off again (decide --sign-off --run {run}) to register it "
+            "as trained, settle them (include, keep), or train again to apply them (a new run, "
+            "with its own sign-off)"
         )
 
 
@@ -377,7 +373,7 @@ def _registered_card(
     `product` and `activity` as they stand now, `sign_off` from the entry covering the feature
     list with the decisions made after training (`later`, the record's `later_decisions`),
     `lifecycle` from the `event`, and this framework version as the card's writer, since
-    `register` renders both pages again. The run folder's card is unchanged."""
+    `register` renders its page again. The run folder's card is unchanged."""
     out = copy.deepcopy(card)
     out["details"].update(model_key=key, **{label: getattr(cfg, label) for label in LABELS})
     out["details"]["framework_versions"]["card"] = __version__
@@ -393,11 +389,11 @@ def _registered_card(
 def _stage_version(
     staged: str, run_folder: str, card: dict, decisions: bytes, record: dict
 ) -> dict:
-    """Write the version at the new local folder `staged` (lifecycle.md → The version's folder)
+    """Write the version at the new local folder `staged` (lifecycle.md → "A registered version")
     and return its record: the run's bundle and drift reference byte for byte, Training's
-    resolved config, the reports, the registered `card` with both pages rendered again from it,
-    `decisions` (the audit log's entries in force for the run, `entries_in_force`, with their
-    numbers) and, last, `record` with every other file's SHA-256."""
+    resolved config, the reports, the registered `card` with its page rendered again from it,
+    `decisions` (the whole audit log as it stands, `export_log`), the findings of the Feature
+    Checks run it trained under and, last, `record` with every other file's SHA-256."""
     root, run = Path(staged), local_path(run_folder)
     shutil.copytree(run / "bundle", root / BUNDLE_FOLDER)
     shutil.copyfile(run / "training" / RESOLVED_CONFIG_FILE, root / RESOLVED_CONFIG_FILE)
@@ -405,9 +401,9 @@ def _stage_version(
                 root / DRIFT_FOLDER)  # fmt: skip
     _copy_files({name: run / path for name, path in REPORTS.items()}, root / "reports")
     (root / CARD_FILE).write_text(json.dumps(card, indent=2, allow_nan=False), encoding="utf-8")
-    (root / "model_card.html").write_text(render_card(card), encoding="utf-8")
     (root / "model_card_page.html").write_text(render_card_page(card), encoding="utf-8")
     (root / DECISIONS_FILE).write_bytes(decisions)
+    shutil.copyfile(run / "analysis" / FINDINGS_FILE, root / FINDINGS_FILE)
     text = json_text({**record, "files": file_hashes(staged)}, RECORD_FILE)
     (root / RECORD_FILE).write_text(text, encoding="utf-8")
     return json.loads(text)
@@ -450,9 +446,8 @@ def _print_registered(version: str, where: str, later: list[dict], cfg: UseCaseC
     when the config sets no `product` or `activity`."""
     print(f"register: registered {version} at {where}")
     for item in later:
-        print(f"register: {item['feature']} is {item['state']} by audit-log entry {item['entry']}, "
-              "made after training; the version keeps the model as trained: train again to "
-              "apply it")  # fmt: skip
+        print(f"register: {describe_later_decision(item)}, decided after training; the version "
+              "keeps the model as trained: train again to apply it")  # fmt: skip
     unset = [label for label in LABELS if getattr(cfg, label) is None]
     if unset:
         print(f"register: the config sets no {' and no '.join(unset)}, so {version} carries "

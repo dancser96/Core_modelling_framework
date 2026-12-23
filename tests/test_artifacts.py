@@ -3,6 +3,7 @@ stage's identity and refused when its data definition or settings no longer fit 
 config (D-136, D-137)."""
 
 import json
+import os
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -177,6 +178,7 @@ def test_a_failed_swap_restores_the_previous_stage(
     assert [path.name for path in tmp_path.iterdir()] == ["eda"]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes a read-only folder all the same")
 def test_an_aside_folder_that_cannot_be_removed_is_a_note(
     cc_config: UseCaseConfig, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
@@ -363,7 +365,8 @@ def _env(cfg: UseCaseConfig, root: str = "/data") -> EnvironmentConfig:
 def _eda_meta(resolved: UseCaseConfig) -> dict:
     """The meta EDA would store for the resolved config, as read back from its json."""
     identity = stage_identity(resolved, "eda", _env(resolved))
-    meta = {"stage": "eda", **identity, "run_token": new_run_token()}
+    stamp = {"stage": "eda", "framework_version": __version__}
+    meta = {**stamp, **identity, "run_token": new_run_token()}
     return json.loads(json.dumps(meta))
 
 
@@ -404,6 +407,20 @@ def test_check_upstream_names_the_changed_path(variant: Callable[..., UseCaseCon
     strata = _resolved(variant, strata={"max_levels": 5})
     with pytest.raises(ValueError, match="eda ran with strata = .*rerun eda"):
         check_upstream(meta, strata, _env(strata))
+
+
+def test_check_upstream_notes_another_framework_version(
+    variant: Callable[..., UseCaseConfig], capsys: pytest.CaptureFixture
+) -> None:
+    """Artifacts of another version that still fit pass with one printed line naming both
+    versions; the running version's print nothing."""
+    resolved = _resolved(variant)
+    meta = _eda_meta(resolved)
+    check_upstream(meta, resolved, _env(resolved))
+    assert capsys.readouterr().out == ""
+    check_upstream({**meta, "framework_version": "0.0.1"}, resolved, _env(resolved))
+    out = capsys.readouterr().out
+    assert f"eda artifacts were written by core_modelling 0.0.1, this is {__version__}" in out
 
 
 def test_a_changed_decision_or_slice_makes_eda_stale(variant: Callable[..., UseCaseConfig]) -> None:
@@ -503,6 +520,22 @@ def test_list_data_definitions_puts_the_one_in_use_first(
     assert table.loc[1, columns].tolist() == ["0123456789ab", cfg.entity, ran, ""]
 
 
+def test_a_damaged_stage_json_is_named_and_stops_no_listing(
+    variant: Callable[..., UseCaseConfig], tmp_path: Path
+) -> None:
+    """A truncated `eda.json` gives its row the reason; the other data definitions are listed."""
+    cfg = variant()
+    env = _env(cfg, str(tmp_path))
+    ran = "2026-11-01T00:00:00+00:00"
+    for name, text in (("aaaaaaaaaaaa", '{"ent'), ("bbbbbbbbbbbb", f'{{"written_at": "{ran}"}}')):
+        folder = Path(feature_dir(env, cfg)).parent / name / "eda"
+        folder.mkdir(parents=True)
+        (folder / "eda.json").write_text(text)
+    runs = list_data_definitions(env, cfg).set_index("data_definition")["eda_run"]
+    assert "aaaaaaaaaaaa/eda/eda.json is not valid JSON" in runs["aaaaaaaaaaaa"]
+    assert runs["bbbbbbbbbbbb"] == ran
+
+
 def test_remove_stage_removes_the_folder(cc_config: UseCaseConfig, tmp_path: Path) -> None:
     """A stage folder goes; a missing one is fine."""
     folder = str(tmp_path / "feature_checks")
@@ -515,9 +548,9 @@ def test_remove_stage_removes_the_folder(cc_config: UseCaseConfig, tmp_path: Pat
 def test_training_and_evaluation_digests_cover_what_each_reads(
     variant: Callable[..., UseCaseConfig],
 ) -> None:
-    """Training's digest moves with a training setting, a feature decision and the client split,
-    never with an evaluation setting or a baseline, so those never orphan a trained run (D-139);
-    Evaluation's moves with both and with the split."""
+    """Training's digest moves with a training setting, a feature decision, the client split and
+    `eda.bins` (its train statistics bin on it), never with an evaluation setting or a baseline,
+    so those never orphan a trained run (D-139); Evaluation's moves with both and with the split."""
     base = _resolved(variant)
     changes = {
         "skip_views": dict(evaluation={"skip_views": ["reliability"]}),
@@ -525,6 +558,7 @@ def test_training_and_evaluation_digests_cover_what_each_reads(
         "budget": dict(training={"max_iter": 7}),
         "held": dict(features={"held": ["age"]}),
         "split": dict(data={"split": {"seed": 7}}),
+        "bins": dict(eda={"bins": 50}),
     }
     moved = {stage: set() for stage in ("training", "evaluation")}
     for name, sections in changes.items():
@@ -533,6 +567,6 @@ def test_training_and_evaluation_digests_cover_what_each_reads(
             if stage in moved and settings_digest(changed, paths) != settings_digest(base, paths):
                 moved[stage].add(name)
     assert moved == {
-        "training": {"budget", "held", "split"},
+        "training": {"budget", "held", "split", "bins"},
         "evaluation": {"skip_views", "baseline", "split"},
     }

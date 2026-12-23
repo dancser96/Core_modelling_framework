@@ -1,24 +1,14 @@
-"""Evaluation's metric tables, read from one scorer's score cells.
+"""Evaluation's metric tables, read from one scorer's score cells (evaluation.md → Metrics).
 
-`metric_tables` turns the cells `cells.score_cells` collected (`all` and `split`, and apart from
-them each stratum's) into what the report draws and `evaluation/tables/` stores: every metric
-per part, pooled, per period and per stratum level, each with its client-bootstrap interval
-(`metrics`; `metric_rows` gives them without the strata, all a baseline needs); the slices
-(`slices.slices_table`); the curves, the reliability and the score distribution pooled per
-part; the strata's list composition at the decision's slice (`slices.composition`, the `strata`
-table); and the note that the
-pooled and the per-period ranking differ (`pooling`, D-098). The parts are `test`, `validation` and
-`validation_test_clients`, the validation period's test-split clients from the `split` cells: a
-train client's earlier periods were fitted on, so validation on unseen clients alone is reported
-beside it.
+`metric_tables` turns the cells `cells.score_cells` collected into what the report draws and
+`evaluation/tables/` stores; `metric_rows` gives the metrics without the strata, all a baseline
+needs. The parts are `test`, `validation` and `validation_test_clients`, the validation period's
+test-split clients, reported apart since a train client's earlier periods were fitted on.
 
-Each part's metrics are one `replicate_values` pass: the metric runs per period (or level) on
-every replicate and returns each group's values keyed `(group, name)` (`_scoped_metrics`), so
-the mean of the periods gets its interval from the same draws. The pooled row and the mean are
-flags of the call, never read from a label, so a stratum level named `pooled` or `mean` is a
-level like any other. Every task choice comes from `tasks.TASK_SPECS`: the cell metrics, the
-order metrics (the pooling note's), the reliability's group count and the metrics a stratum
-level cannot have. Pure pandas and numpy.
+Each part's metrics are one `replicate_values` pass, so the mean of the periods gets its interval
+from the same draws. The pooled row and the mean are flags of the call, never read from a label,
+so a stratum level named `pooled` or `mean` is a level like any other. Every task choice comes
+from `tasks.TASK_SPECS`. Pure pandas and numpy.
 """
 
 from collections.abc import Callable
@@ -60,20 +50,17 @@ def metric_tables(
 ) -> dict[str, pd.DataFrame]:
     """One scorer's tables from its score cells over every replicate.
 
-    `cells` holds `all` (as `score_cells` returns them with `by=[]`, required) and `split`
-    (`by=["split"]`); `strata` each stratum variable's (`by=[variable]`, its levels already
-    capped), apart from them, so a variable of any name, `all` too, never stands in for the
-    part's cells. `base` is the unsampled train split's rate (regression: its mean),
-    `population` each period label's eligible rows over both splits (the frames'
-    `meta["eligible_rows"]`), and `loss` the row loss the cells carry (`scorer_loss(cfg,
-    objective)` for the model; None for a raw feature).
+    `cells` holds `all` (`score_cells` with `by=[]`, required) and `split` (`by=["split"]`);
+    `strata` each stratum variable's (`by=[variable]`), apart from them, so a variable of any
+    name never stands in for the part's cells. `base` is the unsampled train split's rate
+    (regression: its mean), `population` each period label's eligible rows over both splits (the
+    frames' `meta["eligible_rows"]`), and `loss` the row loss the cells carry (`scorer_loss`).
 
     Returns `metrics` (`METRIC_COLUMNS`), `slices` (`SLICE_COLUMNS`), `curves`, `reliability` and
     `score_distribution` (the `statistics/metrics.py` tables with `part` first), `strata`
     (`STRATA_COLUMNS`) and `pooling` (`part, metric, pooled, mean, differs`).
     """
     parts = part_cells(cells)
-    _check_request(parts, strata, cfg, population)
     metric = _scorer_metric(cfg, base, loss)
     first = {part: frame.loc[frame["replicate"] == 0] for part, frame in parts.items()}
     metrics, compositions = [metric_rows(cells, cfg, base, loss=loss)], []
@@ -93,31 +80,19 @@ def metric_tables(
 
 
 def metric_rows(
-    cells: dict[str, pd.DataFrame], cfg: UseCaseConfig, base: float, *, loss: str | None
-) -> pd.DataFrame:
-    """One scorer's metric rows without strata (`METRIC_COLUMNS`), as `metric_tables` gives
-    them: per part of `part_cells(cells)`, pooled, per period and their mean, each with its
-    interval. All `compare_baselines` reads of a ranking baseline."""
-    metric = _scorer_metric(cfg, base, loss)
-    rows = [_period_metrics(frame, part, metric, cfg) for part, frame in part_cells(cells).items()]
-    return pd.concat(rows, ignore_index=True)[METRIC_COLUMNS]
-
-
-def _check_request(
-    parts: dict[str, pd.DataFrame],
-    strata: dict[str, pd.DataFrame],
+    cells: dict[str, pd.DataFrame],
     cfg: UseCaseConfig,
-    population: dict[str, int],
-) -> None:
-    """Fail loud on strata cells of a variable that is no `strata.variables`, and on a period
-    of the parts' cells without its eligible population."""
-    unknown = sorted(set(strata) - set(cfg.strata.variables))
-    if unknown:
-        raise ValueError(f"metric_tables: {unknown} are not among the strata.variables")
-    periods = {period for frame in parts.values() for period in frame["period"].unique()}
-    missing = sorted(periods - set(population))
-    if missing:
-        raise ValueError(f"metric_tables: no eligible population for the periods {missing}")
+    base: float,
+    *,
+    loss: str | None,
+    parts: tuple[str, ...] = PARTS,
+) -> pd.DataFrame:
+    """One scorer's metric rows without strata (`METRIC_COLUMNS`): per part of
+    `part_cells(cells, parts)`, pooled, per period and their mean, each with its interval."""
+    metric = _scorer_metric(cfg, base, loss)
+    by_part = part_cells(cells, parts)
+    rows = [_period_metrics(frame, part, metric, cfg) for part, frame in by_part.items()]
+    return pd.concat(rows, ignore_index=True)[METRIC_COLUMNS]
 
 
 def _scorer_metric(cfg: UseCaseConfig, base: float, loss: str | None) -> Metric:
@@ -140,24 +115,24 @@ def _with_means(cells: pd.DataFrame, metric: Metric) -> dict[str, float]:
     }
 
 
-def part_cells(cells: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Each part's cells over every replicate: `test` and `validation` from `all` (required)
-    and, with `split` cells, `VALIDATION_TEST_CLIENTS` (the validation part's `split == "test"`
-    rows, the `split` column dropped). Another key, or a part without cells, fails loud.
-    `compare_runs` reads a run's parts through it too."""
-    if "all" not in cells or set(cells) - {"all", "split"}:
-        raise ValueError(f"the cells are keyed by `all` (required) and `split`: {sorted(cells)}")
+def part_cells(
+    cells: dict[str, pd.DataFrame], parts: tuple[str, ...] = PARTS
+) -> dict[str, pd.DataFrame]:
+    """Each part's cells over every replicate: `parts` (one alone for a column baseline null on
+    every row of the other) from `all` and, with `split` cells, `VALIDATION_TEST_CLIENTS` (the
+    validation part's `split == "test"` rows, the `split` column dropped). A part without cells
+    fails loud."""
     every = cells["all"]
-    parts = {part: every.loc[every["part"] == part] for part in PARTS}
+    by_part = {part: every.loc[every["part"] == part] for part in parts}
     if "split" in cells:
         split = cells["split"]
         chosen = (split["part"] == "validation") & (split["split"] == "test")
         named = split.loc[chosen].drop(columns="split").assign(part=VALIDATION_TEST_CLIENTS)
-        parts[VALIDATION_TEST_CLIENTS] = named
-    empty = [part for part, frame in parts.items() if frame.empty]
+        by_part[VALIDATION_TEST_CLIENTS] = named
+    empty = [part for part, frame in by_part.items() if frame.empty]
     if empty:
         raise ValueError(f"metric_tables: the parts {empty} hold no score cells")
-    return parts
+    return by_part
 
 
 def _scoped_metrics(

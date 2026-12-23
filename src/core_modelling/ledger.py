@@ -9,20 +9,26 @@ its own folder, so `<stage>.json` is the commit marker, and `read_ledger(..., ex
 a ledger from another run. `read_candidates` gives the rows a step reads. The ledger
 decides nothing and stores no decision: `render_decisions` derives `held`, `kept`, `excluded` and
 `verdict` from the resolved config and the audit log's entries whenever a view is drawn,
-`resolve_features` gives Training its feature set (candidates − lineage − unsupported − excluded
-− held), `cluster_members` the model's features by redundancy cluster, and `missing_analysis`
-the `STAGES` that have not run on a data definition. On the
-workspace's disk (`roots.data`), through `artifacts.py` (D-144).
+`resolve_features` gives Training its feature set (candidates − lineage − unsupported − declared
+baseline columns − excluded − held), `cluster_members` the model's features by redundancy cluster,
+and `missing_analysis` the `STAGES` that have not run on a data definition. On the workspace's disk
+(`roots.data`), through `artifacts.py` (D-144).
 """
 
-import json
 import secrets
 
 import numpy as np
 import pandas as pd
 
 from core_modelling import __version__
-from core_modelling.artifacts import local_path, read_parquet, utc_now, write_json, write_parquet
+from core_modelling.artifacts import (
+    local_path,
+    read_json,
+    read_parquet,
+    utc_now,
+    write_json,
+    write_parquet,
+)
 from core_modelling.config.identities import short
 from core_modelling.config.replay import (
     REVERT_HINT,
@@ -30,7 +36,7 @@ from core_modelling.config.replay import (
     check_resolved,
     decisions_in_force,
 )
-from core_modelling.config.schema import UseCaseConfig
+from core_modelling.config.schema import UseCaseConfig, column_baselines
 from core_modelling.environment import EnvironmentConfig, feature_dir
 
 LEDGER_SCHEMA_VERSION = 3  # 2: the identity column `source` (11-06); 3: the sidecar's `runs`
@@ -50,7 +56,7 @@ COLUMNS_BY_STAGE: dict[str, list[str]] = {
     "feature_checks": [
         "flags", "notes", "lagged_concordance", "signal_kept", "constant_share",
         "concordance_range", "heterogeneity_p", "psi_window", "psi_latest", "new_level_share",
-        "cluster", "explained_by_others", "partners",
+        "cluster", "explained_by_others",
     ],
 }  # fmt: skip
 STAGES = ("eda", "feature_checks")  # the keys `add_columns` takes, in run order
@@ -67,42 +73,6 @@ def missing_analysis(resolved: UseCaseConfig, env: EnvironmentConfig) -> list[st
     ]
 
 
-# Derived when the ledger is read, never stored: a stored decision goes stale with the next entry.
-DERIVED_COLUMNS = ["held", "kept", "excluded", "verdict"]
-KINDS = ("numeric", "categorical")
-
-
-def _check_identity(
-    candidates: list[str],
-    kinds: dict[str, str],
-    lineage: list[str],
-    unsupported: list[str],
-    sources: dict[str, str],
-) -> None:
-    """Refuse identity inputs the ledger cannot record faithfully, naming the features."""
-    repeated = sorted({f for f in candidates if candidates.count(f) > 1})
-    if repeated:
-        raise ValueError(f"the candidates name {repeated} more than once")
-    outside = sorted(set(lineage + unsupported) - set(candidates))
-    if outside:
-        raise ValueError(
-            f"the lineage or unsupported columns {outside} are not among the candidates; each "
-            "keeps a row in the ledger, so pass them as candidates"
-        )
-    odd = {f: kind for f, kind in kinds.items() if kind not in KINDS}
-    if odd:
-        raise ValueError(f"a kind is one of {KINDS}; refused {odd}")
-    no_kind = [f for f in candidates if f not in kinds and f not in unsupported + lineage]
-    if no_kind:
-        raise ValueError(f"no kind for the candidates {no_kind}")
-    clash = {f: kinds[f] for f in unsupported if f in kinds}
-    if clash:
-        raise ValueError(f"{sorted(clash)} are unsupported but have a kind: {clash}")
-    no_source = [f for f in candidates if f not in sources and f not in lineage]
-    if no_source:
-        raise ValueError(f"no source for the candidates {no_source}")
-
-
 def create_ledger(
     candidates: list[str],
     kinds: dict[str, str],
@@ -116,7 +86,10 @@ def create_ledger(
     `categorical`, since Training's encoder reads it. `sources` maps a column to the source it
     comes from (the frames' `meta["column_sources"]`): every candidate has one, a lineage column
     in no source (an upstream target's) none."""
-    _check_identity(candidates, kinds, lineage, unsupported, sources)
+    no_kind = [f for f in candidates if f not in kinds and f not in unsupported + lineage]
+    no_source = [f for f in candidates if f not in sources and f not in lineage]
+    if no_kind or no_source:
+        raise ValueError(f"candidates without a kind {no_kind} or without a source {no_source}")
     return pd.DataFrame(
         {
             "feature": candidates,
@@ -128,38 +101,6 @@ def create_ledger(
     )
 
 
-def _owner(column: str) -> str:
-    """Who writes a column, for a refusal's message."""
-    if column in DERIVED_COLUMNS:
-        return "derived when read"
-    owners = [stage for stage, columns in COLUMNS_BY_STAGE.items() if column in columns]
-    return owners[0] if owners else "no stage"
-
-
-def _check_stage_columns(ledger: pd.DataFrame, columns: pd.DataFrame, stage: str) -> None:
-    """Refuse a stage's columns that are not its own or not one row per candidate it read."""
-    if stage not in STAGES:
-        raise ValueError(f"stage {stage!r} writes no ledger columns; the stages are {STAGES}")
-    if "feature" not in columns:
-        raise ValueError(f"stage {stage}: the columns to add need a `feature` column")
-    foreign = [c for c in columns if c != "feature" and c not in COLUMNS_BY_STAGE[stage]]
-    if foreign:
-        owners = {c: _owner(c) for c in foreign}
-        raise ValueError(f"stage {stage} may write only its own ledger columns; refused {owners}")
-    repeated = sorted(set(columns.loc[columns["feature"].duplicated(), "feature"]))
-    if repeated:
-        raise ValueError(f"stage {stage}: the columns to add repeat the features {repeated}")
-    unknown = sorted(set(columns["feature"]) - set(ledger["feature"]))
-    if unknown:
-        raise ValueError(f"stage {stage}: {unknown} are not in the ledger (one row per candidate)")
-    missing = [f for f in read_candidates(ledger)["feature"] if f not in set(columns["feature"])]
-    if missing:
-        raise ValueError(
-            f"stage {stage}: no row for the candidates {missing}; every candidate it read needs "
-            "one (a null value is fine, a missing feature is not)"
-        )
-
-
 def add_columns(ledger: pd.DataFrame, columns: pd.DataFrame, stage: str) -> pd.DataFrame:
     """The ledger with a stage's columns left-joined on `feature` (`columns`: one row per
     candidate the stage read, `feature` plus the stage's own columns; the ledger keeps its rows
@@ -167,7 +108,12 @@ def add_columns(ledger: pd.DataFrame, columns: pd.DataFrame, stage: str) -> pd.D
     its earlier columns (a skipped step's included); another stage's columns are never touched.
     The rows the stage has no value for (lineage and unsupported) hold None in its object and
     list columns, as the saved ledger reads back."""
-    _check_stage_columns(ledger, columns, stage)
+    missing = sorted(set(read_candidates(ledger)["feature"]) - set(columns["feature"]))
+    if missing:
+        raise ValueError(
+            f"stage {stage}: no row for the candidates {missing}; every candidate it read needs "
+            "one (a null value is fine, a missing feature is not)"
+        )
     earlier = [c for c in COLUMNS_BY_STAGE[stage] if c in ledger]
     merged = ledger.drop(columns=earlier).merge(
         columns, on="feature", how="left", validate="one_to_one"
@@ -178,30 +124,9 @@ def add_columns(ledger: pd.DataFrame, columns: pd.DataFrame, stage: str) -> pd.D
     return merged
 
 
-def _check_storable(ledger: pd.DataFrame) -> None:
-    """Refuse a derived column (it would go stale with the next entry) or one no stage owns."""
-    derived = [c for c in DERIVED_COLUMNS if c in ledger]
-    if derived:
-        raise ValueError(
-            f"the ledger's {derived} are derived when it is read (render_decisions), never "
-            "stored: a stored decision goes stale with the next entry"
-        )
-    stored = {c for columns in COLUMNS_BY_STAGE.values() for c in columns}
-    unknown = [c for c in ledger if c not in stored]
-    if unknown:
-        raise ValueError(f"the ledger columns {unknown} belong to no stage (COLUMNS_BY_STAGE)")
-
-
 def _sidecar(ledger: pd.DataFrame, meta: dict) -> dict:
     """`_ledger.json`'s content: the version stamp, the `data_definition_hash` and `runs`, the
     run token of each stage whose columns the file holds, in `STAGES` order."""
-    keys = {"data_definition_hash", "runs"}
-    missing, other = sorted(keys - set(meta)), sorted(set(meta) - keys)
-    if missing or other:
-        raise ValueError(
-            f"save_ledger's meta holds data_definition_hash and runs; it lacks {missing} and may "
-            f"not set {other}"
-        )
     present = [stage for stage in STAGES if set(COLUMNS_BY_STAGE[stage]) & set(ledger)]
     if sorted(meta["runs"]) != sorted(present):
         raise ValueError(
@@ -226,7 +151,6 @@ def save_ledger(ledger: pd.DataFrame, folder: str, meta: dict) -> None:
     marker: a crash in between leaves a new ledger beside the old json, whose tokens differ and
     the next reader's `read_ledger(..., expect=...)` refuses, never an old ledger beside a new
     json."""
-    _check_storable(ledger)
     sidecar = _sidecar(ledger, meta)
     target = local_path(folder)
     target.mkdir(parents=True, exist_ok=True)
@@ -258,7 +182,7 @@ def read_ledger(
     target = local_path(folder)
     if not (target / SIDECAR_FILE).is_file():
         raise FileNotFoundError(f"no feature ledger at {folder}: run EDA first")
-    sidecar = json.loads((target / SIDECAR_FILE).read_text())
+    sidecar = read_json(target / SIDECAR_FILE, "rerun EDA")
     version = sidecar.get("ledger_schema_version")
     if version != LEDGER_SCHEMA_VERSION:
         raise ValueError(
@@ -302,7 +226,8 @@ def _check_named_features(ledger: pd.DataFrame, resolved: UseCaseConfig) -> None
     if unknown:
         raise ValueError(
             f"the resolved config names features that are not candidates of this data "
-            f"definition (no ledger row): {unknown}; {REVERT_HINT}"
+            f"definition (no ledger row): {unknown}; held names are Feature Checks' findings, "
+            f"renewed by a rerun of eda and feature_checks; for the others, {REVERT_HINT}"
         )
 
 
@@ -312,7 +237,8 @@ def render_decisions(
     """The ledger with its derived columns, for a view: `held` (an open flag, not excluded),
     `kept` (the numbers of the `keep` entries in force), `excluded` (the number of the `exclude`
     in force, null when none) and `verdict` (`auto_excluded`, else `excluded`, else `held`, else
-    `kept`, else `pass`). `entries` are the ones `resolved` was replayed from."""
+    `kept`, else `pass`). Excluded automatically are the lineage, the unsupported columns and the
+    columns `decision.baselines` declares. `entries` are the ones `resolved` was replayed from."""
     check_resolved(resolved, "render_decisions")
     replayed_to, last = resolved.housekeeping["replayed_to"], entries[-1].seq if entries else 0
     if replayed_to != last:
@@ -326,12 +252,13 @@ def render_decisions(
     view = ledger.copy()
     feature = view["feature"]
     is_excluded = feature.isin(resolved.features.excluded)
-    view["held"] = feature.isin(resolved.features.held) & ~is_excluded
+    is_baseline = feature.isin(list(column_baselines(resolved).values()))
+    view["held"] = feature.isin(resolved.features.held) & ~is_excluded & ~is_baseline
     view["kept"] = [kept.get(name, []) for name in feature]
     view["excluded"] = pd.array([excluded.get(name) for name in feature], dtype="Int64")
     view["verdict"] = np.select(
         [
-            view["lineage"] | view["unsupported"],
+            view["lineage"] | view["unsupported"] | is_baseline,
             is_excluded,
             view["held"],
             feature.isin(resolved.features.kept),
@@ -343,14 +270,16 @@ def render_decisions(
 
 
 def resolve_features(ledger: pd.DataFrame, resolved: UseCaseConfig) -> list[str]:
-    """Training's feature set: candidates − lineage − unsupported − excluded − held, in the
-    ledger's order. In effect, for Training, a held feature is an excluded feature without a
-    final decision: the model is built without it until a person keeps or excludes it (§4.6,
-    D-134). A name in the decisions that is no ledger row is refused, and so is a config that was
-    only loaded: its held and excluded lists are empty until the replay fills them."""
+    """Training's feature set: candidates − lineage − unsupported − the declared baseline
+    columns (`column_baselines`: what the model is judged against is no input of it) − excluded −
+    held, in the ledger's order. In effect, for Training, a held feature is an excluded feature
+    without a final decision: the model is built without it until a person keeps or excludes it
+    (§4.6, D-134). A name in the decisions that is no ledger row is refused, and so is a config that
+    was only loaded: its held and excluded lists are empty until the replay fills them."""
     check_resolved(resolved, "resolve_features")
     _check_named_features(ledger, resolved)
-    out = set(resolved.features.excluded) | set(resolved.features.held)
+    out = {*resolved.features.excluded, *resolved.features.held,
+           *column_baselines(resolved).values()}  # fmt: skip
     read = read_candidates(ledger)
     return read.loc[~read["feature"].isin(out), "feature"].tolist()
 
@@ -364,7 +293,7 @@ def cluster_members(
     known = ledger.set_index("feature")["cluster"]
     missing = [name for name in features if name not in known.index]
     if missing:
-        raise ValueError(f"the clusters table has no row for the model's features {missing}")
+        raise ValueError(f"the ledger has no row for the model's features {missing}")
     groups: dict[int | str, list[str]] = {}
     for name in features:
         key = name if pd.isna(known[name]) else int(known[name])  # alone: keyed by its name

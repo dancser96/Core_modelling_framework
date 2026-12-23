@@ -38,7 +38,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 
 from core_modelling.config.identities import short
-from core_modelling.dataset.frames import count_chunks, estimate_collect
+from core_modelling.dataset.collect import count_chunks, estimate_collect
 from core_modelling.environment import EnvironmentConfig
 from core_modelling.libraries import library_version
 from core_modelling.model.bundle import OUTPUT_COLUMNS, Bundle, build_bundle, read_bundle_files

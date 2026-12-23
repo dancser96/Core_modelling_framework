@@ -11,6 +11,7 @@ import pytest
 
 from core_modelling.evaluation.explanation.effects import (
     EFFECT_COLUMNS,
+    MIN_GROUP_ROWS,
     NO_BASE,
     NOT_KEY,
     _bucket_groups,
@@ -18,7 +19,6 @@ from core_modelling.evaluation.explanation.effects import (
     effect_features,
     effect_table,
 )
-from core_modelling.reporting.explain_charts import MIN_GROUP_ROWS
 from core_modelling.statistics.distributions import bin_labels, quantile_edges, range_label
 
 EDGES = np.array([1.0, 2.0, 3.0])  # buckets: < 1, [1, 2), [2, 3), ≥ 3

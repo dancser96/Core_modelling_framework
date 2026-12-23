@@ -5,7 +5,9 @@
 snapshot rows (the one place the framework caps rows, stated in the report): Spearman for two
 numerics, Cramér's V (plain, not bias-corrected) for two categoricals, the correlation ratio η on
 the numeric's ranks for a mixed pair; null is a level for the last two (N8). A pair that cannot
-be measured is "not compared" (NaN). Feature Checks cuts the clusters from that long table
+be measured is "not compared" (NaN), and so is one with a categorical of too many levels for its
+rows: V and η grow with the levels, so a near-unique text column would read as a near-duplicate
+of every feature. Feature Checks cuts the clusters from that long table
 (`cluster_features`, average linkage) and scores each numeric member by
 `explained_by_others`, from the table's Spearman pairs alone, with no rows.
 """
@@ -20,6 +22,7 @@ from scipy.stats import contingency
 PAIRWISE_ROWS = 50_000  # the seeded cap of snapshot rows; a ρ's noise there is ~0.004 (EDS)
 PAIRWISE_SEED = 0  # the cap's sample: the same rows on every run
 MIN_SHARED_ROWS = 500  # fewer shared filled rows: "not compared" (ρ's noise ~0.01 near 0.9)
+MIN_ROWS_PER_LEVEL = 10  # fewer: "not compared" (V and η of unrelated columns ~√(levels / rows))
 TABLE_COLUMNS = ["a", "b", "statistic", "method", "rows"]
 R2_TOLERANCE = 1e-9  # rounding room around [0, 1] for `explained_by_others`' R²
 
@@ -51,7 +54,7 @@ def spearman_matrix(frame: pd.DataFrame) -> pd.DataFrame:
 
 def pairwise_sample(frame: pd.DataFrame) -> pd.DataFrame:
     """The rows the pairwise association reads: a seeded sample of `PAIRWISE_ROWS` rows above the
-    cap, else the frame as it is (so a capped frame passes unchanged)."""
+    cap, else the frame as it is."""
     if len(frame) > PAIRWISE_ROWS:
         return frame.sample(n=PAIRWISE_ROWS, random_state=PAIRWISE_SEED)
     return frame
@@ -59,8 +62,7 @@ def pairwise_sample(frame: pd.DataFrame) -> pd.DataFrame:
 
 def association_table(frame: pd.DataFrame, kinds: dict[str, str]) -> pd.DataFrame:
     """The long association table: one row per pair of the `kinds` features (name → numeric or
-    categorical), measured on `pairwise_sample`'s rows of `frame` (a no-op on a frame it capped
-    already).
+    categorical), measured on `pairwise_sample`'s rows of `frame`.
 
     Columns `a, b, statistic, method (spearman | cramers_v | eta), rows` (the rows the pair
     used); a mixed pair has its numeric as `a`. Refused for a feature not in `frame` or of
@@ -186,9 +188,11 @@ def _codes(values: pd.Series) -> np.ndarray:
 
 def _cramers_v(a: np.ndarray, b: np.ndarray) -> float:
     """Cramér's V (no bias correction) of two code arrays, NaN with fewer than two levels a
-    side; every code occurs, so no marginal is empty (T29)."""
+    side or `MIN_ROWS_PER_LEVEL` rows per level; every code occurs, so no marginal is empty
+    (T29)."""
     levels_a, levels_b = a.max(initial=-1) + 1, b.max(initial=-1) + 1
-    if levels_a < 2 or levels_b < 2:
+    too_many = max(levels_a, levels_b) * MIN_ROWS_PER_LEVEL > a.size
+    if levels_a < 2 or levels_b < 2 or too_many:
         return float("nan")
     table = np.bincount(a * levels_b + b, minlength=levels_a * levels_b)
     observed = table.reshape(levels_a, levels_b)
@@ -214,8 +218,8 @@ def _r_squared(corr: np.ndarray, i: int) -> float:
 
 def _eta(ranks: np.ndarray, codes: np.ndarray) -> float:
     """The correlation ratio η of `ranks` (NaN where unfilled) on the level `codes`,
-    `√(between-level / total sum of squares)`; NaN under `MIN_SHARED_ROWS` filled rows, with one
-    occupied level or no spread."""
+    `√(between-level / total sum of squares)`; NaN under `MIN_SHARED_ROWS` filled rows or
+    `MIN_ROWS_PER_LEVEL` per occupied level, with one occupied level or no spread."""
     filled = ~np.isnan(ranks)
     if filled.sum() < MIN_SHARED_ROWS:
         return float("nan")
@@ -223,8 +227,9 @@ def _eta(ranks: np.ndarray, codes: np.ndarray) -> float:
     counts = np.bincount(levels)
     sums = np.bincount(levels, weights=values)
     total = ((values - values.mean()) ** 2).sum()
-    if (counts > 0).sum() < 2 or total == 0:
-        return float("nan")
     occupied = counts > 0
+    too_many = occupied.sum() * MIN_ROWS_PER_LEVEL > values.size
+    if occupied.sum() < 2 or too_many or total == 0:
+        return float("nan")
     between = (sums[occupied] ** 2 / counts[occupied]).sum() - values.size * values.mean() ** 2
     return float(np.sqrt(np.clip(between / total, 0.0, 1.0)))

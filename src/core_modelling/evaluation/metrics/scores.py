@@ -1,15 +1,12 @@
 """The scores table: Evaluation's one scoring pass (evaluation.md → "Scoring and the scores
 table"), committed whole with the stage's other artifacts.
 
-`score_parts` scores the evaluation rows through `score_rows`, on the driver or on Spark's
-workers as `spark.python_on` says, and keeps, beside the scores, what the tables read later:
-the client's split, the target, the strata and the baselines' columns, named by the caller and
-never found by a prefix, so a re-render or `compare_runs` reads the stored scores alone. The
-test part's rows with a null target are scored and kept too: the drift reference describes
-every eligible test row, while every metric reads the rows with a known target only, and so do
-the encoder's counts, taken in the same call. `write_scores` writes them as parquet from Spark
-beside the stage's folder; Evaluation reads them back for every cell (`cells.py`) and never
-scores twice, and `write_stage` moves them into the stage's folder with its other artifacts.
+`score_parts` scores the evaluation rows through `score_rows` and keeps, beside the scores, what
+the tables read later: the client's split, the target, the strata and the baselines' columns,
+named by the caller, so a re-render or `compare_runs` reads the stored scores alone. The test
+part's rows with a null target are kept too: the drift reference describes every eligible test
+row, while every metric, and the encoder's counts, read the rows with a known target only.
+`write_scores` writes them beside the stage's folder, `write_stage` moves them in.
 """
 
 import secrets
@@ -41,15 +38,14 @@ def score_parts(
     cfg: UseCaseConfig,
     baselines: list[str],
 ) -> tuple[DataFrame, pd.DataFrame]:
-    """The evaluation rows scored, one row per client, period and part, and the encoder's
-    counts. Receives the bundle (loaded once by the caller) and its folder, which `score_rows`
-    reads, and `build_frames(…, "evaluation")`'s rows with `add_baselines`' columns, named in
-    `baselines`. Returns the scores as a Spark frame with the scores table's columns: `unit_id,
-    period, part, split, target`, `OUTPUT_COLUMNS`, the strata, then `baselines`; and
-    `score_rows`' counts per part on the rows with a known target (`group` the part). Rows
-    whose features are not the bundle's (a feature it lacks, or a column that is no key,
-    stratum or baseline), a baseline named like a feature or a kept column, or a bundle of
-    another task, are refused before Spark runs."""
+    """The evaluation rows scored, one row per client, period and part, and the encoder's counts.
+
+    Receives the bundle and its folder, which `score_rows` reads, and `build_frames(…,
+    "evaluation")`'s rows with `add_baselines`' columns, named in `baselines`. Returns the scores
+    as a Spark frame: `unit_id, period, part, split, target`, `OUTPUT_COLUMNS`, the strata, then
+    `baselines`; and `score_rows`' counts per part (`group`) on the rows with a known target. A
+    bundle of another task and rows whose features are not the bundle's are refused before
+    Spark runs (`_check_features`)."""
     if bundle.task != cfg.task:
         raise ValueError(
             f"the bundle at {bundle_folder} is a {bundle.task} model; the config's task is "
@@ -98,18 +94,10 @@ def _check_features(
 
 def write_scores(scores: DataFrame, stage_folder: str) -> str:
     """The scores table as parquet, written by Spark beside the stage's folder as
-    `<stage_folder>.scores-<token>` (a random token, as `artifacts.py`'s siblings, so two
-    sessions or hosts never meet), which it returns; never overwritten. A failed or interrupted
-    write removes what it staged and re-raises, so only a killed process leaves a `.scores-*`
-    folder, which `run_evaluation` refuses before any Spark work (`check_siblings`). The stage
-    commits the table whole with its other artifacts, so `run_evaluation`:
-
-    1. writes it: `staged = write_scores(scores, evaluation_folder)`;
-    2. reads it back with `spark.read.parquet(spark_path(staged))` for every `score_edges` and
-       `score_cells`, so nothing is scored twice;
-    3. ends with `write_stage(result, evaluation_folder, "evaluation", texts,
-       folders={"scores": staged})`, which moves it in as `scores/` before the swap.
-    """
+    `<stage_folder>.scores-<token>` (a random token, so two sessions never meet), which it
+    returns; never overwritten. A failed write removes what it staged and re-raises, so only a
+    killed process leaves a `.scores-*` folder, which `run_evaluation` refuses before any Spark
+    work (`check_siblings`). `write_stage` moves it in as `scores/` with the other artifacts."""
     target = local_path(stage_folder)
     staged = target.with_name(f"{target.name}.{SCORES_FOLDER}-{secrets.token_hex(6)}")
     if staged.exists():  # the cleanup below must never remove a folder this call did not write

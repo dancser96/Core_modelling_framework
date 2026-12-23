@@ -187,7 +187,7 @@ def _regression_rows(n: int = 30_000) -> pd.DataFrame:
             "weight": 1,
         }
     )
-    edges = TASK_SPECS["regression"]["target_bins"](y, exact=False)
+    edges = TASK_SPECS["regression"]["target_bins"](y)
     return _binned(rows, "regression", np.searchsorted(edges, y, side="right"))
 
 

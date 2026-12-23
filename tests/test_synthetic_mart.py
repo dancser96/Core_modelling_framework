@@ -14,7 +14,7 @@ TOLERANCE = 1e-6
 
 
 def test_mart_columns_follow_the_snapshot(unit: tuple[pd.DataFrame, pd.DataFrame, dict]) -> None:
-    """The mart's columns are the committed snapshot's, in order (the 8 trap columns last)."""
+    """The mart's columns are the committed snapshot's, in order (the trap columns last)."""
     assert list(unit[0].columns) == snapshot_columns()
 
 

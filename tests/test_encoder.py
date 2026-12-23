@@ -4,7 +4,6 @@ JSON round trip and the `codes` switch. No Spark.
 """
 
 import copy
-import datetime
 import json
 from decimal import Decimal
 
@@ -163,9 +162,9 @@ def test_levels_compare_as_text_whatever_the_dtype() -> None:
 
 def test_each_feature_records_the_raw_type_its_train_column_had() -> None:
     """Text, numbers (an integer categorical arriving as floats, a Spark decimal), booleans
-    (with a null) and dates (a timestamp counts as one) are recorded as such; a numeric feature
-    is a number even when train holds only nulls of it, a categorical then records null (its
-    type is unknown), which `check_raw_types` allows; a column of mixed values fails."""
+    (with a null) are recorded as such; a numeric feature is a number even when train holds only
+    nulls of it, a categorical then records null (its type is unknown), which `check_raw_types`
+    allows; a column of mixed values fails."""
     nulls = [None, None, None]
     train = pd.DataFrame({
         "unit_id": [1, 2, 3],
@@ -173,8 +172,6 @@ def test_each_feature_records_the_raw_type_its_train_column_had() -> None:
         "segment": [1.0, np.nan, 2.0],
         "amount": [Decimal("1"), Decimal("2"), None],
         "flag": [True, None, False],
-        "day": [datetime.date(2025, 1, 31), None, datetime.date(2025, 2, 28)],
-        "stamp": pd.to_datetime(["2025-01-31", None, "2025-02-28"]),
         "unknown": pd.Series(nulls, dtype=object),
         "income": pd.Series(nulls, dtype=object),
     })  # fmt: skip
@@ -183,8 +180,7 @@ def test_each_feature_records_the_raw_type_its_train_column_had() -> None:
     encoder = fit_encoder(train, list(kinds), kinds, {}, 1, "native")
     found = {entry["name"]: entry["raw_type"] for entry in encoder["features"]}
     assert found == {"text": "text", "segment": "number", "amount": "number", "flag": "boolean",
-                     "day": "date", "stamp": "date", "unknown": None,
-                     "income": "number"}  # fmt: skip
+                     "unknown": None, "income": "number"}  # fmt: skip
     check_raw_types(encoder)
     mixed = train.assign(text=["a", 1, None])
     with pytest.raises(ValueError, match="'text' arrives in train as object holding mixed"):
@@ -192,15 +188,25 @@ def test_each_feature_records_the_raw_type_its_train_column_had() -> None:
 
 
 def test_a_level_text_never_depends_on_the_value_before_it() -> None:
-    """Equal-hashing values in one object column keep their own texts (`3.0` and `3`), whichever
-    comes first, at fit and at scoring."""
+    """Equal-hashing values in one object column keep their own texts (`3.50` and `3.5`),
+    whichever comes first, at fit and at scoring."""
     train = pd.DataFrame(
-        {"unit_id": [1, 2, 3], "amount": [Decimal("3.0"), Decimal("3.0"), Decimal("3")]}
+        {"unit_id": [1, 2, 3], "amount": [Decimal("3.50"), Decimal("3.50"), Decimal("3.5")]}
     )
     encoder = fit_encoder(train, ["amount"], {"amount": "categorical"}, {}, 1, "native")
-    assert encoder["features"][0]["levels"] == ["3.0", "3"]
-    encoded, _ = encode_frame(pd.DataFrame({"amount": [Decimal("3"), Decimal("3.0")]}), encoder)
+    assert encoder["features"][0]["levels"] == ["3.50", "3.5"]
+    encoded, _ = encode_frame(pd.DataFrame({"amount": [Decimal("3.5"), Decimal("3.50")]}), encoder)
     assert encoded["amount"].tolist() == [2, 1]
+
+
+def test_a_whole_number_is_one_level_whatever_its_decimal_scale() -> None:
+    """Levels fitted on integers code the same numbers arriving as a scaled decimal or a double:
+    none is unseen."""
+    train = pd.DataFrame({"unit_id": [1, 2, 3], "code": [1, 1, 2]})
+    encoder = fit_encoder(train, ["code"], {"code": "categorical"}, {}, 1, "native")
+    for values in ([Decimal("1.00"), Decimal("2.00")], [1.0, 2.0]):
+        encoded, shares = encode_frame(pd.DataFrame({"code": values}), encoder)
+        assert encoded["code"].tolist() == [1, 2] and shares["unseen_share"].tolist() == [0]
 
 
 def test_the_encoded_frame_has_the_encoder_columns_in_order_and_the_input_index() -> None:

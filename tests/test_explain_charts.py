@@ -15,11 +15,13 @@ from core_modelling.reporting.explain_charts import (
     EFFECT_AXIS_TITLE_SIZE,
     HOVER_FORMAT,
     ROW_CAP,
+    TRAIN_PART,
     beeswarm,
     dependence,
     effect_chart,
     importance_bar,
     importance_losses,
+    pdp_ice_chart,
     waterfall,
     waterfall_width,
 )
@@ -72,12 +74,13 @@ def _feature_of(hover: str, features: list[str]) -> str:
     return next(feature for feature in features if f"<br>{feature} = " in hover)
 
 
-def test_importance_bar_ranks_shares_and_compares() -> None:
+def test_importance_bar_ranks_shares_and_compares(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each feature's share of the mean absolute contribution, largest first, the rest's share in
     one bar, the shares adding to one; `compare`'s shares come from its own frame, a second bar
     per feature in the same order, with a legend; the axis reads as a percent."""
     contributions, _ = _frames(200)
-    fig = importance_bar(contributions, top=2)
+    monkeypatch.setattr(explain_charts, "BAR_FEATURES", 2)
+    fig = importance_bar(contributions)
     assert list(fig.data[0].y) == ["age", "region", "Sum of 1 other features"]
     mean = contributions.abs().mean()
     assert fig.data[0].x[0] == pytest.approx(mean["age"] / mean.sum())
@@ -139,12 +142,13 @@ def test_beeswarm_colours_missing_grey_and_levels_neutral() -> None:
     assert sum(bool(t.marker.showscale) for t in fig.data) == 1
 
 
-def test_waterfall_adds_up_from_base_to_margin() -> None:
+def test_waterfall_adds_up_from_base_to_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each bar starts where the one below ends, the first at the base, the last ending at the
     base plus every contribution; labels read `feature = value`, a missing value `null`."""
     contributions = pd.Series({"a": 0.8, "b": -0.5, "c": 0.1, "d": -0.05, "e": 0.02})
     values = pd.Series({"a": 3.0, "b": "south", "c": np.nan, "d": 12345.678, "e": 1.0})
-    fig = waterfall(contributions, base=-2.0, values=values, shown=3)
+    monkeypatch.setattr(explain_charts, "WATERFALL_FEATURES", 3)
+    fig = waterfall(contributions, base=-2.0, values=values)
     bars = fig.data[0]
     # plotly keeps `base` as an object array
     starts, steps = np.array(bars.base, dtype=float), np.array(bars.x)
@@ -177,13 +181,12 @@ def test_waterfalls_given_one_width_share_one_range_length_around_their_own_bars
 
 def test_dependence_scatter_numeric_and_categorical() -> None:
     """At most 1,500 seeded points; a missing value sits in the strip on its own axis; a
-    categorical's ticks are its levels by rows; `colour` draws one colour bar."""
+    categorical's ticks are its levels by rows."""
     contributions, values = _frames()
-    numeric = dependence(contributions["age"], values["age"], colour=values["small"])
+    numeric = dependence(contributions["age"], values["age"])
     assert len(_points(numeric)) == ROW_CAP
     strip = [t for t in numeric.data if t.xaxis == "x2"]
     assert strip and all(t.hovertemplate.startswith("age = null") for t in strip)
-    assert sum(bool(t.marker.showscale) for t in numeric.data) == 1
     assert numeric.layout.xaxis.domain == (0.1, 1)
     complete = dependence(contributions["small"], values["small"])
     assert all(t.xaxis == "x" for t in complete.data)  # nothing missing: no strip
@@ -224,7 +227,8 @@ def test_package_never_imports_shap() -> None:
 
 def test_the_importance_bar_takes_the_part_colours_not_the_explanation_colours() -> None:
     """Test is the first sequence colour as in every model chart, train out of fold the next;
-    the red that means "raises the score" is not an importance's. A lone bar takes test's."""
+    the red that means "raises the score" is not an importance's. A lone sample takes the colour
+    of the part it is named as (Training's is train out of fold), test's by default."""
     contributions, _ = _frames(50)
     colours = [t.marker.color for t in importance_bar(contributions, compare=contributions).data]
     assert colours == [
@@ -233,6 +237,25 @@ def test_the_importance_bar_takes_the_part_colours_not_the_explanation_colours()
     ]
     assert colours[0] == THEME["sequence"][0]
     assert importance_bar(contributions).data[0].marker.color == THEME["sequence"][0]
+    trained = importance_bar(contributions, part=TRAIN_PART)
+    assert trained.data[0].marker.color == colours[1]
+
+
+def test_the_partial_dependence_axis_follows_the_mean_not_the_most_extreme_row() -> None:
+    """One ICE row far above the others runs off the axis, which starts at 0 for scores that
+    are never negative."""
+    ice = np.tile([0.01, 0.02, 0.03], (50, 1))
+    ice[0] = 0.9
+    curves = [("pdp", None, [0.01, 0.03, 0.05]), *(("ice", i, row) for i, row in enumerate(ice))]
+    table = pd.concat([
+        pd.DataFrame({"feature": "a", "curve": curve, "row": row, "point": range(3),
+                      "value": [0.0, 1.0, 2.0], "level": None, "score": scores})
+        for curve, row, scores in curves
+    ], ignore_index=True)  # fmt: skip
+    low, high = pdp_ice_chart(table).layout.yaxis.range
+    assert low == pytest.approx(0.006) and high == pytest.approx(0.054)
+    wide = table.assign(score=table["score"].where(table["point"] > 0, 0.0))
+    assert pdp_ice_chart(wide).layout.yaxis.range[0] == 0
 
 
 def test_the_waterfall_reads_amounts_and_small_steps_in_plain_digits() -> None:
@@ -240,7 +263,7 @@ def test_the_waterfall_reads_amounts_and_small_steps_in_plain_digits() -> None:
     not `+0.00`; the margin's axes are titled."""
     contributions = pd.Series({"income": 0.5, "ratio": 0.004, "other": -0.3})
     values = pd.Series({"income": 250000.0, "ratio": 1.234e-05, "other": 7})
-    fig = waterfall(contributions, base=0.0, values=values, shown=3)
+    fig = waterfall(contributions, base=0.0, values=values)
     assert list(fig.layout.yaxis.ticktext) == [
         "ratio = 0.00001234",
         "other = 7",
@@ -274,7 +297,7 @@ def test_the_loss_chart_draws_each_rise_with_its_spread_and_skips_a_missing_one(
     table = pd.DataFrame({"name": ["a + 1", "c"], "shuffled": [0.1, 0.02],
                           "shuffled_sd": [0.01, 0.03], "dropped": [0.05, np.nan],
                           "dropped_sd": [0.02, np.nan]})  # fmt: skip
-    title = "Loss when a family of features is shuffled or dropped"
+    title = "Loss when a feature is shuffled or dropped"
     fig = importance_losses(table, title, "Family")
     shuffled, dropped = fig.data
     assert list(shuffled.y) == ["a + 1", "c"] and list(shuffled.error_x.array) == [0.01, 0.03]

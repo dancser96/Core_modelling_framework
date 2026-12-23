@@ -33,7 +33,7 @@ ssh-keygen -t ed25519 -C "<your github email>"
 pbcopy < ~/.ssh/id_ed25519.pub        # paste into GitHub → Settings → SSH keys
 ssh -T git@github.com
 mkdir -p ~/code && cd ~/code
-git clone git@github.com:<you>/retail.core_modelling.git && cd retail.core_modelling
+git clone git@github.com:<you>/<repo>.git && cd <repo>
 ```
 
 ## 4. Virtual environment + dependencies
